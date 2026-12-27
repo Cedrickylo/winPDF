@@ -11,19 +11,21 @@ namespace WinPdf.App.ViewModels;
 public sealed partial class DocumentTabViewModel : TabItemViewModelBase
 {
     private CancellationTokenSource? _searchCts;
-    private readonly string? _draftCachePath;
+    private readonly List<string> _tempCacheFiles = [];
     private readonly List<PdfAnnotationSummary> _existingPdfAnnotations = [];
     private bool _disposed;
 
     public DocumentTabViewModel(
         PdfiumDocumentSession session,
         bool isUnsavedDraft = false,
-        string? displayTitle = null)
+        string? displayTitle = null,
+        string? documentPassword = null)
     {
         Session = session;
         Cache = new ViewportPageCache(session, prefetchMargin: 2);
         IsUnsavedDraft = isUnsavedDraft;
-        _draftCachePath = isUnsavedDraft ? session.Info.FilePath : null;
+        DocumentPassword = documentPassword;
+        if (isUnsavedDraft) _tempCacheFiles.Add(session.Info.FilePath);
         DisplayTitle = string.IsNullOrWhiteSpace(displayTitle) ? session.Info.FileName : displayTitle;
         SavedFilePath = isUnsavedDraft ? null : session.Info.FilePath;
         IconGlyph = "\uEA90";
@@ -50,9 +52,11 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         _ = LoadDocumentMetadataAsync();
     }
 
-    public PdfiumDocumentSession Session { get; }
-    public ViewportPageCache Cache { get; }
+    public PdfiumDocumentSession Session { get; private set; }
+    public ViewportPageCache Cache { get; private set; }
     public AnnotationStore AnnotationsStore { get; } = new();
+    public string? DocumentPassword { get; private set; }
+    public bool IsPasswordProtected => !string.IsNullOrEmpty(DocumentPassword) || Session.IsPasswordProtected;
 
     public ObservableCollection<PageThumbnailItem> Thumbnails { get; } = [];
     public ObservableCollection<PdfBookmarkNode> Bookmarks { get; } = [];
@@ -89,7 +93,38 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
     [ObservableProperty]
     public partial double SignatureWidthFraction { get; set; } = 0.24;
 
+    [ObservableProperty]
+    public partial bool HideAnnotations { get; set; }
+
+    [ObservableProperty]
+    public partial AnnotationItem? SelectedAnnotation { get; set; }
+
     public SavedSignatureEntry? PendingSignature { get; set; }
+    public string? PendingImagePath { get; set; }
+    public string[] PendingPinAttachmentNames { get; set; } = [];
+    public string PendingStampText { get; set; } = "APPROVED";
+    public uint PendingStampColorArgb { get; set; } = 0xFF1E7E34;
+    public string PendingFormMarkSymbol { get; set; } = "check";
+
+    partial void OnHideAnnotationsChanged(bool value)
+    {
+        if (value) SelectedAnnotation = null;
+        Cache.InvalidateAll();
+        VisualOptionsChanged?.Invoke();
+        InteractiveOverlaysChanged?.Invoke();
+    }
+
+    partial void OnSelectedAnnotationChanged(AnnotationItem? value)
+    {
+        if (value is not null)
+        {
+            ActiveAnnotationColorArgb = value.ColorArgb;
+            ActiveStrokeWidth = value.StrokeWidth;
+            ActiveAnnotationOpacity = value.Opacity;
+            ActiveFontSize = value.FontSize;
+        }
+        InteractiveOverlaysChanged?.Invoke();
+    }
 
     public bool CanUndo => AnnotationsStore.CanUndo;
     public bool CanRedo => AnnotationsStore.CanRedo;
@@ -201,6 +236,8 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
     private void OnAnnotationStoreChanged()
     {
         IsDirty = true;
+        if (SelectedAnnotation is not null && !AnnotationsStore.Items.Contains(SelectedAnnotation))
+            SelectedAnnotation = null;
         RebuildAnnotationsList();
         OnPropertyChanged(nameof(CanUndo));
         OnPropertyChanged(nameof(CanRedo));
@@ -226,12 +263,135 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
     {
         ActiveAnnotationTool = tool;
         IsCommentToolActive = tool == AnnotationToolKind.StickyNote;
+        if (tool != AnnotationToolKind.None)
+            SelectedAnnotation = null;
 
         // Apply sensible default ink/highlight colors when switching between highlighter and ink/text
-        if (tool == AnnotationToolKind.Highlight && ActiveAnnotationColorArgb == 0xFF141416)
+        if (tool is AnnotationToolKind.Highlight or AnnotationToolKind.AreaHighlight && ActiveAnnotationColorArgb == 0xFF141416)
             ActiveAnnotationColorArgb = 0xFFFFD400;
         else if (tool is AnnotationToolKind.Ink or AnnotationToolKind.TextBox or AnnotationToolKind.Rectangle or AnnotationToolKind.Ellipse or AnnotationToolKind.Line or AnnotationToolKind.Arrow && ActiveAnnotationColorArgb == 0xFFFFD400)
             ActiveAnnotationColorArgb = 0xFFD93025;
+        else if (tool is AnnotationToolKind.AddText or AnnotationToolKind.FormMark && ActiveAnnotationColorArgb == 0xFFFFD400)
+            ActiveAnnotationColorArgb = 0xFF141416;
+    }
+
+    public void UpdateSelectedAnnotationColor(uint argb)
+    {
+        ActiveAnnotationColorArgb = argb;
+        if (SelectedAnnotation is not null)
+        {
+            SelectedAnnotation.ColorArgb = argb;
+            AnnotationsStore.NotifyItemMutated();
+        }
+    }
+
+    public void UpdateSelectedAnnotationStrokeWidth(double width)
+    {
+        ActiveStrokeWidth = width;
+        if (SelectedAnnotation is not null)
+        {
+            SelectedAnnotation.StrokeWidth = width;
+            AnnotationsStore.NotifyItemMutated();
+        }
+    }
+
+    public void UpdateSelectedAnnotationOpacity(double opacity)
+    {
+        ActiveAnnotationOpacity = opacity;
+        if (SelectedAnnotation is not null)
+        {
+            SelectedAnnotation.Opacity = opacity;
+            AnnotationsStore.NotifyItemMutated();
+        }
+    }
+
+    public void RefreshInteractiveOverlays() => InteractiveOverlaysChanged?.Invoke();
+
+    public void UpdateSelectedAnnotationFontSize(double fontSize)
+    {
+        ActiveFontSize = fontSize;
+        if (SelectedAnnotation is not null)
+        {
+            SelectedAnnotation.FontSize = fontSize;
+            if (SelectedAnnotation.Kind is AnnotationToolKind.AddText or AnnotationToolKind.TextBox)
+            {
+                SelectedAnnotation.Bounds = EstimateTextBounds(
+                    SelectedAnnotation.PageIndex,
+                    SelectedAnnotation.Bounds.X,
+                    SelectedAnnotation.Bounds.Y,
+                    SelectedAnnotation.Text,
+                    fontSize,
+                    isCalloutBox: SelectedAnnotation.Kind == AnnotationToolKind.TextBox);
+            }
+            else if (SelectedAnnotation.Kind == AnnotationToolKind.Link &&
+                !string.IsNullOrWhiteSpace(SelectedAnnotation.LinkDisplayText))
+            {
+                SelectedAnnotation.Bounds = EstimateTextBounds(
+                    SelectedAnnotation.PageIndex,
+                    SelectedAnnotation.Bounds.X,
+                    SelectedAnnotation.Bounds.Y,
+                    SelectedAnnotation.LinkDisplayText,
+                    fontSize,
+                    isCalloutBox: false);
+            }
+            AnnotationsStore.NotifyItemMutated();
+        }
+    }
+
+    public void UpdateSelectedAnnotationText(string text)
+    {
+        if (SelectedAnnotation is null) return;
+        SelectedAnnotation.Text = SelectedAnnotation.Kind == AnnotationToolKind.Stamp
+            ? text.Trim().ToUpperInvariant()
+            : text;
+        if (SelectedAnnotation.Kind is AnnotationToolKind.AddText or AnnotationToolKind.TextBox)
+        {
+            SelectedAnnotation.Bounds = EstimateTextBounds(
+                SelectedAnnotation.PageIndex,
+                SelectedAnnotation.Bounds.X,
+                SelectedAnnotation.Bounds.Y,
+                SelectedAnnotation.Text,
+                SelectedAnnotation.FontSize,
+                isCalloutBox: SelectedAnnotation.Kind == AnnotationToolKind.TextBox);
+        }
+        AnnotationsStore.NotifyItemMutated();
+    }
+
+    public void UpdateSelectedAnnotationLink(string? url, int? pageIndex)
+    {
+        if (SelectedAnnotation is null || SelectedAnnotation.Kind != AnnotationToolKind.Link) return;
+        SelectedAnnotation.LinkUrl = string.IsNullOrWhiteSpace(url) ? null : url.Trim();
+        SelectedAnnotation.LinkPageIndex = pageIndex;
+        SelectedAnnotation.Text = !string.IsNullOrWhiteSpace(url)
+            ? url.Trim()
+            : pageIndex.HasValue ? $"Page {pageIndex.Value + 1}" : "Link";
+        AnnotationsStore.NotifyItemMutated();
+    }
+
+    public void UpdateSelectedAnnotationLinkDisplayText(string? displayText)
+    {
+        if (SelectedAnnotation is null || SelectedAnnotation.Kind != AnnotationToolKind.Link) return;
+        var clean = string.IsNullOrWhiteSpace(displayText) ? null : displayText.Trim();
+        SelectedAnnotation.LinkDisplayText = clean;
+        if (!string.IsNullOrWhiteSpace(clean))
+        {
+            SelectedAnnotation.Bounds = EstimateTextBounds(
+                SelectedAnnotation.PageIndex,
+                SelectedAnnotation.Bounds.X,
+                SelectedAnnotation.Bounds.Y,
+                clean,
+                SelectedAnnotation.FontSize,
+                isCalloutBox: false);
+        }
+        AnnotationsStore.NotifyItemMutated();
+    }
+
+    public bool DeleteSelectedAnnotation()
+    {
+        if (SelectedAnnotation is null) return false;
+        var id = SelectedAnnotation.Id;
+        SelectedAnnotation = null;
+        return AnnotationsStore.RemoveById(id);
     }
 
     public void MarkEdited() => IsDirty = true;
@@ -253,16 +413,213 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
     public void AddTextBox(int pageIndex, PdfNormalizedRect rect, string text)
     {
         if (string.IsNullOrWhiteSpace(text)) return;
+        var trimmed = text.Trim();
+        var tightBounds = EstimateTextBounds(pageIndex, rect.X, rect.Y, trimmed, ActiveFontSize, isCalloutBox: true);
         AnnotationsStore.Add(new AnnotationItem
         {
             PageIndex = pageIndex,
             Kind = AnnotationToolKind.TextBox,
-            Bounds = rect,
+            Bounds = tightBounds,
             ColorArgb = ActiveAnnotationColorArgb == 0xFFFFD400 ? 0xFF141416 : ActiveAnnotationColorArgb,
             FontSize = ActiveFontSize,
             Opacity = ActiveAnnotationOpacity,
-            Text = text.Trim()
+            Text = trimmed
         });
+    }
+
+    public void AddDirectText(int pageIndex, PdfNormalizedRect rect, string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        var trimmed = text.Trim();
+        var tightBounds = EstimateTextBounds(pageIndex, rect.X, rect.Y, trimmed, ActiveFontSize, isCalloutBox: false);
+        AnnotationsStore.Add(new AnnotationItem
+        {
+            PageIndex = pageIndex,
+            Kind = AnnotationToolKind.AddText,
+            Bounds = tightBounds,
+            ColorArgb = ActiveAnnotationColorArgb == 0xFFFFD400 ? 0xFF141416 : ActiveAnnotationColorArgb,
+            FontSize = ActiveFontSize,
+            Opacity = ActiveAnnotationOpacity,
+            Text = trimmed
+        });
+    }
+
+    private PdfNormalizedRect EstimateTextBounds(
+        int pageIndex,
+        double normX,
+        double normY,
+        string text,
+        double fontSize,
+        bool isCalloutBox)
+    {
+        var pageInfo = Session.Pages[Math.Clamp(pageIndex, 0, Math.Max(0, Session.Pages.Count - 1))];
+        var pageW = Math.Max(200.0, pageInfo.WidthPoints);
+        var pageH = Math.Max(200.0, pageInfo.HeightPoints);
+
+        var lines = (string.IsNullOrEmpty(text) ? " " : text).Replace("\r\n", "\n").Split('\n');
+        var maxLinePts = 0.0;
+        foreach (var line in lines)
+        {
+            var lineW = 0.0;
+            foreach (var ch in line)
+            {
+                lineW += ch switch
+                {
+                    'i' or 'l' or 'I' or 'j' or 't' or 'f' or '.' or ',' or ':' or ';' or '!' or '\'' => fontSize * 0.30,
+                    ' ' => fontSize * 0.28,
+                    'm' or 'w' or 'M' or 'W' => fontSize * 0.80,
+                    _ when char.IsUpper(ch) => fontSize * 0.65,
+                    _ => fontSize * 0.54
+                };
+            }
+            if (lineW > maxLinePts) maxLinePts = lineW;
+        }
+
+        var padX = isCalloutBox ? 14.0 : 6.0;
+        var padY = isCalloutBox ? 10.0 : 4.0;
+        var widthPts = Math.Clamp(maxLinePts + padX, fontSize * 1.4 + padX, pageW * 0.90);
+        var heightPts = Math.Clamp(lines.Length * fontSize * 1.32 + padY, fontSize * 1.3 + padY, pageH * 0.85);
+
+        var nw = Math.Clamp(widthPts / pageW, 0.025, 0.92);
+        var nh = Math.Clamp(heightPts / pageH, 0.018, 0.88);
+        var nx = Math.Clamp(normX, 0.005, Math.Max(0.005, 0.995 - nw));
+        var ny = Math.Clamp(normY, 0.005, Math.Max(0.005, 0.995 - nh));
+        return new PdfNormalizedRect(nx, ny, nw, nh);
+    }
+
+    public void PlaceImage(int pageIndex, PdfNormalizedRect rect, string imagePath)
+    {
+        if (string.IsNullOrWhiteSpace(imagePath) || !File.Exists(imagePath)) return;
+        AnnotationsStore.Add(new AnnotationItem
+        {
+            PageIndex = pageIndex,
+            Kind = AnnotationToolKind.Image,
+            Bounds = rect,
+            ImagePath = imagePath,
+            Text = Path.GetFileName(imagePath),
+            Opacity = 1.0
+        });
+    }
+
+    public void AddLink(int pageIndex, PdfNormalizedRect rect, string? url, int? targetPageIndex, string? displayText = null)
+    {
+        if (string.IsNullOrWhiteSpace(url) && !targetPageIndex.HasValue) return;
+        var cleanDisplay = string.IsNullOrWhiteSpace(displayText) ? null : displayText.Trim();
+        var bounds = !string.IsNullOrWhiteSpace(cleanDisplay)
+            ? EstimateTextBounds(pageIndex, rect.X, rect.Y, cleanDisplay, ActiveFontSize, isCalloutBox: false)
+            : rect;
+
+        AnnotationsStore.Add(new AnnotationItem
+        {
+            PageIndex = pageIndex,
+            Kind = AnnotationToolKind.Link,
+            Bounds = bounds,
+            ColorArgb = 0xFF0066CC,
+            FontSize = ActiveFontSize,
+            LinkUrl = string.IsNullOrWhiteSpace(url) ? null : url.Trim(),
+            LinkPageIndex = targetPageIndex,
+            LinkDisplayText = cleanDisplay,
+            Text = !string.IsNullOrWhiteSpace(url) ? url.Trim() : $"Page {targetPageIndex!.Value + 1}"
+        });
+    }
+
+    public void PlaceStamp(int pageIndex, double centerX, double centerY, string stampText, uint colorArgb)
+    {
+        var label = string.IsNullOrWhiteSpace(stampText) ? "APPROVED" : stampText.Trim().ToUpperInvariant();
+        const double w = 0.24;
+        const double h = 0.055;
+        var left = Math.Clamp(centerX - w * 0.5, 0.01, 1.0 - w - 0.01);
+        var top = Math.Clamp(centerY - h * 0.5, 0.01, 1.0 - h - 0.01);
+
+        AnnotationsStore.Add(new AnnotationItem
+        {
+            PageIndex = pageIndex,
+            Kind = AnnotationToolKind.Stamp,
+            Bounds = new PdfNormalizedRect(left, top, w, h),
+            ColorArgb = colorArgb,
+            Opacity = 0.92,
+            Text = label
+        });
+    }
+
+    public void PlaceFormMark(int pageIndex, double centerX, double centerY, string symbol)
+    {
+        var pageInfo = Session.Pages[Math.Clamp(pageIndex, 0, Math.Max(0, Session.Pages.Count - 1))];
+        const double w = 0.030;
+        var h = Math.Clamp(w * pageInfo.AspectRatio, 0.018, 0.05);
+        var left = Math.Clamp(centerX - w * 0.5, 0.005, 1.0 - w - 0.005);
+        var top = Math.Clamp(centerY - h * 0.5, 0.005, 1.0 - h - 0.005);
+
+        AnnotationsStore.Add(new AnnotationItem
+        {
+            PageIndex = pageIndex,
+            Kind = AnnotationToolKind.FormMark,
+            Bounds = new PdfNormalizedRect(left, top, w, h),
+            ColorArgb = ActiveAnnotationColorArgb == 0xFFFFD400 ? 0xFF141416 : ActiveAnnotationColorArgb,
+            StrokeWidth = ActiveStrokeWidth,
+            FormMarkSymbol = symbol,
+            Text = symbol
+        });
+    }
+
+    public AnnotationItem? PlaceFileAttachment(int pageIndex, double centerX, double centerY, string filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return null;
+        var pageInfo = Session.Pages[Math.Clamp(pageIndex, 0, Math.Max(0, Session.Pages.Count - 1))];
+        const double w = 0.034;
+        var h = Math.Clamp(w * pageInfo.AspectRatio, 0.022, 0.055);
+        var left = Math.Clamp(centerX - w * 0.5, 0.01, 1.0 - w - 0.01);
+        var top = Math.Clamp(centerY - h * 0.5, 0.01, 1.0 - h - 0.01);
+
+        var item = new AnnotationItem
+        {
+            PageIndex = pageIndex,
+            Kind = AnnotationToolKind.FileAttachment,
+            Bounds = new PdfNormalizedRect(left, top, w, h),
+            ColorArgb = 0xFF0078D4,
+            AttachmentFilePath = filePath,
+            Text = Path.GetFileName(filePath)
+        };
+        AnnotationsStore.Add(item);
+        return item;
+    }
+
+    public async Task ApplyDocumentTransformAsync(Func<string, string, Task> transformAsync)
+    {
+        var cacheDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "WinPdf", "DraftCache");
+        Directory.CreateDirectory(cacheDir);
+
+        var stageIn = Session.Info.FilePath;
+        if (AnnotationsStore.Count > 0 || FormFields.Count > 0 || PendingComments.Count > 0)
+        {
+            var baked = Path.Combine(cacheDir, $"stage_{Guid.NewGuid():N}.pdf");
+            await PdfAnnotationSaver.SaveAsync(
+                stageIn, baked, AnnotationsStore.Items.ToList(), FormFields.ToList(), PendingComments.ToList(), flatten: false, password: DocumentPassword);
+            _tempCacheFiles.Add(baked);
+            stageIn = baked;
+        }
+
+        var nextCache = Path.Combine(cacheDir, $"edit_{Guid.NewGuid():N}.pdf");
+        await transformAsync(stageIn, nextCache);
+        _tempCacheFiles.Add(nextCache);
+
+        var newSession = await PdfiumDocumentSession.OpenAsync(nextCache, DocumentPassword);
+        var oldCache = Cache;
+        var oldSession = Session;
+
+        Session = newSession;
+        Cache = new ViewportPageCache(newSession, prefetchMargin: 2);
+        AnnotationsStore.Clear();
+        PendingComments.Clear();
+        IsDirty = true;
+
+        oldCache.Dispose();
+        oldSession.Dispose();
+
+        _ = LoadDocumentMetadataAsync();
+        LayoutOptionsChanged?.Invoke();
     }
 
     public void PlaceSignature(int pageIndex, double centerX, double centerY, SavedSignatureEntry sig)
@@ -314,7 +671,8 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
             FormFields.ToList(),
             PendingComments.ToList(),
             flatten,
-            ct);
+            ct,
+            DocumentPassword);
 
         if (!flatten)
         {
@@ -389,10 +747,11 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         {
             var bookmarksTask = Session.GetBookmarksAsync();
             var annotsTask = Session.GetAnnotationsAsync();
-            var formsTask = PdfFormAndCommentService.LoadFormFieldsAsync(Session.Info.FilePath);
+            var formsTask = PdfFormAndCommentService.LoadFormFieldsAsync(Session.Info.FilePath, DocumentPassword);
             await Task.WhenAll(bookmarksTask, annotsTask, formsTask);
             if (_disposed) return;
 
+            Bookmarks.Clear();
             foreach (var n in bookmarksTask.Result)
                 Bookmarks.Add(n);
 
@@ -400,6 +759,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
             _existingPdfAnnotations.AddRange(annotsTask.Result);
             RebuildAnnotationsList();
 
+            FormFields.Clear();
             foreach (var f in formsTask.Result)
                 FormFields.Add(f);
 
@@ -550,9 +910,10 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         Cache.Dispose();
         Session.Dispose();
 
-        if (!string.IsNullOrWhiteSpace(_draftCachePath))
+        foreach (var path in _tempCacheFiles)
         {
-            PdfCreatorService.TryDeleteDraftFile(_draftCachePath);
+            PdfCreatorService.TryDeleteDraftFile(path);
         }
+        _tempCacheFiles.Clear();
     }
 }

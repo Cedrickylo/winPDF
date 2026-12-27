@@ -68,6 +68,7 @@ public sealed class ViewportPageCache : IDisposable
         int rotationSteps,
         ReadingColorPalette customPalette,
         bool cropMargins,
+        bool hideAnnotations,
         out RenderedPageBitmap? bitmap)
     {
         lock (_gate)
@@ -78,6 +79,7 @@ public sealed class ViewportPageCache : IDisposable
                 existing.Theme == theme &&
                 existing.RotationSteps == ((rotationSteps % 4) + 4) % 4 &&
                 existing.CropMargins == cropMargins &&
+                existing.HideAnnotations == hideAnnotations &&
                 (theme != ReadingTheme.Custom || existing.CustomPalette == customPalette))
             {
                 bitmap = existing;
@@ -96,10 +98,11 @@ public sealed class ViewportPageCache : IDisposable
         int rotationSteps = 0,
         CancellationToken externalCt = default,
         ReadingColorPalette? customPalette = null,
-        bool cropMargins = false)
+        bool cropMargins = false,
+        bool hideAnnotations = false)
     {
         var palette = customPalette ?? ReadingColorPalette.DefaultCustom;
-        if (TryGetCached(pageIndex, targetWidthPx, theme, rotationSteps, palette, cropMargins, out var hit))
+        if (TryGetCached(pageIndex, targetWidthPx, theme, rotationSteps, palette, cropMargins, hideAnnotations, out var hit))
             return hit;
 
         CancellationTokenSource linkedCts;
@@ -120,7 +123,7 @@ public sealed class ViewportPageCache : IDisposable
         try
         {
             var rendered = await _session
-                .RenderPageAsync(pageIndex, targetWidthPx, theme, rotationSteps, linkedCts.Token, palette, cropMargins)
+                .RenderPageAsync(pageIndex, targetWidthPx, theme, rotationSteps, linkedCts.Token, palette, cropMargins, hideAnnotations)
                 .ConfigureAwait(false);
 
             lock (_gate)

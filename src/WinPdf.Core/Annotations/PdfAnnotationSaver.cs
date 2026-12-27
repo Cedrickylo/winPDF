@@ -3,6 +3,7 @@ using PdfSharp.Drawing.Layout;
 using PdfSharp.Fonts;
 using PdfSharp.Pdf;
 using PdfSharp.Pdf.AcroForms;
+using PdfSharp.Pdf.Advanced;
 using PdfSharp.Pdf.Annotations;
 using PdfSharp.Pdf.IO;
 using WinPdf.Core.Services;
@@ -27,7 +28,8 @@ public static class PdfAnnotationSaver
         IReadOnlyList<PdfInteractiveFormField> formFields,
         IReadOnlyList<PdfCommentDraft> comments,
         bool flatten,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? password = null)
     {
         return Task.Run(() =>
         {
@@ -49,7 +51,7 @@ public static class PdfAnnotationSaver
 
             try
             {
-                using (var doc = PdfReader.Open(sourceFilePath, PdfDocumentOpenMode.Modify))
+                using (var doc = OpenForModify(sourceFilePath, password))
                 {
                     // 1. Update AcroForm fields (or flatten their text/checkmarks directly into page content)
                     if (formFields.Count > 0)
@@ -82,6 +84,23 @@ public static class PdfAnnotationSaver
                             if (item.Kind == AnnotationToolKind.StickyNote && !flatten)
                             {
                                 AddStickyNoteAnnotation(page, pageW, pageH, item.Bounds, item.Author, item.Text, item.ColorArgb);
+                            }
+                            else if (item.Kind == AnnotationToolKind.Link && !flatten)
+                            {
+                                if (!string.IsNullOrWhiteSpace(item.LinkDisplayText))
+                                    DrawLinkDisplayText(gfx, pageW, pageH, item);
+                                AddLinkAnnotation(page, pageW, pageH, item);
+                            }
+                            else if (item.Kind == AnnotationToolKind.FileAttachment && !flatten)
+                            {
+                                if (!string.IsNullOrWhiteSpace(item.AttachmentFilePath) && File.Exists(item.AttachmentFilePath))
+                                {
+                                    PdfDocumentEditService.EmbedFileAttachmentIntoDoc(doc, page, item.AttachmentFilePath, item.Bounds);
+                                }
+                            }
+                            else if (!flatten && item.Kind is AnnotationToolKind.Highlight or AnnotationToolKind.Underline or AnnotationToolKind.Strikethrough)
+                            {
+                                AddTextMarkupAnnotation(doc, page, pageW, pageH, item);
                             }
                             else
                             {
@@ -249,6 +268,98 @@ public static class PdfAnnotationSaver
         tf.DrawString(label, font, XBrushes.Black, new XRect(x + 5, y + 4, boxW - 10, boxH - 8));
     }
 
+    private static void AddTextMarkupAnnotation(PdfDocument doc, PdfPage page, double pageW, double pageH, AnnotationItem item)
+    {
+        var rects = item.TextRects.Count > 0 ? item.TextRects : [item.Bounds];
+        if (rects.Count == 0) return;
+
+        var subtype = item.Kind switch
+        {
+            AnnotationToolKind.Underline => "/Underline",
+            AnnotationToolKind.Strikethrough => "/StrikeOut",
+            _ => "/Highlight"
+        };
+
+        var minX = double.MaxValue;
+        var minY = double.MaxValue;
+        var maxX = double.MinValue;
+        var maxY = double.MinValue;
+
+        var quadPoints = new PdfArray(doc);
+        foreach (var nr in rects)
+        {
+            var x1 = nr.X * pageW;
+            var x2 = (nr.X + nr.Width) * pageW;
+            var yTop = pageH - (nr.Y * pageH);
+            var yBot = Math.Max(0, pageH - ((nr.Y + nr.Height) * pageH));
+
+            if (x1 < minX) minX = x1;
+            if (x2 > maxX) maxX = x2;
+            if (yBot < minY) minY = yBot;
+            if (yTop > maxY) maxY = yTop;
+
+            // PDF QuadPoints order: top-left, top-right, bottom-left, bottom-right
+            quadPoints.Elements.Add(new PdfReal(x1));
+            quadPoints.Elements.Add(new PdfReal(yTop));
+            quadPoints.Elements.Add(new PdfReal(x2));
+            quadPoints.Elements.Add(new PdfReal(yTop));
+            quadPoints.Elements.Add(new PdfReal(x1));
+            quadPoints.Elements.Add(new PdfReal(yBot));
+            quadPoints.Elements.Add(new PdfReal(x2));
+            quadPoints.Elements.Add(new PdfReal(yBot));
+        }
+
+        var r = ((item.ColorArgb >> 16) & 0xFF) / 255.0;
+        var g = ((item.ColorArgb >> 8) & 0xFF) / 255.0;
+        var b = (item.ColorArgb & 0xFF) / 255.0;
+        var colorArr = new PdfArray(doc);
+        colorArr.Elements.Add(new PdfReal(r));
+        colorArr.Elements.Add(new PdfReal(g));
+        colorArr.Elements.Add(new PdfReal(b));
+
+        var annot = new PdfDictionary(doc);
+        annot.Elements["/Type"] = new PdfName("/Annot");
+        annot.Elements["/Subtype"] = new PdfName(subtype);
+        annot.Elements["/Rect"] = new PdfRectangle(new XPoint(minX, minY), new XPoint(maxX, maxY));
+        annot.Elements["/QuadPoints"] = quadPoints;
+        annot.Elements["/C"] = colorArr;
+        annot.Elements["/CA"] = new PdfReal(item.Kind == AnnotationToolKind.Highlight ? Math.Clamp(item.Opacity * 0.55, 0.25, 0.85) : Math.Clamp(item.Opacity, 0.4, 1.0));
+        annot.Elements["/F"] = new PdfInteger(4); // Print flag
+        if (!string.IsNullOrWhiteSpace(item.Author))
+            annot.Elements["/T"] = new PdfString(item.Author);
+        if (!string.IsNullOrWhiteSpace(item.Text))
+            annot.Elements["/Contents"] = new PdfString(item.Text);
+
+        doc.Internals.AddObject(annot);
+
+        var annotsArray = page.Elements.GetArray("/Annots");
+        if (annotsArray is null)
+        {
+            annotsArray = new PdfArray(doc);
+            page.Elements["/Annots"] = annotsArray;
+        }
+        annotsArray.Elements.Add(annot.Reference!);
+    }
+
+    private static void AddLinkAnnotation(PdfPage page, double pageW, double pageH, AnnotationItem item)
+    {
+        var x1 = item.Bounds.X * pageW;
+        var yTop = pageH - (item.Bounds.Y * pageH);
+        var w = Math.Max(12.0, item.Bounds.Width * pageW);
+        var h = Math.Max(12.0, item.Bounds.Height * pageH);
+        var yBottom = Math.Max(0, yTop - h);
+        var pdfRect = new PdfRectangle(new XPoint(x1, yBottom), new XPoint(x1 + w, yTop));
+
+        if (!string.IsNullOrWhiteSpace(item.LinkUrl))
+        {
+            page.AddWebLink(pdfRect, item.LinkUrl.Trim());
+        }
+        else if (item.LinkPageIndex is int targetPage && targetPage >= 0)
+        {
+            page.AddDocumentLink(pdfRect, targetPage + 1);
+        }
+    }
+
     private static void DrawAnnotationVector(XGraphics gfx, double pageW, double pageH, AnnotationItem item)
     {
         var color = ToXColor(item.ColorArgb, item.Opacity);
@@ -262,24 +373,50 @@ public static class PdfAnnotationSaver
         {
             case AnnotationToolKind.Highlight:
             {
-                var highlightColor = ToXColor(item.ColorArgb, Math.Clamp(item.Opacity * 0.42, 0.15, 0.65));
-                gfx.DrawRectangle(new XSolidBrush(highlightColor), rect);
+                var highlightColor = ToXColor(item.ColorArgb, Math.Clamp(item.Opacity * 0.36, 0.14, 0.55));
+                var brush = new XSolidBrush(highlightColor);
+                var lines = item.TextRects.Count > 0 ? item.TextRects : [item.Bounds];
+                foreach (var nr in lines)
+                {
+                    var lr = new XRect(nr.X * pageW, nr.Y * pageH, Math.Max(2, nr.Width * pageW), Math.Max(2, nr.Height * pageH));
+                    gfx.DrawRectangle(brush, lr);
+                }
+                break;
+            }
+
+            case AnnotationToolKind.AreaHighlight:
+            {
+                var fillColor = ToXColor(item.ColorArgb, Math.Clamp(item.Opacity * 0.30, 0.12, 0.55));
+                var borderColor = ToXColor(item.ColorArgb, Math.Clamp(item.Opacity * 0.85, 0.4, 1.0));
+                gfx.DrawRectangle(new XPen(borderColor, 1.0), new XSolidBrush(fillColor), rect);
                 break;
             }
 
             case AnnotationToolKind.Underline:
             {
-                var pen = new XPen(color, Math.Max(1.2, item.StrokeWidth * 0.7)) { LineCap = XLineCap.Round };
-                var y = rect.Bottom;
-                gfx.DrawLine(pen, rect.Left, y, rect.Right, y);
+                var pen = new XPen(color, Math.Max(1.0, item.StrokeWidth * 0.55)) { LineCap = XLineCap.Round };
+                var lines = item.TextRects.Count > 0 ? item.TextRects : [item.Bounds];
+                foreach (var nr in lines)
+                {
+                    var lx1 = nr.X * pageW;
+                    var lx2 = (nr.X + nr.Width) * pageW;
+                    var ly = (nr.Y + nr.Height) * pageH;
+                    gfx.DrawLine(pen, lx1, ly, lx2, ly);
+                }
                 break;
             }
 
             case AnnotationToolKind.Strikethrough:
             {
-                var pen = new XPen(color, Math.Max(1.2, item.StrokeWidth * 0.7)) { LineCap = XLineCap.Round };
-                var y = rect.Top + rect.Height * 0.5;
-                gfx.DrawLine(pen, rect.Left, y, rect.Right, y);
+                var pen = new XPen(color, Math.Max(1.0, item.StrokeWidth * 0.55)) { LineCap = XLineCap.Round };
+                var lines = item.TextRects.Count > 0 ? item.TextRects : [item.Bounds];
+                foreach (var nr in lines)
+                {
+                    var lx1 = nr.X * pageW;
+                    var lx2 = (nr.X + nr.Width) * pageW;
+                    var ly = (nr.Y + nr.Height * 0.52) * pageH;
+                    gfx.DrawLine(pen, lx1, ly, lx2, ly);
+                }
                 break;
             }
 
@@ -351,10 +488,65 @@ public static class PdfAnnotationSaver
             case AnnotationToolKind.TextBox:
             {
                 if (string.IsNullOrWhiteSpace(item.Text)) break;
+                var drawRect = new XRect(rect.X, rect.Y, Math.Max(96, rect.Width), Math.Max(28, rect.Height));
+                var bgFill = XColor.FromArgb((int)Math.Clamp(item.Opacity * 230, 60, 240), 255, 253, 240);
+                gfx.DrawRoundedRectangle(new XPen(color, 1.0), new XSolidBrush(bgFill), drawRect, new XSize(3, 3));
                 var font = new XFont("Arial", Math.Clamp(item.FontSize, 8, 48), XFontStyleEx.Regular);
                 var tf = new XTextFormatter(gfx);
-                var drawRect = new XRect(rect.X, rect.Y, Math.Max(80, rect.Width), Math.Max(24, rect.Height));
+                tf.DrawString(item.Text, font, new XSolidBrush(color),
+                    new XRect(drawRect.X + 5, drawRect.Y + 4, Math.Max(20, drawRect.Width - 10), Math.Max(16, drawRect.Height - 8)));
+                break;
+            }
+
+            case AnnotationToolKind.AddText:
+            {
+                if (string.IsNullOrWhiteSpace(item.Text)) break;
+                var font = new XFont("Arial", Math.Clamp(item.FontSize, 8, 64), XFontStyleEx.Regular);
+                var tf = new XTextFormatter(gfx);
+                var drawRect = new XRect(rect.X, rect.Y, Math.Max(90, rect.Width), Math.Max(24, rect.Height));
                 tf.DrawString(item.Text, font, new XSolidBrush(color), drawRect);
+                break;
+            }
+
+            case AnnotationToolKind.Image:
+            {
+                if (string.IsNullOrWhiteSpace(item.ImagePath) || !File.Exists(item.ImagePath)) break;
+                using var img = XImage.FromFile(item.ImagePath);
+                gfx.DrawImage(img, rect);
+                break;
+            }
+
+            case AnnotationToolKind.Stamp:
+            {
+                var stampText = string.IsNullOrWhiteSpace(item.Text) ? "APPROVED" : item.Text.Trim().ToUpperInvariant();
+                var pen = new XPen(color, 2.0);
+                var fill = ToXColor(item.ColorArgb, Math.Clamp(item.Opacity * 0.12, 0.05, 0.22));
+                gfx.DrawRoundedRectangle(pen, new XSolidBrush(fill), rect, new XSize(4, 4));
+                var fontSize = Math.Clamp(rect.Height * 0.42, 9, 22);
+                var font = new XFont("Arial", fontSize, XFontStyleEx.Bold);
+                gfx.DrawString(stampText, font, new XSolidBrush(color), rect, XStringFormats.Center);
+                break;
+            }
+
+            case AnnotationToolKind.FormMark:
+            {
+                DrawFormMarkVector(gfx, rect, item.FormMarkSymbol ?? "check", color, Math.Max(1.4, item.StrokeWidth * 0.75));
+                break;
+            }
+
+            case AnnotationToolKind.Redact:
+            {
+                // Always burn 100% opaque black rectangle to permanently redact underlying visual content
+                gfx.DrawRectangle(XBrushes.Black, rect);
+                break;
+            }
+
+            case AnnotationToolKind.Link:
+            {
+                if (!string.IsNullOrWhiteSpace(item.LinkDisplayText))
+                {
+                    DrawLinkDisplayText(gfx, pageW, pageH, item);
+                }
                 break;
             }
 
@@ -363,6 +555,65 @@ public static class PdfAnnotationSaver
                 DrawFlattenedNoteBadge(gfx, pageW, pageH, item.Bounds, item.Author, item.Text, item.ColorArgb);
                 break;
             }
+
+            case AnnotationToolKind.FileAttachment:
+            {
+                var label = string.IsNullOrWhiteSpace(item.Text) ? "Attachment" : item.Text;
+                var badgeRect = new XRect(rect.X, rect.Y, Math.Max(90, Math.Min(180, label.Length * 5.8 + 22)), 20);
+                gfx.DrawRoundedRectangle(
+                    new XPen(XColor.FromArgb(255, 0, 102, 204), 0.9),
+                    new XSolidBrush(XColor.FromArgb(235, 236, 245, 255)),
+                    badgeRect,
+                    new XSize(4, 4));
+                var font = new XFont("Arial", 8.5, XFontStyleEx.Regular);
+                gfx.DrawString(label, font, new XSolidBrush(XColor.FromArgb(255, 18, 42, 74)),
+                    new XRect(badgeRect.X + 6, badgeRect.Y + 3, badgeRect.Width - 10, badgeRect.Height - 4), XStringFormats.TopLeft);
+                break;
+            }
+        }
+    }
+
+    private static void DrawLinkDisplayText(XGraphics gfx, double pageW, double pageH, AnnotationItem item)
+    {
+        if (string.IsNullOrWhiteSpace(item.LinkDisplayText)) return;
+        var rect = new XRect(
+            item.Bounds.X * pageW,
+            item.Bounds.Y * pageH,
+            Math.Max(90, item.Bounds.Width * pageW),
+            Math.Max(20, item.Bounds.Height * pageH));
+        var font = new XFont("Arial", Math.Clamp(item.FontSize, 8, 48), XFontStyleEx.Underline);
+        var color = ToXColor(item.ColorArgb == 0xFFFFD400 ? 0xFF0066CC : item.ColorArgb, item.Opacity);
+        var tf = new XTextFormatter(gfx);
+        tf.DrawString(item.LinkDisplayText, font, new XSolidBrush(color), rect);
+    }
+
+    private static void DrawFormMarkVector(XGraphics gfx, XRect r, string symbol, XColor color, double strokeW)
+    {
+        var pen = new XPen(color, strokeW) { LineCap = XLineCap.Round, LineJoin = XLineJoin.Round };
+        var brush = new XSolidBrush(color);
+        switch (symbol)
+        {
+            case "cross":
+                gfx.DrawLine(pen, r.Left + r.Width * 0.18, r.Top + r.Height * 0.18, r.Right - r.Width * 0.18, r.Bottom - r.Height * 0.18);
+                gfx.DrawLine(pen, r.Right - r.Width * 0.18, r.Top + r.Height * 0.18, r.Left + r.Width * 0.18, r.Bottom - r.Height * 0.18);
+                break;
+            case "dot":
+                var pad = Math.Min(r.Width, r.Height) * 0.22;
+                gfx.DrawEllipse(brush, new XRect(r.X + pad, r.Y + pad, Math.Max(4, r.Width - pad * 2), Math.Max(4, r.Height - pad * 2)));
+                break;
+            case "line":
+                gfx.DrawLine(pen, r.Left + r.Width * 0.1, r.Top + r.Height * 0.5, r.Right - r.Width * 0.1, r.Top + r.Height * 0.5);
+                break;
+            case "box":
+                gfx.DrawRectangle(pen, new XRect(r.X + r.Width * 0.15, r.Y + r.Height * 0.15, r.Width * 0.7, r.Height * 0.7));
+                break;
+            case "filledbox":
+                gfx.DrawRectangle(brush, new XRect(r.X + r.Width * 0.15, r.Y + r.Height * 0.15, r.Width * 0.7, r.Height * 0.7));
+                break;
+            default: // "check"
+                gfx.DrawLine(pen, r.Left + r.Width * 0.16, r.Top + r.Height * 0.54, r.Left + r.Width * 0.42, r.Bottom - r.Height * 0.2);
+                gfx.DrawLine(pen, r.Left + r.Width * 0.42, r.Bottom - r.Height * 0.2, r.Right - r.Width * 0.14, r.Top + r.Height * 0.2);
+                break;
         }
     }
 
@@ -375,5 +626,28 @@ public static class PdfAnnotationSaver
         var g = (int)((argb >> 8) & 0xFF);
         var b = (int)(argb & 0xFF);
         return XColor.FromArgb(a, r, g, b);
+    }
+
+    internal static PdfDocument OpenForModify(string filePath, string? password)
+    {
+        try
+        {
+            return string.IsNullOrEmpty(password)
+                ? PdfReader.Open(filePath, PdfDocumentOpenMode.Modify)
+                : PdfReader.Open(filePath, password, PdfDocumentOpenMode.Modify);
+        }
+        catch (Exception ex) when (ex is PdfReaderException or InvalidOperationException)
+        {
+            // Fallback when PDF has owner-only modify restriction or strict stream layout: import pages into a fresh editable doc
+            using var imported = string.IsNullOrEmpty(password)
+                ? PdfReader.Open(filePath, PdfDocumentOpenMode.Import)
+                : PdfReader.Open(filePath, password, PdfDocumentOpenMode.Import);
+            var copy = new PdfDocument();
+            copy.Info.Title = imported.Info.Title;
+            copy.Info.Author = imported.Info.Author;
+            for (var i = 0; i < imported.PageCount; i++)
+                copy.AddPage(imported.Pages[i]);
+            return copy;
+        }
     }
 }

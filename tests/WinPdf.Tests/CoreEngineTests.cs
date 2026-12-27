@@ -296,13 +296,13 @@ public sealed class CoreEngineTests
                 }
             };
 
-            // 1. Standard save (preserves interactive sticky note annotation + vector markup)
+            // 1. Standard save (preserves interactive sticky note + native Highlight annotation)
             await PdfAnnotationSaver.SaveAsync(draft.CacheFilePath, savedPath, items, [], [], flatten: false);
             using (var savedSession = await PdfiumDocumentSession.OpenAsync(savedPath))
             {
                 var annots = await savedSession.GetAnnotationsAsync();
-                Assert.Single(annots);
-                Assert.Equal("Signed off", annots[0].Contents);
+                Assert.Contains(annots, a => a.Contents == "Signed off");
+                Assert.Contains(annots, a => a.Subtype == "Highlight");
                 var matches = await savedSession.SearchAsync("Approved for Q4 release");
                 Assert.Single(matches);
             }
@@ -333,6 +333,373 @@ public sealed class CoreEngineTests
             PdfCreatorService.TryDeleteDraftFile(draft.CacheFilePath);
             if (File.Exists(savedPath)) File.Delete(savedPath);
             if (File.Exists(flattenedPath)) File.Delete(flattenedPath);
+        }
+    }
+
+    [Fact]
+    public async Task PdfDocumentEditService_AppliesWatermarkPageNumbersHeaderFooterAttachAndPassword()
+    {
+        var draft = PdfCreatorService.CreateBlankDraft(new CreateBlankPdfOptions(
+            "Edit Tools Test",
+            BlankPaperType.Blank,
+            PdfPaperSizePreset.A4,
+            Landscape: false,
+            PageCount: 2));
+
+        var watermarked = Path.Combine(Path.GetTempPath(), $"winpdf_wm_{Guid.NewGuid():N}.pdf");
+        var numbered = Path.Combine(Path.GetTempPath(), $"winpdf_num_{Guid.NewGuid():N}.pdf");
+        var headered = Path.Combine(Path.GetTempPath(), $"winpdf_hf_{Guid.NewGuid():N}.pdf");
+        var attached = Path.Combine(Path.GetTempPath(), $"winpdf_att_{Guid.NewGuid():N}.pdf");
+        var locked = Path.Combine(Path.GetTempPath(), $"winpdf_lock_{Guid.NewGuid():N}.pdf");
+        var unlocked = Path.Combine(Path.GetTempPath(), $"winpdf_unlock_{Guid.NewGuid():N}.pdf");
+        var sampleAttachment = Path.Combine(Path.GetTempPath(), $"winpdf_note_{Guid.NewGuid():N}.txt");
+        File.WriteAllText(sampleAttachment, "Embedded attachment payload");
+
+        try
+        {
+            await PdfDocumentEditService.ApplyWatermarkAsync(draft.CacheFilePath, watermarked, new WatermarkOptions("INTERNAL-WM"));
+            await PdfDocumentEditService.ApplyPageNumbersAsync(watermarked, numbered, new PageNumberOptions(PageNumberPosition.BottomCenter, PageNumberFormat.PageNumberOfTotal, 1));
+            await PdfDocumentEditService.ApplyHeaderFooterAsync(numbered, headered, new HeaderFooterOptions(HeaderCenter: "WinPDF Spec", FooterRight: "Page {page}/{total}"));
+            await PdfDocumentEditService.AttachFileAsync(headered, attached, sampleAttachment, 0, new PdfNormalizedRect(0.85, 0.08, 0.04, 0.04));
+
+            using (var session = await PdfiumDocumentSession.OpenAsync(attached))
+            {
+                Assert.Equal(2, session.PageCount);
+                Assert.NotEmpty(await session.SearchAsync("INTERNAL-WM"));
+                Assert.NotEmpty(await session.SearchAsync("Page 1 of 2"));
+                Assert.NotEmpty(await session.SearchAsync("WinPDF Spec"));
+                var annots = await session.GetAnnotationsAsync();
+                Assert.Contains(annots, a => a.Contents.Contains(Path.GetFileName(sampleAttachment), StringComparison.OrdinalIgnoreCase));
+            }
+
+            // Password protect & verify PDFium demands password, then unlock & verify opens without password
+            await PdfDocumentEditService.ProtectWithPasswordAsync(attached, locked, "secret123");
+            await Assert.ThrowsAsync<PdfPasswordRequiredException>(() => PdfiumDocumentSession.OpenAsync(locked));
+            using (var lockedSession = await PdfiumDocumentSession.OpenAsync(locked, "secret123"))
+            {
+                Assert.Equal(2, lockedSession.PageCount);
+            }
+
+            await PdfDocumentEditService.RemovePasswordAsync(locked, unlocked, "secret123");
+            using (var unlockedSession = await PdfiumDocumentSession.OpenAsync(unlocked))
+            {
+                Assert.Equal(2, unlockedSession.PageCount);
+            }
+        }
+        finally
+        {
+            PdfCreatorService.TryDeleteDraftFile(draft.CacheFilePath);
+            foreach (var f in new[] { watermarked, numbered, headered, attached, locked, unlocked, sampleAttachment })
+            {
+                if (File.Exists(f)) File.Delete(f);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task TextMarkup_SnapsStrictlyToPdfText_RejectsBlankMargins_AndSavesNativePdfMarkup()
+    {
+        var pdfPath = CreateSamplePdf(pageCount: 1);
+        var savedPath = Path.Combine(Path.GetTempPath(), $"winpdf_textmarkup_{Guid.NewGuid():N}.pdf");
+
+        try
+        {
+            using (var session = await PdfiumDocumentSession.OpenAsync(pdfPath))
+            {
+                // 1. Blank bottom-right corner of the page has NO text -> must return empty LineRects
+                var blankHit = session.GetTextSelection(0, 0.70, 0.75, 0.92, 0.88);
+                Assert.Empty(blankHit.LineRects);
+
+                // 2. Drag across the sample text line at y ~ 140pt on a 792pt page (~0.16..0.20)
+                var textHit = session.GetTextSelection(0, 0.14, 0.15, 0.65, 0.21);
+                Assert.NotEmpty(textHit.LineRects);
+                Assert.Contains("WinPDF", textHit.SelectedText, StringComparison.OrdinalIgnoreCase);
+
+                // 3. Save native PDF /Highlight & /Underline annotations and verify PDFium reads them back
+                var items = new List<AnnotationItem>
+                {
+                    new()
+                    {
+                        PageIndex = 0,
+                        Kind = AnnotationToolKind.Highlight,
+                        Bounds = textHit.LineRects[0],
+                        TextRects = [.. textHit.LineRects],
+                        ColorArgb = 0xFFFFD400,
+                        Text = textHit.SelectedText
+                    },
+                    new()
+                    {
+                        PageIndex = 0,
+                        Kind = AnnotationToolKind.Underline,
+                        Bounds = textHit.LineRects[0],
+                        TextRects = [.. textHit.LineRects],
+                        ColorArgb = 0xFF0078D4,
+                        Text = textHit.SelectedText
+                    }
+                };
+
+                await PdfAnnotationSaver.SaveAsync(pdfPath, savedPath, items, [], [], flatten: false);
+            }
+
+            using (var reopened = await PdfiumDocumentSession.OpenAsync(savedPath))
+            {
+                var annots = await reopened.GetAnnotationsAsync();
+                Assert.Contains(annots, a => a.Subtype == "Highlight");
+                Assert.Contains(annots, a => a.Subtype == "Underline");
+            }
+        }
+        finally
+        {
+            if (File.Exists(pdfPath)) File.Delete(pdfPath);
+            if (File.Exists(savedPath)) File.Delete(savedPath);
+        }
+    }
+
+    [Fact]
+    public async Task Links_SupportOptionalDisplayText_AndResolveViaPdfiumHitTest()
+    {
+        var draft = PdfCreatorService.CreateBlankDraft(new CreateBlankPdfOptions(
+            "Links Test",
+            BlankPaperType.Blank,
+            PdfPaperSizePreset.A4,
+            Landscape: false,
+            PageCount: 2));
+        var savedPath = Path.Combine(Path.GetTempPath(), $"winpdf_links_{Guid.NewGuid():N}.pdf");
+
+        try
+        {
+            var items = new List<AnnotationItem>
+            {
+                new()
+                {
+                    PageIndex = 0,
+                    Kind = AnnotationToolKind.Link,
+                    Bounds = new PdfNormalizedRect(0.15, 0.20, 0.30, 0.05),
+                    LinkUrl = "https://example.com/docs",
+                    LinkDisplayText = "Open Documentation",
+                    ColorArgb = 0xFF0066CC,
+                    FontSize = 14
+                },
+                new()
+                {
+                    PageIndex = 0,
+                    Kind = AnnotationToolKind.Link,
+                    Bounds = new PdfNormalizedRect(0.15, 0.40, 0.25, 0.05),
+                    LinkPageIndex = 1,
+                    LinkDisplayText = null // Invisible hotspot
+                }
+            };
+
+            await PdfAnnotationSaver.SaveAsync(draft.CacheFilePath, savedPath, items, [], [], flatten: false);
+
+            using var session = await PdfiumDocumentSession.OpenAsync(savedPath);
+
+            // 1. Custom display text is rendered and searchable
+            Assert.NotEmpty(await session.SearchAsync("Open Documentation"));
+
+            // 2. Hit-testing the web link returns the exact URI
+            var webHit = session.GetLinkAtPoint(0, 0.25, 0.22);
+            Assert.NotNull(webHit);
+            Assert.Equal("https://example.com/docs", webHit!.Url);
+
+            // 3. Hit-testing the blank/invisible internal link resolves to page index 1
+            var pageHit = session.GetLinkAtPoint(0, 0.25, 0.42);
+            Assert.NotNull(pageHit);
+            Assert.Equal(1, pageHit!.TargetPageIndex);
+
+            // 4. Empty area has no link
+            Assert.Null(session.GetLinkAtPoint(0, 0.85, 0.85));
+        }
+        finally
+        {
+            PdfCreatorService.TryDeleteDraftFile(draft.CacheFilePath);
+            if (File.Exists(savedPath)) File.Delete(savedPath);
+        }
+    }
+
+    [Fact]
+    public async Task PasswordLockedPdf_OpensWithPassword_SupportsUnicodePath_AndSavesAnnotations()
+    {
+        var draft = PdfCreatorService.CreateBlankDraft(new CreateBlankPdfOptions(
+            "Secret Doc",
+            BlankPaperType.Blank,
+            PdfPaperSizePreset.A4,
+            Landscape: false,
+            PageCount: 1));
+        var lockedPath = Path.Combine(Path.GetTempPath(), $"winpdf_🔒_résumé_{Guid.NewGuid():N}.pdf");
+        var annotatedPath = Path.Combine(Path.GetTempPath(), $"winpdf_locked_out_{Guid.NewGuid():N}.pdf");
+
+        try
+        {
+            await PdfDocumentEditService.ProtectWithPasswordAsync(draft.CacheFilePath, lockedPath, "Pass#2026");
+
+            // 1. Wrong/empty password throws PdfPasswordRequiredException
+            await Assert.ThrowsAsync<PdfPasswordRequiredException>(() => PdfiumDocumentSession.OpenAsync(lockedPath));
+            await Assert.ThrowsAsync<PdfPasswordRequiredException>(() => PdfiumDocumentSession.OpenAsync(lockedPath, "wrong"));
+
+            // 2. Correct password opens cleanly (even on Unicode filename!)
+            using (var session = await PdfiumDocumentSession.OpenAsync(lockedPath, "Pass#2026"))
+            {
+                Assert.True(session.IsPasswordProtected);
+                Assert.Equal(1, session.PageCount);
+            }
+
+            // 3. Saving annotations on a password-protected PDF succeeds when password is supplied
+            var items = new List<AnnotationItem>
+            {
+                new()
+                {
+                    PageIndex = 0,
+                    Kind = AnnotationToolKind.AddText,
+                    Bounds = new PdfNormalizedRect(0.2, 0.2, 0.3, 0.05),
+                    Text = "Unlocked & edited",
+                    ColorArgb = 0xFF141416,
+                    FontSize = 14
+                }
+            };
+            await PdfAnnotationSaver.SaveAsync(lockedPath, annotatedPath, items, [], [], flatten: false, password: "Pass#2026");
+
+            using (var reopened = await PdfiumDocumentSession.OpenAsync(annotatedPath, "Pass#2026"))
+            {
+                Assert.NotEmpty(await reopened.SearchAsync("Unlocked & edited"));
+            }
+        }
+        finally
+        {
+            PdfCreatorService.TryDeleteDraftFile(draft.CacheFilePath);
+            if (File.Exists(lockedPath)) File.Delete(lockedPath);
+            if (File.Exists(annotatedPath)) File.Delete(annotatedPath);
+        }
+    }
+
+    [Fact]
+    public async Task PdfiumSession_HideAnnotationsFlag_OmitsEmbeddedPdfAnnotations()
+    {
+        var draft = PdfCreatorService.CreateBlankDraft(new CreateBlankPdfOptions(
+            "Hide Annots Test",
+            BlankPaperType.Blank,
+            PdfPaperSizePreset.A4,
+            Landscape: false,
+            PageCount: 1));
+        var savedPath = Path.Combine(Path.GetTempPath(), $"winpdf_hideannots_{Guid.NewGuid():N}.pdf");
+
+        try
+        {
+            var items = new List<AnnotationItem>
+            {
+                new()
+                {
+                    PageIndex = 0,
+                    Kind = AnnotationToolKind.StickyNote,
+                    Bounds = new PdfNormalizedRect(0.3, 0.3, 0.08, 0.08),
+                    ColorArgb = 0xFFFFD400,
+                    Author = "Reviewer",
+                    Text = "Hidden when toggle is ON"
+                }
+            };
+
+            await PdfAnnotationSaver.SaveAsync(draft.CacheFilePath, savedPath, items, [], [], flatten: false);
+
+            using var session = await PdfiumDocumentSession.OpenAsync(savedPath);
+            using var withAnnots = await session.RenderPageAsync(0, 400, ReadingTheme.Light, hideAnnotations: false);
+            using var withoutAnnots = await session.RenderPageAsync(0, 400, ReadingTheme.Light, hideAnnotations: true);
+
+            static int CountNonWhitePixels(RenderedPageBitmap bmp)
+            {
+                var count = 0;
+                for (var i = 0; i < bmp.Pixels.Length; i += 4)
+                {
+                    if (bmp.Pixels[i] < 245 || bmp.Pixels[i + 1] < 245 || bmp.Pixels[i + 2] < 245)
+                        count++;
+                }
+                return count;
+            }
+
+            Assert.True(CountNonWhitePixels(withAnnots) > 20);
+            Assert.Equal(0, CountNonWhitePixels(withoutAnnots));
+        }
+        finally
+        {
+            PdfCreatorService.TryDeleteDraftFile(draft.CacheFilePath);
+            if (File.Exists(savedPath)) File.Delete(savedPath);
+        }
+    }
+
+    [Fact]
+    public async Task Attachments_AttachMultipleIncludingOpenFile_ListExtractAndRemove()
+    {
+        var draft = PdfCreatorService.CreateBlankDraft(new CreateBlankPdfOptions(
+            "Attachment Lifecycle",
+            BlankPaperType.Blank,
+            PdfPaperSizePreset.A4,
+            Landscape: false,
+            PageCount: 1));
+        var step1 = Path.Combine(Path.GetTempPath(), $"winpdf_att1_{Guid.NewGuid():N}.pdf");
+        var step2 = Path.Combine(Path.GetTempPath(), $"winpdf_att2_{Guid.NewGuid():N}.pdf");
+        var step3 = Path.Combine(Path.GetTempPath(), $"winpdf_att3_{Guid.NewGuid():N}.pdf");
+        var fileA = Path.Combine(Path.GetTempPath(), $"report_résumé_{Guid.NewGuid():N}.txt");
+        var fileB = Path.Combine(Path.GetTempPath(), $"data_{Guid.NewGuid():N}.bin");
+        var extractedA = Path.Combine(Path.GetTempPath(), $"extracted_{Guid.NewGuid():N}.txt");
+
+        var payloadA = System.Text.Encoding.UTF8.GetBytes("Quarterly revenue table — 2026");
+        var payloadB = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x42, 0x99 };
+        File.WriteAllBytes(fileA, payloadA);
+        File.WriteAllBytes(fileB, payloadB);
+
+        try
+        {
+            // Keep fileA open for reading in another handle to prove FileShare.ReadWrite works!
+            using (var lockStream = new FileStream(fileA, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                await PdfDocumentEditService.AttachFileAsync(draft.CacheFilePath, step1, fileA, 0, new PdfNormalizedRect(0.85, 0.08, 0.04, 0.04));
+            }
+
+            // Attach a second binary file onto a PDF that ALREADY has /Annots and /Names/EmbeddedFiles
+            await PdfDocumentEditService.AttachFileAsync(step1, step2, fileB, 0, new PdfNormalizedRect(0.80, 0.08, 0.04, 0.04));
+
+            var list = await PdfDocumentEditService.ListAttachmentsAsync(step2);
+            Assert.Equal(2, list.Count);
+            Assert.Contains(list, e => e.FileName == Path.GetFileName(fileA) && e.SizeBytes == payloadA.Length);
+            Assert.Contains(list, e => e.FileName == Path.GetFileName(fileB) && e.SizeBytes == payloadB.Length);
+
+            // Extract and verify byte-for-byte equality
+            await PdfDocumentEditService.ExtractAttachmentAsync(step2, Path.GetFileName(fileA), extractedA);
+            Assert.Equal(payloadA, File.ReadAllBytes(extractedA));
+
+            // Remove fileA and confirm only fileB remains
+            await PdfDocumentEditService.RemoveAttachmentAsync(step2, step3, Path.GetFileName(fileA));
+            var remaining = await PdfDocumentEditService.ListAttachmentsAsync(step3);
+            Assert.Single(remaining);
+            Assert.Equal(Path.GetFileName(fileB), remaining[0].FileName);
+
+            // Also verify batch multi-file AttachFilesToDocumentAsync + PlaceAttachmentPinAsync!
+            var multiOut = Path.Combine(Path.GetTempPath(), $"winpdf_multi_att_{Guid.NewGuid():N}.pdf");
+            var pinnedOut = Path.Combine(Path.GetTempPath(), $"winpdf_pinned_att_{Guid.NewGuid():N}.pdf");
+            try
+            {
+                await PdfDocumentEditService.AttachFilesToDocumentAsync(draft.CacheFilePath, multiOut, [fileA, fileB]);
+                var multiList = await PdfDocumentEditService.ListAttachmentsAsync(multiOut);
+                Assert.Equal(2, multiList.Count);
+                Assert.All(multiList, e => Assert.Null(e.PageIndex)); // Unpinned document-level attachments
+
+                await PdfDocumentEditService.PlaceAttachmentPinAsync(multiOut, pinnedOut, [Path.GetFileName(fileA)], 0, 0.42, 0.55);
+                var pinnedList = await PdfDocumentEditService.ListAttachmentsAsync(pinnedOut);
+                Assert.Equal(2, pinnedList.Count);
+                Assert.Contains(pinnedList, e => e.FileName == Path.GetFileName(fileA) && e.PageIndex == 0);
+            }
+            finally
+            {
+                if (File.Exists(multiOut)) File.Delete(multiOut);
+                if (File.Exists(pinnedOut)) File.Delete(pinnedOut);
+            }
+        }
+        finally
+        {
+            PdfCreatorService.TryDeleteDraftFile(draft.CacheFilePath);
+            foreach (var f in new[] { step1, step2, step3, fileA, fileB, extractedA })
+            {
+                if (File.Exists(f)) File.Delete(f);
+            }
         }
     }
 }

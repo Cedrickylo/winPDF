@@ -210,6 +210,18 @@ public static partial class PdfiumNative
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int FPDFText_GetCharIndexAtPos(IntPtr textPage, double x, double y, double xTolerance, double yTolerance);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int FPDFText_GetCharBox(IntPtr textPage, int index, out double left, out double right, out double bottom, out double top);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial uint FPDFText_GetUnicode(IntPtr textPage, int index);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     public static unsafe partial IntPtr FPDFText_FindStart(IntPtr textPage, ushort* findWhat, uint flags, int startIndex);
 
     [LibraryImport(LibraryName)]
@@ -248,6 +260,37 @@ public static partial class PdfiumNative
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     public static partial int FPDFDest_GetDestPageIndex(IntPtr document, IntPtr dest);
+
+    // Links & Actions
+    public const uint PDFACTION_UNSUPPORTED = 0;
+    public const uint PDFACTION_GOTO = 1;
+    public const uint PDFACTION_REMOTEGOTO = 2;
+    public const uint PDFACTION_URI = 3;
+    public const uint PDFACTION_LAUNCH = 4;
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial IntPtr FPDFLink_GetLinkAtPoint(IntPtr page, double x, double y);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial IntPtr FPDFLink_GetDest(IntPtr document, IntPtr link);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial IntPtr FPDFLink_GetAction(IntPtr link);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial uint FPDFAction_GetType(IntPtr action);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial IntPtr FPDFAction_GetDest(IntPtr document, IntPtr action);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe partial uint FPDFAction_GetURIPath(IntPtr document, IntPtr action, void* buffer, uint buflen);
 
     // Annotations (read existing PDF annotations)
     [LibraryImport(LibraryName)]

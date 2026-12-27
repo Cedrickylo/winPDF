@@ -8,15 +8,23 @@ public enum AnnotationToolKind
     Highlight = 1,
     Underline = 2,
     Strikethrough = 3,
-    Ink = 4,
-    Eraser = 5,
-    TextBox = 6,
-    StickyNote = 7,
-    Rectangle = 8,
-    Ellipse = 9,
-    Line = 10,
-    Arrow = 11,
-    Signature = 12
+    AreaHighlight = 4,
+    Ink = 5,
+    Eraser = 6,
+    TextBox = 7,
+    StickyNote = 8,
+    Rectangle = 9,
+    Ellipse = 10,
+    Line = 11,
+    Arrow = 12,
+    Stamp = 13,
+    AddText = 14,
+    Image = 15,
+    Link = 16,
+    FormMark = 17,
+    Signature = 18,
+    Redact = 19,
+    FileAttachment = 20
 }
 
 /// <summary>
@@ -36,12 +44,23 @@ public sealed class AnnotationItem
     public double FontSize { get; set; } = 13.0;
     public string Text { get; set; } = string.Empty;
     public string Author { get; set; } = Environment.UserName;
+    public string? ImagePath { get; set; }
+    public string? AttachmentFilePath { get; set; }
+    public string? LinkUrl { get; set; }
+    public int? LinkPageIndex { get; set; }
+    public string? LinkDisplayText { get; set; }
+    public string? FormMarkSymbol { get; set; }
     public DateTimeOffset CreatedUtc { get; init; } = DateTimeOffset.UtcNow;
 
     /// <summary>
     /// Normalized page-space stroke paths (1 stroke for Ink/Line/Arrow; multiple strokes for Signature).
     /// </summary>
     public List<List<NormalizedPoint>> Strokes { get; init; } = [];
+
+    /// <summary>
+    /// Exact text-snapped per-line rectangles for text markup annotations (Highlight, Underline, Strikethrough).
+    /// </summary>
+    public List<PdfNormalizedRect> TextRects { get; init; } = [];
 
     public int PageNumber => PageIndex + 1;
 
@@ -50,23 +69,36 @@ public sealed class AnnotationItem
         AnnotationToolKind.Highlight => "Highlight",
         AnnotationToolKind.Underline => "Underline",
         AnnotationToolKind.Strikethrough => "Strikethrough",
+        AnnotationToolKind.AreaHighlight => "Area Highlight",
         AnnotationToolKind.Ink => "Ink",
         AnnotationToolKind.TextBox => "Text Box",
         AnnotationToolKind.StickyNote => "Sticky Note",
         AnnotationToolKind.Rectangle => "Rectangle",
-        AnnotationToolKind.Ellipse => "Ellipse",
+        AnnotationToolKind.Ellipse => "Oval",
         AnnotationToolKind.Line => "Line",
         AnnotationToolKind.Arrow => "Arrow",
+        AnnotationToolKind.Stamp => "Stamp",
+        AnnotationToolKind.AddText => "Added Text",
+        AnnotationToolKind.Image => "Image",
+        AnnotationToolKind.Link => "Link",
+        AnnotationToolKind.FormMark => "Form Mark",
         AnnotationToolKind.Signature => "Signature",
+        AnnotationToolKind.Redact => "Redaction",
+        AnnotationToolKind.FileAttachment => "File Attachment",
         _ => "Annotation"
     };
 
-    public PdfAnnotationSummary ToSummary() => new(
-        PageIndex,
-        -1,
-        DisplayKind,
-        string.IsNullOrWhiteSpace(Text) ? DisplayKind : Text,
-        Author,
-        Bounds,
-        ColorArgb);
+    public PdfAnnotationSummary ToSummary()
+    {
+        var summary = !string.IsNullOrWhiteSpace(Text)
+            ? Text
+            : !string.IsNullOrWhiteSpace(LinkUrl)
+                ? LinkUrl
+                : LinkPageIndex.HasValue
+                    ? $"Go to page {LinkPageIndex.Value + 1}"
+                    : !string.IsNullOrWhiteSpace(FormMarkSymbol)
+                        ? $"Form mark ({FormMarkSymbol})"
+                        : DisplayKind;
+        return new PdfAnnotationSummary(PageIndex, -1, DisplayKind, summary, Author, Bounds, ColorArgb);
+    }
 }

@@ -209,6 +209,7 @@ public sealed partial class MainWindow : Window
         HomeViewHost.Opacity = 1.0;
         SetTabContentPresenterVisible(false);
         Title = "WinPDF";
+        UpdateMinimumWindowSize();
     }
 
     private void SelectDocumentTabVisual()
@@ -223,6 +224,22 @@ public sealed partial class MainWindow : Window
         SettingsViewHost.Opacity = 0.0;
         SettingsViewHost.Visibility = Visibility.Collapsed;
         SetTabContentPresenterVisible(true);
+        UpdateMinimumWindowSize();
+    }
+
+    private void UpdateMinimumWindowSize()
+    {
+        if (AppWindow.Presenter is not OverlappedPresenter overlapped) return;
+
+        var minW = 560;
+        if (!_isHomeSelected && !_isSettingsOpen &&
+            (MainTabView.SelectedItem as TabViewItem)?.Content is DocumentTabView activeDoc)
+        {
+            minW = activeDoc.GetRequiredMinimumWindowWidth();
+        }
+
+        overlapped.PreferredMinimumWidth = minW;
+        overlapped.PreferredMinimumHeight = 440;
     }
 
     public void ShowSettingsView()
@@ -243,6 +260,7 @@ public sealed partial class MainWindow : Window
         SettingsViewHost.Visibility = Visibility.Visible;
         SettingsViewHost.Opacity = 1.0;
         Title = "Settings — WinPDF";
+        UpdateMinimumWindowSize();
     }
 
     private void CloseSettingsView()
@@ -490,6 +508,7 @@ public sealed partial class MainWindow : Window
         }
 
         string? password = null;
+        var incorrectAttempt = false;
         while (true)
         {
             try
@@ -498,14 +517,19 @@ public sealed partial class MainWindow : Window
                 RecentFilesStore.Record(filePath, session.PageCount);
                 _homeVm.RefreshRecent();
 
-                var docVm = new DocumentTabViewModel(session, isUnsavedDraft: false, displayTitle: session.Info.FileName);
+                var docVm = new DocumentTabViewModel(
+                    session,
+                    isUnsavedDraft: false,
+                    displayTitle: session.Info.FileName,
+                    documentPassword: password);
                 CreateAndSelectDocumentTab(docVm);
                 return;
             }
             catch (PdfPasswordRequiredException)
             {
-                password = await PromptForPasswordAsync(Path.GetFileName(filePath));
+                password = await PromptForPasswordAsync(Path.GetFileName(filePath), incorrectAttempt);
                 if (password is null) return;
+                incorrectAttempt = true;
             }
             catch (Exception ex)
             {
@@ -565,6 +589,7 @@ public sealed partial class MainWindow : Window
         docView.ToggleFullScreenRequested += ToggleFullScreen;
         docView.StartSlideshowRequested += StartSlideshow;
         docView.OpenSettingsRequested += ShowSettingsView;
+        docView.LayoutConstraintsChanged += UpdateMinimumWindowSize;
     }
 
     internal void AttachTransferredTab(TabViewItem tab)
@@ -986,6 +1011,16 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        if (e.Key == VirtualKey.Delete &&
+            FocusManager.GetFocusedElement(RootLayout.XamlRoot) is not TextBox and not PasswordBox &&
+            !_isHomeSelected && !_isSettingsOpen &&
+            (MainTabView.SelectedItem as TabViewItem)?.Content is DocumentTabView delDoc &&
+            delDoc.TryDeleteSelectedAnnotation())
+        {
+            e.Handled = true;
+            return;
+        }
+
         if (e.Key == VirtualKey.Escape)
         {
             if (IsFullScreen)
@@ -1094,22 +1129,81 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task<string?> PromptForPasswordAsync(string fileName)
+    private async Task<XamlRoot?> EnsureXamlRootAsync()
     {
-        var box = new PasswordBox { PlaceholderText = "Enter document password" };
+        if (RootLayout.XamlRoot is not null) return RootLayout.XamlRoot;
+        var tcs = new TaskCompletionSource<XamlRoot?>();
+        void OnLoaded(object s, RoutedEventArgs e)
+        {
+            RootLayout.Loaded -= OnLoaded;
+            tcs.TrySetResult(RootLayout.XamlRoot);
+        }
+        RootLayout.Loaded += OnLoaded;
+        if (RootLayout.XamlRoot is not null)
+        {
+            RootLayout.Loaded -= OnLoaded;
+            return RootLayout.XamlRoot;
+        }
+        return await tcs.Task;
+    }
+
+    private async Task<string?> PromptForPasswordAsync(string fileName, bool isIncorrectAttempt)
+    {
+        var xamlRoot = await EnsureXamlRootAsync();
+        if (xamlRoot is null) return null;
+
+        var box = new PasswordBox
+        {
+            Header = "Document password",
+            PlaceholderText = "Enter password to unlock",
+            PasswordRevealMode = PasswordRevealMode.Peek
+        };
+
+        var panel = new StackPanel { Spacing = 8, MinWidth = 310 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = $"\"{fileName}\" is password protected.",
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 13
+        });
+        panel.Children.Add(box);
+
+        if (isIncorrectAttempt)
+        {
+            panel.Children.Add(new TextBlock
+            {
+                Text = "Incorrect password. Please try again.",
+                FontSize = 12,
+                Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 217, 48, 37))
+            });
+        }
+
+        var submittedByEnter = false;
         var dialog = new ContentDialog
         {
-            Title = $"Password required — {fileName}",
-            Content = box,
+            Title = "Password required",
+            Content = panel,
             PrimaryButtonText = "Unlock",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = RootLayout.XamlRoot,
+            XamlRoot = xamlRoot,
             RequestedTheme = SystemEffectsService.EffectiveTheme
         };
 
+        box.KeyDown += (_, e) =>
+        {
+            if (e.Key == VirtualKey.Enter)
+            {
+                submittedByEnter = true;
+                dialog.Hide();
+                e.Handled = true;
+            }
+        };
+
+        dialog.Opened += (_, _) => box.Focus(FocusState.Programmatic);
+
         var result = await dialog.ShowAsync();
-        return result == ContentDialogResult.Primary ? box.Password : null;
+        return (result == ContentDialogResult.Primary || submittedByEnter) ? box.Password : null;
     }
 
     private async Task ShowErrorDialogAsync(string title, string message)

@@ -41,7 +41,10 @@ public sealed record PdfCommentDraft(
 /// </summary>
 public static class PdfFormAndCommentService
 {
-    public static Task<IReadOnlyList<PdfInteractiveFormField>> LoadFormFieldsAsync(string filePath, CancellationToken ct = default)
+    public static Task<IReadOnlyList<PdfInteractiveFormField>> LoadFormFieldsAsync(
+        string filePath,
+        string? password = null,
+        CancellationToken ct = default)
     {
         return Task.Run<IReadOnlyList<PdfInteractiveFormField>>(() =>
         {
@@ -50,7 +53,9 @@ public static class PdfFormAndCommentService
 
             try
             {
-                using var doc = PdfReader.Open(filePath, PdfDocumentOpenMode.Import);
+                using var doc = string.IsNullOrEmpty(password)
+                    ? PdfReader.Open(filePath, PdfDocumentOpenMode.Import)
+                    : PdfReader.Open(filePath, password, PdfDocumentOpenMode.Import);
                 var form = doc.AcroForm;
                 if (form is null || form.Fields.Count == 0) return fields;
 

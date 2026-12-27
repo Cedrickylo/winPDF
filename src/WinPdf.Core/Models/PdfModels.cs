@@ -62,6 +62,14 @@ public sealed record SearchMatch(
     public int PageNumber => PageIndex + 1;
 }
 
+public sealed record PdfTextSelectionResult(
+    IReadOnlyList<PdfNormalizedRect> LineRects,
+    string SelectedText);
+
+public sealed record PdfLinkHit(
+    string? Url,
+    int? TargetPageIndex);
+
 public sealed record PdfAnnotationSummary(
     int PageIndex,
     int AnnotIndex,

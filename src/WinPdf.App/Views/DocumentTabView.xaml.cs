@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.Storage.Pickers;
 using Windows.System;
 using WinPdf.App.Controls;
 using WinPdf.App.Services;
@@ -16,6 +17,7 @@ using WinPdf.App.ViewModels;
 using WinPdf.Core.Annotations;
 using WinPdf.Core.Models;
 using WinPdf.Core.Services;
+using WinRT.Interop;
 
 namespace WinPdf.App.Views;
 
@@ -48,6 +50,27 @@ public sealed partial class DocumentTabView : UserControl
     public event Action? ToggleFullScreenRequested;
     public event Action? StartSlideshowRequested;
     public event Action? OpenSettingsRequested;
+    public event Action? LayoutConstraintsChanged;
+
+    /// <summary>
+    /// Computes the minimum window width so that when the Document Inspector is open,
+    /// the PDF viewport still fits at least a 25%-zoomed page beside the open pane(s).
+    /// </summary>
+    public int GetRequiredMinimumWindowWidth()
+    {
+        const int baseToolbarMin = 560;
+        if (_vm is null) return baseToolbarMin;
+
+        // 25% zoom of 820px base page = 205px + viewport margins (~55px) = 260px
+        const int pdfAt25PercentMin = 260;
+        var rightW = _vm.IsRightPaneOpen ? (int)Math.Round(_isSmallToolbar ? 238.0 : 276.0) : 0;
+        var leftW = _vm.IsLeftPaneOpen ? (int)Math.Round(Math.Min(_leftPaneWidth, 180.0)) : 0;
+
+        if (!_vm.IsRightPaneOpen)
+            return baseToolbarMin;
+
+        return Math.Max(baseToolbarMin, pdfAt25PercentMin + rightW + leftW + 16);
+    }
 
     private void OnSystemPreferencesChanged()
     {
@@ -70,8 +93,49 @@ public sealed partial class DocumentTabView : UserControl
         SystemEffectsService.ApplyToFlyout(ViewModeFlyout);
         SystemEffectsService.ApplyToFlyout(MoreMenuFlyout);
         SystemEffectsService.ApplyToFlyout(ShapesFlyout);
+        SystemEffectsService.ApplyToFlyout(StampFlyout);
+        SystemEffectsService.ApplyToFlyout(AnnotateOverflowFlyout);
+        SystemEffectsService.ApplyToFlyout(FormMarksFlyout);
+        SystemEffectsService.ApplyToFlyout(InsertElementsFlyout);
+        SystemEffectsService.ApplyToFlyout(ProtectFlyout);
+        SystemEffectsService.ApplyToFlyout(EditOverflowFlyout);
+        SystemEffectsService.ApplyToFlyout(CustomColorFlyout);
         SystemEffectsService.ApplyToFloatingSurface(SearchBarBorder);
         SyncAnnotationToolUi();
+    }
+
+    private void SubToolbarBorder_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var w = e.NewSize.Width;
+
+        // 1. Annotate toolbar responsive overflow
+        var narrowAnnotate = w < 720.0;
+        var compactLabels = w < 640.0;
+        AnnotateSecondaryGroup.Visibility = narrowAnnotate ? Visibility.Collapsed : Visibility.Visible;
+        AnnotateOverflowBtn.Visibility = narrowAnnotate ? Visibility.Visible : Visibility.Collapsed;
+        ToolShapesLabel.Visibility = compactLabels ? Visibility.Collapsed : Visibility.Visible;
+        StampBtnLabel.Visibility = w < 800.0 ? Visibility.Collapsed : Visibility.Visible;
+
+        // 2. Edit toolbar responsive overflow: keep full text on Link/Insert/Redact/Protect whenever visible,
+        // and fold cleanly into overflow before anything can ever get cropped
+        var narrowEdit = w < 890.0;
+        var compactEditLabels = w < 640.0;
+        EditSecondaryGroup.Visibility = narrowEdit ? Visibility.Collapsed : Visibility.Visible;
+        EditOverflowBtn.Visibility = narrowEdit ? Visibility.Visible : Visibility.Collapsed;
+
+        var labelVis = compactEditLabels ? Visibility.Collapsed : Visibility.Visible;
+        EditAddTextLabel.Visibility = labelVis;
+        EditAddImageLabel.Visibility = labelVis;
+        FormMarksLabel.Visibility = labelVis;
+        EditSignLabel.Visibility = labelVis;
+
+        EditLinkLabel.Visibility = Visibility.Visible;
+        EditInsertLabel.Visibility = Visibility.Visible;
+        EditRedactLabel.Visibility = Visibility.Visible;
+        EditProtectLabel.Visibility = Visibility.Visible;
+
+        // 3. Shared Save button label hides cleanly on very small windows
+        SubToolbarSaveLabel.Visibility = w < 600.0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void TopToolbarBorder_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -102,8 +166,14 @@ public sealed partial class DocumentTabView : UserControl
         ModeDropdownCombo.Width = compactControls ? 96 : 104;
         SearchQueryBox.Width = ultraCompact ? 148 : 232;
 
-        // 4. Keep PDF viewport roomy on narrow windows by clamping left pane width
-        if (_vm is not null && _vm.IsLeftPaneOpen && w > 200 && w < 700)
+        // 4. Auto-hide nav panel when in Edit/Annotate mode on small windows so minimum window size stays small
+        if (_vm is not null && w > 200 && w < 960.0 &&
+            (_vm.ActiveMode is AppWorkspaceMode.Annotate or AppWorkspaceMode.Edit) &&
+            _vm.IsLeftPaneOpen)
+        {
+            _vm.IsLeftPaneOpen = false;
+        }
+        else if (_vm is not null && _vm.IsLeftPaneOpen && w > 200 && w < 700)
         {
             var maxPane = Math.Max(160.0, Math.Round(w * 0.34));
             if (_leftPaneWidth > maxPane)
@@ -182,8 +252,26 @@ public sealed partial class DocumentTabView : UserControl
         Viewport.CommentSpotClicked += Viewport_CommentSpotClicked;
         Viewport.TextBoxSpotClicked -= Viewport_TextBoxSpotClicked;
         Viewport.TextBoxSpotClicked += Viewport_TextBoxSpotClicked;
+        Viewport.AddTextSpotClicked -= Viewport_AddTextSpotClicked;
+        Viewport.AddTextSpotClicked += Viewport_AddTextSpotClicked;
+        Viewport.ImageRectDragged -= Viewport_ImageRectDragged;
+        Viewport.ImageRectDragged += Viewport_ImageRectDragged;
+        Viewport.LinkRectDragged -= Viewport_LinkRectDragged;
+        Viewport.LinkRectDragged += Viewport_LinkRectDragged;
+        Viewport.StampSpotClicked -= Viewport_StampSpotClicked;
+        Viewport.StampSpotClicked += Viewport_StampSpotClicked;
+        Viewport.FormMarkSpotClicked -= Viewport_FormMarkSpotClicked;
+        Viewport.FormMarkSpotClicked += Viewport_FormMarkSpotClicked;
         Viewport.SignatureSpotClicked -= Viewport_SignatureSpotClicked;
         Viewport.SignatureSpotClicked += Viewport_SignatureSpotClicked;
+        Viewport.AttachmentSpotClicked -= Viewport_AttachmentSpotClicked;
+        Viewport.AttachmentSpotClicked += Viewport_AttachmentSpotClicked;
+        Viewport.AnnotationDoubleClicked -= Viewport_AnnotationDoubleClicked;
+        Viewport.AnnotationDoubleClicked += Viewport_AnnotationDoubleClicked;
+        Viewport.LinkActivated -= Viewport_LinkActivated;
+        Viewport.LinkActivated += Viewport_LinkActivated;
+        Viewport.StickyNoteActivated -= Viewport_StickyNoteActivated;
+        Viewport.StickyNoteActivated += Viewport_StickyNoteActivated;
         SyncAnnotationToolUi();
         Viewport.Attach(_vm);
     }
@@ -195,7 +283,16 @@ public sealed partial class DocumentTabView : UserControl
         _printService = null;
         Viewport.CommentSpotClicked -= Viewport_CommentSpotClicked;
         Viewport.TextBoxSpotClicked -= Viewport_TextBoxSpotClicked;
+        Viewport.AddTextSpotClicked -= Viewport_AddTextSpotClicked;
+        Viewport.ImageRectDragged -= Viewport_ImageRectDragged;
+        Viewport.LinkRectDragged -= Viewport_LinkRectDragged;
+        Viewport.StampSpotClicked -= Viewport_StampSpotClicked;
+        Viewport.FormMarkSpotClicked -= Viewport_FormMarkSpotClicked;
         Viewport.SignatureSpotClicked -= Viewport_SignatureSpotClicked;
+        Viewport.AttachmentSpotClicked -= Viewport_AttachmentSpotClicked;
+        Viewport.AnnotationDoubleClicked -= Viewport_AnnotationDoubleClicked;
+        Viewport.LinkActivated -= Viewport_LinkActivated;
+        Viewport.StickyNoteActivated -= Viewport_StickyNoteActivated;
 
         if (_vm is not null)
         {
@@ -207,10 +304,18 @@ public sealed partial class DocumentTabView : UserControl
 
     public void Undo() => _vm?.UndoAnnotation();
     public void Redo() => _vm?.RedoAnnotation();
+    public bool TryDeleteSelectedAnnotation() => _vm?.DeleteSelectedAnnotation() == true;
 
     public bool TryClearActiveTool()
     {
-        if (_vm is null || _vm.ActiveAnnotationTool == AnnotationToolKind.None) return false;
+        if (_vm is null) return false;
+        if (_vm.SelectedAnnotation is not null)
+        {
+            _vm.SelectedAnnotation = null;
+            SyncAnnotationToolUi();
+            return true;
+        }
+        if (_vm.ActiveAnnotationTool == AnnotationToolKind.None) return false;
         _vm.SelectAnnotationTool(AnnotationToolKind.None);
         SyncAnnotationToolUi();
         return true;
@@ -293,10 +398,14 @@ public sealed partial class DocumentTabView : UserControl
             case nameof(DocumentTabViewModel.LayoutMode):
             case nameof(DocumentTabViewModel.ReadingTheme):
             case nameof(DocumentTabViewModel.IsVerticalScrolling):
+            case nameof(DocumentTabViewModel.HideAnnotations):
                 SyncViewModeFlyoutState();
+                SyncAnnotationToolUi();
                 break;
             case nameof(DocumentTabViewModel.ActiveAnnotationTool):
             case nameof(DocumentTabViewModel.ActiveAnnotationColorArgb):
+            case nameof(DocumentTabViewModel.ActiveFontSize):
+            case nameof(DocumentTabViewModel.SelectedAnnotation):
             case nameof(DocumentTabViewModel.CanUndo):
             case nameof(DocumentTabViewModel.CanRedo):
                 SyncAnnotationToolUi();
@@ -329,7 +438,8 @@ public sealed partial class DocumentTabView : UserControl
         RightPaneToggle.IsChecked = _vm.IsRightPaneOpen;
         if (_vm.IsRightPaneOpen)
         {
-            RightPaneColumn.Width = new GridLength(268);
+            var inspectorW = _isSmallToolbar ? 238.0 : 276.0;
+            RightPaneColumn.Width = new GridLength(inspectorW);
             RightPaneBorder.Visibility = Visibility.Visible;
             RightPaneBorder.Opacity = 1.0;
             RightPaneBorder.Translation = Vector3.Zero;
@@ -341,6 +451,8 @@ public sealed partial class DocumentTabView : UserControl
             RightPaneBorder.Visibility = Visibility.Collapsed;
             RightPaneColumn.Width = new GridLength(0);
         }
+
+        LayoutConstraintsChanged?.Invoke();
     }
 
     private void LeftPaneSplitter_DragDelta(double delta)
@@ -407,6 +519,7 @@ public sealed partial class DocumentTabView : UserControl
             LayoutReflowBtn.IsChecked = _vm.LayoutMode == PageLayoutMode.Reflow;
 
             VerticalScrollToggle.IsOn = _vm.IsVerticalScrolling;
+            ViewModeHideAnnotationsToggle.IsOn = _vm.HideAnnotations;
 
             var isDark = SystemEffectsService.EffectiveTheme == ElementTheme.Dark;
             var accent = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0, 120, 212));
@@ -638,8 +751,22 @@ public sealed partial class DocumentTabView : UserControl
             _vm.FocusSearchMatch(match);
     }
 
-    private void LeftPaneToggle_Click(object sender, RoutedEventArgs e) => _vm?.ToggleLeftPane();
-    private void RightPaneToggle_Click(object sender, RoutedEventArgs e) => _vm?.ToggleRightPane();
+    private void LeftPaneToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        _vm.ToggleLeftPane();
+        // On small windows, don't let both side panels fight for space at once
+        if (_vm.IsLeftPaneOpen && ActualWidth > 0 && ActualWidth < 860.0 && _vm.IsRightPaneOpen)
+            _vm.IsRightPaneOpen = false;
+    }
+
+    private void RightPaneToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        _vm.ToggleRightPane();
+        if (_vm.IsRightPaneOpen && ActualWidth > 0 && ActualWidth < 960.0 && _vm.IsLeftPaneOpen)
+            _vm.IsLeftPaneOpen = false;
+    }
 
     private void SearchToggle_Click(object sender, RoutedEventArgs e)
     {
@@ -685,55 +812,181 @@ public sealed partial class DocumentTabView : UserControl
             ModeDropdownCombo.SelectedIndex = (int)mode;
         _syncingControls = false;
 
-        var isAnnotOrEdit = mode is AppWorkspaceMode.Annotate or AppWorkspaceMode.Edit;
-        AnnotationToolbarBorder.Visibility = isAnnotOrEdit ? Visibility.Visible : Visibility.Collapsed;
-        AnnotationInspectorSection.Visibility = isAnnotOrEdit ? Visibility.Visible : Visibility.Collapsed;
+        var isAnnotate = mode == AppWorkspaceMode.Annotate;
+        var isEdit = mode == AppWorkspaceMode.Edit;
+        var showSubBar = isAnnotate || isEdit;
 
-        if (!isAnnotOrEdit)
-        {
-            _vm.SelectAnnotationTool(AnnotationToolKind.None);
-        }
+        AnnotationToolbarBorder.Visibility = showSubBar ? Visibility.Visible : Visibility.Collapsed;
+        AnnotateToolsRow.Visibility = isAnnotate ? Visibility.Visible : Visibility.Collapsed;
+        EditToolsRow.Visibility = isEdit ? Visibility.Visible : Visibility.Collapsed;
+
+        AnnotationInspectorSection.Visibility = showSubBar ? Visibility.Visible : Visibility.Collapsed;
+        InspectorEditControls.Visibility = isEdit ? Visibility.Visible : Visibility.Collapsed;
+        InspectorFlattenBtn.Visibility = isEdit ? Visibility.Visible : Visibility.Collapsed;
+
+        // Switching mode always resets tool cleanly so Annotate tools don't leak into Edit mode or Read mode
+        _vm.SelectedAnnotation = null;
+        _vm.SelectAnnotationTool(AnnotationToolKind.None);
+        _vm.RefreshInteractiveOverlays();
 
         UpdateModeContextCopy(mode);
         SyncAnnotationToolUi();
 
-        if (mode != AppWorkspaceMode.Read) _vm.IsRightPaneOpen = true;
+        // On small windows, auto-hide the nav panel in Annotate/Edit so the inspector sits cleanly beside
+        // the PDF and the window can still shrink down to a small minimum size
+        if (isAnnotate || isEdit)
+        {
+            if (ActualWidth > 0 && ActualWidth < 960.0)
+                _vm.IsLeftPaneOpen = false;
+            _vm.IsRightPaneOpen = true;
+        }
+        else if (mode != AppWorkspaceMode.Read && !_isSmallToolbar)
+        {
+            _vm.IsRightPaneOpen = true;
+        }
     }
 
     private void UpdateModeContextCopy(AppWorkspaceMode mode)
     {
         if (_vm is null) return;
+        if (mode is AppWorkspaceMode.Annotate or AppWorkspaceMode.Edit)
+        {
+            ModeContextTitle.Text = GetDynamicContextTitle();
+            ModeContextDescription.Text = GetActiveToolHint();
+            InspectorOptionsHeader.Text = GetDynamicOptionsHeader();
+            return;
+        }
+
         (ModeContextTitle.Text, ModeContextDescription.Text) = mode switch
         {
             AppWorkspaceMode.Read => ("Read mode", "Pinch or Ctrl+Scroll to zoom, drag to pan, Ctrl+F to search."),
-            AppWorkspaceMode.Annotate => ("Annotate mode", GetActiveToolHint()),
-            AppWorkspaceMode.Edit => ("Edit & forms mode", _vm.FormFields.Count > 0
-                ? $"{_vm.FormFields.Count} interactive form field(s) detected. Edit fields directly on the page, add text boxes, or flatten."
-                : "Click Text box or Sign to edit page content, or flatten annotations permanently into the PDF."),
-            AppWorkspaceMode.Convert => ("Convert & OCR mode (M4)", "Offline Office/image conversion and Windows OCR unlock in Milestone 4."),
-            AppWorkspaceMode.Organize => ("Organize mode (M3)", "Merge, split, rotate, delete, reorder & compress unlock in Milestone 3."),
+            AppWorkspaceMode.Convert => ("Convert & OCR (M4)", "Offline Office/image conversion and Windows OCR unlock in Milestone 4."),
+            AppWorkspaceMode.Organize => ("Organize pages (M3)", "Merge, split, extract, reorder, crop, resize & compress unlock in Milestone 3."),
             _ => ("Read mode", string.Empty)
         };
     }
 
-    private string GetActiveToolHint() => (_vm?.ActiveAnnotationTool ?? AnnotationToolKind.None) switch
+    private string GetDynamicContextTitle()
     {
-        AnnotationToolKind.Highlight => "Drag across text or a region to highlight.",
-        AnnotationToolKind.Underline => "Drag horizontally to underline text.",
-        AnnotationToolKind.Strikethrough => "Drag horizontally to strike through text.",
-        AnnotationToolKind.Ink => "Draw freehand with mouse, touch, or stylus.",
-        AnnotationToolKind.Eraser => "Click or drag over annotations to erase them.",
-        AnnotationToolKind.TextBox => "Click anywhere on a page to insert a text box.",
-        AnnotationToolKind.StickyNote => "Click anywhere on a page to pin a sticky note comment.",
-        AnnotationToolKind.Rectangle => "Drag on a page to draw a rectangle.",
-        AnnotationToolKind.Ellipse => "Drag on a page to draw an ellipse.",
-        AnnotationToolKind.Line => "Drag on a page to draw a straight line.",
-        AnnotationToolKind.Arrow => "Drag on a page to draw an arrow.",
-        AnnotationToolKind.Signature => _vm?.PendingSignature is not null
-            ? $"Click anywhere on a page to place \"{_vm.PendingSignature.Name}\"."
-            : "Draw or choose a signature, then click a page to place it.",
-        _ => "Pick a markup, ink, shape, text box, or signature tool from the bar above."
+        if (_vm is null) return "Read mode";
+        if (_vm.SelectedAnnotation is { } sel)
+            return $"Selected: {sel.DisplayKind}";
+
+        return _vm.ActiveAnnotationTool switch
+        {
+            AnnotationToolKind.Highlight => "Highlight text",
+            AnnotationToolKind.Underline => "Underline text",
+            AnnotationToolKind.Strikethrough => "Strikethrough text",
+            AnnotationToolKind.AreaHighlight => "Area highlight",
+            AnnotationToolKind.Ink => "Freehand ink",
+            AnnotationToolKind.Eraser => "Eraser",
+            AnnotationToolKind.TextBox => "Text box callout",
+            AnnotationToolKind.StickyNote => "Sticky note",
+            AnnotationToolKind.Stamp => $"Stamp ({_vm.PendingStampText})",
+            AnnotationToolKind.Rectangle => "Rectangle",
+            AnnotationToolKind.Ellipse => "Oval",
+            AnnotationToolKind.Line => "Line",
+            AnnotationToolKind.Arrow => "Arrow",
+            AnnotationToolKind.AddText => "Add text",
+            AnnotationToolKind.Image => "Add image",
+            AnnotationToolKind.Link => "Add link",
+            AnnotationToolKind.FormMark => $"Fill mark ({GetFormMarkName(_vm.PendingFormMarkSymbol)})",
+            AnnotationToolKind.Redact => "Redact content",
+            AnnotationToolKind.Signature => "Signature",
+            AnnotationToolKind.FileAttachment => "Place file attachment",
+            _ => _vm.ActiveMode == AppWorkspaceMode.Edit ? "Edit, fill & protect" : "Annotate & comment"
+        };
+    }
+
+    private string GetDynamicOptionsHeader()
+    {
+        if (_vm is null) return "Tool options";
+        if (_vm.SelectedAnnotation is { } sel)
+            return $"{sel.DisplayKind} options";
+
+        return _vm.ActiveAnnotationTool switch
+        {
+            AnnotationToolKind.Highlight => "Highlight options",
+            AnnotationToolKind.Underline => "Underline options",
+            AnnotationToolKind.Strikethrough => "Strikethrough options",
+            AnnotationToolKind.AreaHighlight => "Area highlight options",
+            AnnotationToolKind.Ink => "Ink options",
+            AnnotationToolKind.Eraser => "Eraser options",
+            AnnotationToolKind.TextBox => "Text box options",
+            AnnotationToolKind.StickyNote => "Sticky note options",
+            AnnotationToolKind.Stamp => "Stamp options",
+            AnnotationToolKind.Rectangle or AnnotationToolKind.Ellipse or AnnotationToolKind.Line or AnnotationToolKind.Arrow => "Shape options",
+            AnnotationToolKind.AddText => "Add text options",
+            AnnotationToolKind.Image => "Image options",
+            AnnotationToolKind.Link => "Link options",
+            AnnotationToolKind.FormMark => "Fill mark options",
+            AnnotationToolKind.Redact => "Redaction options",
+            AnnotationToolKind.Signature => "Signature options",
+            AnnotationToolKind.FileAttachment => "Attachment options",
+            _ => _vm.ActiveMode == AppWorkspaceMode.Edit ? "Edit & sign options" : "Annotation options"
+        };
+    }
+
+    private static string GetFormMarkName(string? sym) => sym switch
+    {
+        "cross" => "Cross",
+        "dot" => "Dot",
+        "line" => "Line",
+        "box" => "Box",
+        "filledbox" => "Filled box",
+        _ => "Checkmark"
     };
+
+    private static string GetFormMarkGlyph(string? sym) => sym switch
+    {
+        "cross" => "\u2715",
+        "dot" => "\u25CF",
+        "line" => "\u2500",
+        "box" => "\u25A1",
+        "filledbox" => "\u25A0",
+        _ => "\u2713"
+    };
+
+    private string GetActiveToolHint()
+    {
+        if (_vm?.SelectedAnnotation is { } sel)
+        {
+            return sel.Kind is AnnotationToolKind.Highlight or AnnotationToolKind.Underline or AnnotationToolKind.Strikethrough
+                ? "Change color or opacity below, or press Delete to remove."
+                : "Drag to move, drag corners to resize, edit properties below, or press Delete.";
+        }
+
+        return (_vm?.ActiveAnnotationTool ?? AnnotationToolKind.None) switch
+        {
+            AnnotationToolKind.Highlight => "Drag across PDF text to highlight. Applies strictly to text.",
+            AnnotationToolKind.Underline => "Drag across PDF text to underline. Applies strictly to text.",
+            AnnotationToolKind.Strikethrough => "Drag across PDF text to strike through. Applies strictly to text.",
+            AnnotationToolKind.AreaHighlight => "Drag a rectangle anywhere on the page to highlight a region.",
+            AnnotationToolKind.Ink => "Draw freehand with mouse, touch, or pen.",
+            AnnotationToolKind.Eraser => "Click or drag over annotations to erase.",
+            AnnotationToolKind.TextBox => "Click a page to place a framed text box callout.",
+            AnnotationToolKind.StickyNote => "Click a page to pin a sticky note comment.",
+            AnnotationToolKind.Stamp => $"Click a page to stamp \"{_vm?.PendingStampText}\".",
+            AnnotationToolKind.Rectangle => "Drag on a page to draw a rectangle.",
+            AnnotationToolKind.Ellipse => "Drag on a page to draw an oval.",
+            AnnotationToolKind.Line => "Drag on a page to draw a straight line.",
+            AnnotationToolKind.Arrow => "Drag on a page to draw an arrow.",
+            AnnotationToolKind.AddText => "Click anywhere on a page to insert text directly.",
+            AnnotationToolKind.Image => "Click or drag on a page to place the selected image.",
+            AnnotationToolKind.Link => "Drag a region to create a clickable web or page link.",
+            AnnotationToolKind.FormMark => $"Click on a form field to stamp {GetFormMarkName(_vm?.PendingFormMarkSymbol).ToLowerInvariant()}.",
+            AnnotationToolKind.Redact => "Drag over sensitive content to permanently redact in solid black.",
+            AnnotationToolKind.Signature => _vm?.PendingSignature is not null
+                ? $"Click anywhere on a page to place \"{_vm.PendingSignature.Name}\"."
+                : "Draw or choose a signature, then click a page to place it.",
+            AnnotationToolKind.FileAttachment => _vm?.PendingPinAttachmentNames.Length > 0
+                ? $"Click anywhere on a page to place the paperclip pin for {(_vm.PendingPinAttachmentNames.Length == 1 ? $"\"{_vm.PendingPinAttachmentNames[0]}\"" : $"{_vm.PendingPinAttachmentNames.Length} attached files")}."
+                : "Click anywhere on a page to place a paperclip icon for your attachment.",
+            _ => _vm?.ActiveMode == AppWorkspaceMode.Edit
+                ? "Click any added element to move or resize it, or pick a tool above to add text, images, fill marks, links, or signatures."
+                : "Click any added element to select, move, or resize it, or pick a markup, ink, shape, or stamp tool above."
+        };
+    }
 
     private void SyncAnnotationToolUi()
     {
@@ -742,32 +995,140 @@ public sealed partial class DocumentTabView : UserControl
         try
         {
             var t = _vm.ActiveAnnotationTool;
+            var sel = _vm.SelectedAnnotation;
+            var effectiveKind = sel?.Kind ?? t;
+
             ToolHandBtn.IsChecked = t == AnnotationToolKind.None;
+            EditHandBtn.IsChecked = t == AnnotationToolKind.None;
+
+            // Annotate buttons
             ToolHighlightBtn.IsChecked = t == AnnotationToolKind.Highlight;
             ToolUnderlineBtn.IsChecked = t == AnnotationToolKind.Underline;
             ToolStrikeBtn.IsChecked = t == AnnotationToolKind.Strikethrough;
+            ToolAreaHighlightBtn.IsChecked = t == AnnotationToolKind.AreaHighlight;
             ToolInkBtn.IsChecked = t == AnnotationToolKind.Ink;
             ToolEraserBtn.IsChecked = t == AnnotationToolKind.Eraser;
             ToolTextBoxBtn.IsChecked = t == AnnotationToolKind.TextBox;
             ToolStickyNoteBtn.IsChecked = t == AnnotationToolKind.StickyNote;
-            ToolSignatureBtn.IsChecked = t == AnnotationToolKind.Signature;
             PlaceCommentToggle.IsChecked = t == AnnotationToolKind.StickyNote;
+            HideAnnotationsToggle.IsChecked = _vm.HideAnnotations;
+            OverflowHideAnnotItem.Text = _vm.HideAnnotations ? "Show annotations" : "Hide annotations";
 
+            // Edit buttons
+            ToolAddTextBtn.IsChecked = t == AnnotationToolKind.AddText;
+            ToolAddImageBtn.IsChecked = t == AnnotationToolKind.Image;
+            ToolLinkBtn.IsChecked = t == AnnotationToolKind.Link;
+            ToolSignatureBtn.IsChecked = t == AnnotationToolKind.Signature;
+            ToolRedactBtn.IsChecked = t == AnnotationToolKind.Redact;
+
+            // Active indicators on Dropdown Buttons (Shapes, Stamp, Fill Marks) + ToggleMenuFlyoutItem checkmarks!
+            var isShapeActive = t is AnnotationToolKind.Line or AnnotationToolKind.Rectangle or AnnotationToolKind.Ellipse or AnnotationToolKind.Arrow;
+            SetDropdownButtonActive(ToolShapesBtn, isShapeActive, ToolShapesChevron);
+            ShapeLineItem.IsChecked = t == AnnotationToolKind.Line;
+            ShapeRectItem.IsChecked = t == AnnotationToolKind.Rectangle;
+            ShapeOvalItem.IsChecked = t == AnnotationToolKind.Ellipse;
+            ShapeArrowItem.IsChecked = t == AnnotationToolKind.Arrow;
             (ToolShapesLabel.Text, ToolShapesIcon.Glyph) = t switch
             {
                 AnnotationToolKind.Rectangle => ("Rect", "\uF158"),
-                AnnotationToolKind.Ellipse => ("Ellipse", "\uEA3A"),
+                AnnotationToolKind.Ellipse => ("Oval", "\uEA3A"),
                 AnnotationToolKind.Line => ("Line", "\uE94E"),
                 AnnotationToolKind.Arrow => ("Arrow", "\uE72A"),
                 _ => ("Shape", "\uF158")
             };
 
+            var isStampActive = t == AnnotationToolKind.Stamp;
+            SetDropdownButtonActive(ToolStampBtn, isStampActive, StampBtnChevron);
+            StampBtnLabel.Text = isStampActive ? _vm.PendingStampText : "Stamp";
+            StampApprovedItem.IsChecked = isStampActive && _vm.PendingStampText == "APPROVED";
+            StampConfItem.IsChecked = isStampActive && _vm.PendingStampText == "CONFIDENTIAL";
+            StampDraftItem.IsChecked = isStampActive && _vm.PendingStampText == "DRAFT";
+            StampFinalItem.IsChecked = isStampActive && _vm.PendingStampText == "FINAL";
+            StampReviewedItem.IsChecked = isStampActive && _vm.PendingStampText == "REVIEWED";
+            StampVoidItem.IsChecked = isStampActive && _vm.PendingStampText == "VOID";
+
+            var isFormMarkActive = t == AnnotationToolKind.FormMark;
+            SetDropdownButtonActive(ToolFormMarksBtn, isFormMarkActive, FormMarksChevron);
+            FormMarksGlyphText.Text = GetFormMarkGlyph(_vm.PendingFormMarkSymbol);
+            FormMarksLabel.Text = isFormMarkActive ? GetFormMarkName(_vm.PendingFormMarkSymbol) : "Fill";
+            MarkCheckItem.IsChecked = isFormMarkActive && _vm.PendingFormMarkSymbol == "check";
+            MarkCrossItem.IsChecked = isFormMarkActive && _vm.PendingFormMarkSymbol == "cross";
+            MarkDotItem.IsChecked = isFormMarkActive && _vm.PendingFormMarkSymbol == "dot";
+            MarkLineItem.IsChecked = isFormMarkActive && _vm.PendingFormMarkSymbol == "line";
+            MarkBoxItem.IsChecked = isFormMarkActive && _vm.PendingFormMarkSymbol == "box";
+            MarkFilledBoxItem.IsChecked = isFormMarkActive && _vm.PendingFormMarkSymbol == "filledbox";
+
+            // Highlight overflow button if an overflowed tool is currently active
+            var annotOverflowActive = AnnotateOverflowBtn.Visibility == Visibility.Visible &&
+                t is AnnotationToolKind.TextBox or AnnotationToolKind.StickyNote or AnnotationToolKind.Stamp;
+            SetDropdownButtonActive(AnnotateOverflowBtn, annotOverflowActive, null);
+
+            var editOverflowActive = EditOverflowBtn.Visibility == Visibility.Visible &&
+                t is AnnotationToolKind.Link or AnnotationToolKind.Redact;
+            SetDropdownButtonActive(EditOverflowBtn, editOverflowActive, null);
+
             UndoAnnotBtn.IsEnabled = _vm.CanUndo;
             RedoAnnotBtn.IsEnabled = _vm.CanRedo;
 
+            // Contextual Inspector Panels (show only relevant controls for active tool or selected element)
+            var hasColor = effectiveKind is not (AnnotationToolKind.Image or AnnotationToolKind.Redact or AnnotationToolKind.Eraser);
+            var hasStroke = effectiveKind is AnnotationToolKind.Ink or AnnotationToolKind.Rectangle or AnnotationToolKind.Ellipse
+                or AnnotationToolKind.Line or AnnotationToolKind.Arrow or AnnotationToolKind.Underline or AnnotationToolKind.Strikethrough or AnnotationToolKind.FormMark;
+            var hasOpacity = effectiveKind is AnnotationToolKind.Highlight or AnnotationToolKind.AreaHighlight or AnnotationToolKind.Ink
+                or AnnotationToolKind.Rectangle or AnnotationToolKind.Ellipse or AnnotationToolKind.Line or AnnotationToolKind.Arrow
+                or AnnotationToolKind.TextBox or AnnotationToolKind.AddText;
+            var hasFontSize = effectiveKind is AnnotationToolKind.AddText or AnnotationToolKind.TextBox or AnnotationToolKind.Link;
+            var hasSignature = t == AnnotationToolKind.Signature || sel?.Kind == AnnotationToolKind.Signature || (_vm.ActiveMode == AppWorkspaceMode.Edit && t == AnnotationToolKind.None && sel is null);
+
+            ColorOptionsPanel.Visibility = hasColor ? Visibility.Visible : Visibility.Collapsed;
+            StrokeOptionsPanel.Visibility = hasStroke ? Visibility.Visible : Visibility.Collapsed;
+            OpacityOptionsPanel.Visibility = hasOpacity ? Visibility.Visible : Visibility.Collapsed;
+            FontSizeOptionsPanel.Visibility = hasFontSize ? Visibility.Visible : Visibility.Collapsed;
+            SignatureOptionsPanel.Visibility = hasSignature ? Visibility.Visible : Visibility.Collapsed;
+
+            // Sync sliders to current VM / selected element
+            AnnotStrokeSlider.Value = Math.Clamp(_vm.ActiveStrokeWidth, 1, 14);
+            StrokeWidthLabel.Text = $"{AnnotStrokeSlider.Value:0.0} pt";
+            AnnotOpacitySlider.Value = Math.Clamp(Math.Round(_vm.ActiveAnnotationOpacity * 100), 25, 100);
+            OpacityLabel.Text = $"{Math.Round(AnnotOpacitySlider.Value)}%";
+            AnnotFontSizeSlider.Value = Math.Clamp(Math.Round(_vm.ActiveFontSize), 8, 48);
+            FontSizeLabel.Text = $"{Math.Round(AnnotFontSizeSlider.Value)} pt";
+
+            // Selected Element Inline Editor
+            if (sel is not null)
+            {
+                SelectedElementEditorPanel.Visibility = Visibility.Visible;
+                SelectedElementBadge.Text = sel.DisplayKind;
+
+                var canEditText = sel.Kind is AnnotationToolKind.AddText or AnnotationToolKind.TextBox or AnnotationToolKind.Stamp or AnnotationToolKind.StickyNote;
+                SelectedTextEditorBox.Visibility = canEditText ? Visibility.Visible : Visibility.Collapsed;
+                if (canEditText && SelectedTextEditorBox.Text != sel.Text)
+                    SelectedTextEditorBox.Text = sel.Text;
+
+                var isLink = sel.Kind == AnnotationToolKind.Link;
+                SelectedLinkEditorBox.Visibility = isLink ? Visibility.Visible : Visibility.Collapsed;
+                SelectedLinkDisplayTextBox.Visibility = isLink ? Visibility.Visible : Visibility.Collapsed;
+                if (isLink)
+                {
+                    var linkVal = !string.IsNullOrWhiteSpace(sel.LinkUrl) ? sel.LinkUrl : ((sel.LinkPageIndex ?? 0) + 1).ToString();
+                    if (SelectedLinkEditorBox.Text != linkVal)
+                        SelectedLinkEditorBox.Text = linkVal;
+                    var dispVal = sel.LinkDisplayText ?? string.Empty;
+                    if (SelectedLinkDisplayTextBox.Text != dispVal)
+                        SelectedLinkDisplayTextBox.Text = dispVal;
+                }
+
+                var canScale = sel.Kind is not (AnnotationToolKind.Highlight or AnnotationToolKind.Underline or AnnotationToolKind.Strikethrough or AnnotationToolKind.StickyNote);
+                SelectedScaleRow.Visibility = canScale ? Visibility.Visible : Visibility.Collapsed;
+            }
+            else
+            {
+                SelectedElementEditorPanel.Visibility = Visibility.Collapsed;
+            }
+
             SigPickerBtnText.Text = _vm.PendingSignature is not null
-                ? $"Signature: {_vm.PendingSignature.Name}"
-                : "Draw or pick signature...";
+                ? _vm.PendingSignature.Name
+                : "Draw / pick signature";
 
             var isDark = SystemEffectsService.EffectiveTheme == ElementTheme.Dark;
             var accent = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0, 120, 212));
@@ -775,7 +1136,11 @@ public sealed partial class DocumentTabView : UserControl
                 ? Windows.UI.Color.FromArgb(65, 255, 255, 255)
                 : Windows.UI.Color.FromArgb(50, 0, 0, 0));
 
-            Button[] swatches = [SwatchYellow, SwatchGreen, SwatchCyan, SwatchPink, SwatchRed, SwatchBlue, SwatchBlack];
+            Button[] swatches =
+            [
+                SwatchYellow, SwatchOrange, SwatchGreen, SwatchTeal, SwatchCyan, SwatchBlue, SwatchIndigo,
+                SwatchPurple, SwatchPink, SwatchRed, SwatchBrown, SwatchSlate, SwatchGray, SwatchBlack
+            ];
             foreach (var btn in swatches)
             {
                 if (btn.Tag is string hex && uint.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var argb))
@@ -783,6 +1148,14 @@ public sealed partial class DocumentTabView : UserControl
                     SetSwatchSelected(btn, _vm.ActiveAnnotationColorArgb == argb, accent, subtle);
                 }
             }
+
+            // Update custom color preview dot
+            var c = _vm.ActiveAnnotationColorArgb;
+            CustomColorDot.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(
+                255,
+                (byte)((c >> 16) & 0xFF),
+                (byte)((c >> 8) & 0xFF),
+                (byte)(c & 0xFF)));
 
             if (_vm.ActiveMode is AppWorkspaceMode.Annotate or AppWorkspaceMode.Edit)
                 UpdateModeContextCopy(_vm.ActiveMode);
@@ -793,13 +1166,296 @@ public sealed partial class DocumentTabView : UserControl
         }
     }
 
+    private void SetDropdownButtonActive(Button btn, bool active, FontIcon? chevron)
+    {
+        if (active)
+        {
+            btn.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0, 120, 212));
+            btn.Foreground = new SolidColorBrush(Microsoft.UI.Colors.White);
+            if (chevron is not null) chevron.Foreground = new SolidColorBrush(Microsoft.UI.Colors.White);
+        }
+        else
+        {
+            btn.ClearValue(Control.BackgroundProperty);
+            btn.ClearValue(Control.ForegroundProperty);
+            chevron?.ClearValue(IconElement.ForegroundProperty);
+        }
+    }
+
+    private void CustomColorFlyout_Opening(object sender, object e)
+    {
+        SystemEffectsService.ApplyToFlyout(CustomColorFlyout);
+        if (_vm is null) return;
+        _syncingControls = true;
+        try
+        {
+            var c = _vm.ActiveAnnotationColorArgb;
+            CustomColorPicker.Color = Windows.UI.Color.FromArgb(
+                255,
+                (byte)((c >> 16) & 0xFF),
+                (byte)((c >> 8) & 0xFF),
+                (byte)(c & 0xFF));
+        }
+        finally
+        {
+            _syncingControls = false;
+        }
+    }
+
+    private void CustomColorPicker_ColorChanged(ColorPicker sender, ColorChangedEventArgs args)
+    {
+        if (_syncingControls || _vm is null) return;
+        var col = args.NewColor;
+        var argb = (0xFFu << 24) | ((uint)col.R << 16) | ((uint)col.G << 8) | col.B;
+        _vm.UpdateSelectedAnnotationColor(argb);
+        SyncAnnotationToolUi();
+    }
+
+    private void DeleteSelectedElement_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm?.DeleteSelectedAnnotation() == true)
+            SyncAnnotationToolUi();
+    }
+
+    private void SelectedTextEditorBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_syncingControls || _vm?.SelectedAnnotation is null) return;
+        _vm.UpdateSelectedAnnotationText(SelectedTextEditorBox.Text);
+    }
+
+    private void CommitSelectedLinkEdit()
+    {
+        if (_vm?.SelectedAnnotation is null || _vm.SelectedAnnotation.Kind != AnnotationToolKind.Link) return;
+        var raw = SelectedLinkEditorBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(raw)) return;
+        if (int.TryParse(raw, out var pageNum) && pageNum >= 1 && pageNum <= _vm.PageCount)
+            _vm.UpdateSelectedAnnotationLink(null, pageNum - 1);
+        else
+        {
+            var url = raw.Contains("://", StringComparison.Ordinal) ? raw : "https://" + raw;
+            _vm.UpdateSelectedAnnotationLink(url, null);
+        }
+    }
+
+    private void SelectedLinkEditorBox_LostFocus(object sender, RoutedEventArgs e) => CommitSelectedLinkEdit();
+
+    private void SelectedLinkEditorBox_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Enter)
+        {
+            CommitSelectedLinkEdit();
+            Viewport.Focus(FocusState.Programmatic);
+            e.Handled = true;
+        }
+    }
+
+    private void SelectedLinkDisplayTextBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_syncingControls || _vm?.SelectedAnnotation is null) return;
+        _vm.UpdateSelectedAnnotationLinkDisplayText(SelectedLinkDisplayTextBox.Text);
+    }
+
+    private async void Viewport_StickyNoteActivated(AnnotationItem? editableNote, PdfAnnotationSummary? embeddedNote)
+    {
+        if (_vm is null || XamlRoot is null) return;
+
+        if (editableNote is not null)
+        {
+            if (editableNote.Kind == AnnotationToolKind.FileAttachment)
+            {
+                var attDlg = new ContentDialog
+                {
+                    Title = "Attached file",
+                    Content = $"{editableNote.Text} (Page {editableNote.PageNumber})\nSave the PDF to permanently embed this file.",
+                    PrimaryButtonText = "Open file",
+                    SecondaryButtonText = "Remove",
+                    CloseButtonText = "Close",
+                    DefaultButton = ContentDialogButton.Primary,
+                    XamlRoot = XamlRoot,
+                    RequestedTheme = SystemEffectsService.EffectiveTheme
+                };
+                var attRes = await attDlg.ShowAsync();
+                if (attRes == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(editableNote.AttachmentFilePath) && File.Exists(editableNote.AttachmentFilePath))
+                {
+                    try { Process.Start(new ProcessStartInfo(editableNote.AttachmentFilePath) { UseShellExecute = true }); } catch { }
+                }
+                else if (attRes == ContentDialogResult.Secondary)
+                {
+                    _vm.AnnotationsStore.RemoveById(editableNote.Id);
+                }
+                return;
+            }
+
+            var editor = new TextBox
+            {
+                Header = $"{editableNote.Author} · Page {editableNote.PageNumber}",
+                Text = editableNote.Text,
+                AcceptsReturn = true,
+                TextWrapping = TextWrapping.Wrap,
+                MinHeight = 110,
+                MinWidth = 320
+            };
+
+            var dlg = new ContentDialog
+            {
+                Title = "Sticky note",
+                Content = editor,
+                PrimaryButtonText = "Save",
+                SecondaryButtonText = "Delete",
+                CloseButtonText = "Close",
+                DefaultButton = ContentDialogButton.Primary,
+                XamlRoot = XamlRoot,
+                RequestedTheme = SystemEffectsService.EffectiveTheme
+            };
+
+            var res = await dlg.ShowAsync();
+            if (res == ContentDialogResult.Primary)
+            {
+                editableNote.Text = editor.Text.Trim();
+                _vm.AnnotationsStore.NotifyItemMutated();
+            }
+            else if (res == ContentDialogResult.Secondary)
+            {
+                _vm.AnnotationsStore.RemoveById(editableNote.Id);
+            }
+            return;
+        }
+
+        if (embeddedNote is not null)
+        {
+            if (string.Equals(embeddedNote.Subtype, "FileAttachment", StringComparison.OrdinalIgnoreCase) ||
+                embeddedNote.Contents.StartsWith("Attached file:", StringComparison.OrdinalIgnoreCase))
+            {
+                await OpenAttachmentsManagerAsync();
+                return;
+            }
+
+            var body = new StackPanel { Spacing = 8, MinWidth = 320 };
+            body.Children.Add(new TextBlock
+            {
+                Text = embeddedNote.MetaLine,
+                FontSize = 12,
+                Foreground = new SolidColorBrush(SystemEffectsService.EffectiveTheme == ElementTheme.Dark
+                    ? Windows.UI.Color.FromArgb(190, 255, 255, 255)
+                    : Windows.UI.Color.FromArgb(170, 0, 0, 0))
+            });
+            body.Children.Add(new TextBox
+            {
+                Text = string.IsNullOrWhiteSpace(embeddedNote.Contents) ? "(Empty note)" : embeddedNote.Contents,
+                IsReadOnly = true,
+                TextWrapping = TextWrapping.Wrap,
+                MinHeight = 96
+            });
+
+            var dlg = new ContentDialog
+            {
+                Title = embeddedNote.Subtype,
+                Content = body,
+                PrimaryButtonText = "Copy text",
+                CloseButtonText = "Close",
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = XamlRoot,
+                RequestedTheme = SystemEffectsService.EffectiveTheme
+            };
+
+            if (await dlg.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(embeddedNote.Contents))
+            {
+                var dp = new Windows.ApplicationModel.DataTransfer.DataPackage();
+                dp.SetText(embeddedNote.Contents);
+                Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+            }
+        }
+    }
+
+    private void Viewport_LinkActivated(string? url, int? targetPageIndex)
+    {
+        if (_vm is null) return;
+
+        if (targetPageIndex is int pageIdx && pageIdx >= 0 && pageIdx < _vm.PageCount)
+        {
+            _vm.NavigateToPage(pageIdx + 1);
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(url) &&
+            Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri) &&
+            (uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) ||
+             uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) ||
+             uri.Scheme.Equals("mailto", StringComparison.OrdinalIgnoreCase)))
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private void ShrinkSelectedElement_Click(object sender, RoutedEventArgs e) => ScaleSelectedElement(0.88);
+    private void GrowSelectedElement_Click(object sender, RoutedEventArgs e) => ScaleSelectedElement(1.14);
+
+    private void ScaleSelectedElement(double factor)
+    {
+        if (_vm?.SelectedAnnotation is not { } sel) return;
+        var b = sel.Bounds;
+        var cx = b.X + b.Width * 0.5;
+        var cy = b.Y + b.Height * 0.5;
+        var nw = Math.Clamp(b.Width * factor, 0.022, 0.96);
+        var nh = Math.Clamp(b.Height * factor, 0.018, 0.96);
+        var nx = Math.Clamp(cx - nw * 0.5, 0.005, 0.995 - nw);
+        var ny = Math.Clamp(cy - nh * 0.5, 0.005, 0.995 - nh);
+
+        if (sel.Strokes.Count > 0 && b.Width > 0.0001 && b.Height > 0.0001)
+        {
+            foreach (var s in sel.Strokes)
+            {
+                for (var i = 0; i < s.Count; i++)
+                {
+                    var u = (s[i].X - b.X) / b.Width;
+                    var v = (s[i].Y - b.Y) / b.Height;
+                    s[i] = new NormalizedPoint(nx + u * nw, ny + v * nh, s[i].Pressure);
+                }
+            }
+        }
+
+        if (sel.Kind is AnnotationToolKind.AddText or AnnotationToolKind.TextBox)
+        {
+            sel.FontSize = Math.Clamp(sel.FontSize * factor, 8, 56);
+            _vm.ActiveFontSize = sel.FontSize;
+        }
+
+        sel.Bounds = new PdfNormalizedRect(nx, ny, nw, nh);
+        _vm.AnnotationsStore.NotifyItemMutated();
+        SyncAnnotationToolUi();
+    }
+
+    private void Viewport_AnnotationDoubleClicked(AnnotationItem item)
+    {
+        if (_vm is null) return;
+        _vm.SelectedAnnotation = item;
+        _vm.IsRightPaneOpen = true;
+        SyncAnnotationToolUi();
+
+        if (SelectedTextEditorBox.Visibility == Visibility.Visible)
+        {
+            SelectedTextEditorBox.Focus(FocusState.Programmatic);
+            SelectedTextEditorBox.SelectAll();
+        }
+        else if (SelectedLinkEditorBox.Visibility == Visibility.Visible)
+        {
+            SelectedLinkEditorBox.Focus(FocusState.Programmatic);
+            SelectedLinkEditorBox.SelectAll();
+        }
+    }
+
     private void AnnotationToolBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_syncingControls || _vm is null) return;
         if (sender is ToggleButton btn && btn.Tag is string tag)
         {
             var tool = Enum.Parse<AnnotationToolKind>(tag);
-            // Clicking an already-active tool toggles back to Select/Pan
             if (tool != AnnotationToolKind.None && _vm.ActiveAnnotationTool == tool && btn.IsChecked == false)
                 _vm.SelectAnnotationTool(AnnotationToolKind.None);
             else
@@ -808,9 +1464,10 @@ public sealed partial class DocumentTabView : UserControl
         }
     }
 
-    private void ShapesFlyout_Opening(object sender, object e)
+    private void GenericMenuFlyout_Opening(object sender, object e)
     {
-        SystemEffectsService.ApplyToFlyout(ShapesFlyout);
+        if (sender is MenuFlyout flyout)
+            SystemEffectsService.ApplyToFlyout(flyout);
     }
 
     private void ShapeMenuItem_Click(object sender, RoutedEventArgs e)
@@ -818,6 +1475,617 @@ public sealed partial class DocumentTabView : UserControl
         if (_vm is null || sender is not MenuFlyoutItem item || item.Tag is not string tag) return;
         _vm.SelectAnnotationTool(Enum.Parse<AnnotationToolKind>(tag));
         SyncAnnotationToolUi();
+    }
+
+    private void StampPreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null || sender is not MenuFlyoutItem item || item.Tag is not string tag) return;
+        var parts = tag.Split(',');
+        if (parts.Length == 2 && uint.TryParse(parts[1], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var color))
+        {
+            _vm.PendingStampText = parts[0];
+            _vm.PendingStampColorArgb = color;
+            _vm.SelectAnnotationTool(AnnotationToolKind.Stamp);
+            SyncAnnotationToolUi();
+        }
+    }
+
+    private async void CustomStamp_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null || XamlRoot is null) return;
+        var input = new TextBox { Header = "Stamp text", Text = _vm.PendingStampText, PlaceholderText = "e.g. PAID, URGENT, COPY" };
+        input.SelectAll();
+        var dlg = new ContentDialog
+        {
+            Title = "Custom stamp",
+            Content = input,
+            PrimaryButtonText = "Use stamp",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot,
+            RequestedTheme = SystemEffectsService.EffectiveTheme
+        };
+
+        if (await dlg.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(input.Text))
+        {
+            _vm.PendingStampText = input.Text.Trim().ToUpperInvariant();
+            _vm.PendingStampColorArgb = _vm.ActiveAnnotationColorArgb == 0xFFFFD400 ? 0xFFD93025 : _vm.ActiveAnnotationColorArgb;
+            _vm.SelectAnnotationTool(AnnotationToolKind.Stamp);
+            SyncAnnotationToolUi();
+        }
+    }
+
+    private void HideAnnotationsToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        _vm.HideAnnotations = HideAnnotationsToggle.IsChecked == true;
+        SyncAnnotationToolUi();
+    }
+
+    private void OverflowHideAnnotations_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        _vm.HideAnnotations = !_vm.HideAnnotations;
+        SyncAnnotationToolUi();
+    }
+
+    private void ManageAnnotations_Click(object sender, RoutedEventArgs e)
+    {
+        SwitchLeftSection(LeftPaneSection.Annotations);
+    }
+
+    private async void ToolAddImageBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_syncingControls || _vm is null) return;
+        if (_vm.ActiveAnnotationTool == AnnotationToolKind.Image && ToolAddImageBtn.IsChecked == false)
+        {
+            _vm.SelectAnnotationTool(AnnotationToolKind.None);
+            SyncAnnotationToolUi();
+            return;
+        }
+
+        var window = App.FindWindowForContent(this);
+        if (window is null) return;
+
+        var picker = new FileOpenPicker
+        {
+            ViewMode = PickerViewMode.Thumbnail,
+            SuggestedStartLocation = PickerLocationId.PicturesLibrary
+        };
+        picker.FileTypeFilter.Add(".png");
+        picker.FileTypeFilter.Add(".jpg");
+        picker.FileTypeFilter.Add(".jpeg");
+        picker.FileTypeFilter.Add(".bmp");
+        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(window));
+
+        var file = await picker.PickSingleFileAsync();
+        if (file is null)
+        {
+            SyncAnnotationToolUi();
+            return;
+        }
+
+        _vm.PendingImagePath = file.Path;
+        _vm.SelectAnnotationTool(AnnotationToolKind.Image);
+        SyncAnnotationToolUi();
+    }
+
+    private void FormMarkMenu_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null || sender is not MenuFlyoutItem item || item.Tag is not string sym) return;
+        _vm.PendingFormMarkSymbol = sym;
+        _vm.SelectAnnotationTool(AnnotationToolKind.FormMark);
+        SyncAnnotationToolUi();
+    }
+
+    private async void WatermarkDialog_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null || XamlRoot is null) return;
+
+        var textBox = new TextBox { Header = "Watermark text", Text = "CONFIDENTIAL", PlaceholderText = "Enter watermark text" };
+        var angleCombo = new ComboBox { Header = "Orientation", HorizontalAlignment = HorizontalAlignment.Stretch, SelectedIndex = 0 };
+        angleCombo.Items.Add("Diagonal (-40°)");
+        angleCombo.Items.Add("Horizontal (0°)");
+        angleCombo.Items.Add("Steep diagonal (-55°)");
+        var opacitySlider = new Slider { Header = "Opacity (%)", Minimum = 10, Maximum = 80, StepFrequency = 5, Value = 22 };
+        var sizeSlider = new Slider { Header = "Font size (pt)", Minimum = 18, Maximum = 96, StepFrequency = 2, Value = 48 };
+
+        var panel = new StackPanel { Spacing = 10, MinWidth = 320 };
+        panel.Children.Add(textBox);
+        panel.Children.Add(angleCombo);
+        panel.Children.Add(opacitySlider);
+        panel.Children.Add(sizeSlider);
+
+        var dlg = new ContentDialog
+        {
+            Title = "Add watermark",
+            Content = panel,
+            PrimaryButtonText = "Apply to all pages",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot,
+            RequestedTheme = SystemEffectsService.EffectiveTheme
+        };
+
+        if (await dlg.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(textBox.Text))
+        {
+            var angle = angleCombo.SelectedIndex switch { 1 => 0.0, 2 => -55.0, _ => -40.0 };
+            var opts = new WatermarkOptions(textBox.Text.Trim(), sizeSlider.Value, opacitySlider.Value / 100.0, angle);
+            try
+            {
+                await _vm.ApplyDocumentTransformAsync((src, dst) => PdfDocumentEditService.ApplyWatermarkAsync(src, dst, opts, password: _vm.DocumentPassword));
+            }
+            catch (Exception ex)
+            {
+                await ShowInfoDialogAsync("Watermark failed", ex.Message);
+            }
+        }
+    }
+
+    private async void PageNumbersDialog_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null || XamlRoot is null) return;
+
+        var posCombo = new ComboBox { Header = "Position", HorizontalAlignment = HorizontalAlignment.Stretch, SelectedIndex = 0 };
+        posCombo.Items.Add("Bottom center");
+        posCombo.Items.Add("Bottom right");
+        posCombo.Items.Add("Bottom left");
+        posCombo.Items.Add("Top center");
+        posCombo.Items.Add("Top right");
+        posCombo.Items.Add("Top left");
+
+        var fmtCombo = new ComboBox { Header = "Format", HorizontalAlignment = HorizontalAlignment.Stretch, SelectedIndex = 1 };
+        fmtCombo.Items.Add("1, 2, 3");
+        fmtCombo.Items.Add("1 / N");
+        fmtCombo.Items.Add("Page 1 of N");
+
+        var startBox = new TextBox { Header = "Start number", Text = "1" };
+
+        var panel = new StackPanel { Spacing = 10, MinWidth = 300 };
+        panel.Children.Add(posCombo);
+        panel.Children.Add(fmtCombo);
+        panel.Children.Add(startBox);
+
+        var dlg = new ContentDialog
+        {
+            Title = "Add page numbers",
+            Content = panel,
+            PrimaryButtonText = "Apply",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot,
+            RequestedTheme = SystemEffectsService.EffectiveTheme
+        };
+
+        if (await dlg.ShowAsync() == ContentDialogResult.Primary)
+        {
+            var start = int.TryParse(startBox.Text, out var n) && n >= 1 ? n : 1;
+            var opts = new PageNumberOptions(
+                (PageNumberPosition)Math.Max(0, posCombo.SelectedIndex),
+                (PageNumberFormat)Math.Max(0, fmtCombo.SelectedIndex),
+                start);
+            try
+            {
+                await _vm.ApplyDocumentTransformAsync((src, dst) => PdfDocumentEditService.ApplyPageNumbersAsync(src, dst, opts, password: _vm.DocumentPassword));
+            }
+            catch (Exception ex)
+            {
+                await ShowInfoDialogAsync("Page numbers failed", ex.Message);
+            }
+        }
+    }
+
+    private async void HeaderFooterDialog_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null || XamlRoot is null) return;
+
+        var hLeft = new TextBox { PlaceholderText = "Header left" };
+        var hCenter = new TextBox { PlaceholderText = "Header center" };
+        var hRight = new TextBox { PlaceholderText = "Header right ({date})" };
+        var fLeft = new TextBox { PlaceholderText = "Footer left" };
+        var fCenter = new TextBox { PlaceholderText = "Footer center (Page {page} of {total})" };
+        var fRight = new TextBox { PlaceholderText = "Footer right" };
+
+        var headerRow = new Grid { ColumnSpacing = 6 };
+        headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(hLeft, 0); Grid.SetColumn(hCenter, 1); Grid.SetColumn(hRight, 2);
+        headerRow.Children.Add(hLeft); headerRow.Children.Add(hCenter); headerRow.Children.Add(hRight);
+
+        var footerRow = new Grid { ColumnSpacing = 6 };
+        footerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        footerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        footerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(fLeft, 0); Grid.SetColumn(fCenter, 1); Grid.SetColumn(fRight, 2);
+        footerRow.Children.Add(fLeft); footerRow.Children.Add(fCenter); footerRow.Children.Add(fRight);
+
+        var panel = new StackPanel { Spacing = 8, MinWidth = 420 };
+        panel.Children.Add(new TextBlock { Text = "Header", FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        panel.Children.Add(headerRow);
+        panel.Children.Add(new TextBlock { Text = "Footer", FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new Thickness(0, 6, 0, 0) });
+        panel.Children.Add(footerRow);
+        panel.Children.Add(new TextBlock { Text = "Tokens: {page}, {total}, {date}", FontSize = 11, Opacity = 0.7 });
+
+        var dlg = new ContentDialog
+        {
+            Title = "Header & footer",
+            Content = panel,
+            PrimaryButtonText = "Apply to all pages",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot,
+            RequestedTheme = SystemEffectsService.EffectiveTheme
+        };
+
+        if (await dlg.ShowAsync() == ContentDialogResult.Primary)
+        {
+            var opts = new HeaderFooterOptions(hLeft.Text, hCenter.Text, hRight.Text, fLeft.Text, fCenter.Text, fRight.Text);
+            try
+            {
+                await _vm.ApplyDocumentTransformAsync((src, dst) => PdfDocumentEditService.ApplyHeaderFooterAsync(src, dst, opts, password: _vm.DocumentPassword));
+            }
+            catch (Exception ex)
+            {
+                await ShowInfoDialogAsync("Header & footer failed", ex.Message);
+            }
+        }
+    }
+
+    private async void AttachFile_Click(object sender, RoutedEventArgs e)
+    {
+        await OpenAttachmentsManagerAsync();
+    }
+
+    private async Task OpenAttachmentsManagerAsync()
+    {
+        if (_vm is null || XamlRoot is null) return;
+        var window = App.FindWindowForContent(this);
+        if (window is null) return;
+
+        while (true)
+        {
+            IReadOnlyList<PdfAttachmentEntry> attachments;
+            try
+            {
+                attachments = await PdfDocumentEditService.ListAttachmentsAsync(_vm.Session.Info.FilePath, _vm.DocumentPassword);
+            }
+            catch
+            {
+                attachments = [];
+            }
+
+            string? pinTarget = null;
+            string? openTarget = null;
+            string? saveTarget = null;
+            string? removeTarget = null;
+            ContentDialog? activeDialog = null;
+
+            var panel = new StackPanel { Spacing = 10, MinWidth = 420, MaxWidth = 480 };
+            panel.Children.Add(new TextBlock
+            {
+                Text = "Bundle supporting files inside this PDF so everything travels in one file. Use Pin or Place pin to drop a paperclip icon onto a page.",
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap,
+                Opacity = 0.78
+            });
+
+            if (attachments.Count == 0)
+            {
+                panel.Children.Add(new Border
+                {
+                    Padding = new Thickness(16, 20, 16, 20),
+                    CornerRadius = new CornerRadius(6),
+                    BorderThickness = new Thickness(1),
+                    BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(40, 128, 128, 128)),
+                    Child = new TextBlock
+                    {
+                        Text = "No files attached yet. Click Add files... to select one or more files.",
+                        FontSize = 12,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        TextAlignment = TextAlignment.Center,
+                        TextWrapping = TextWrapping.Wrap,
+                        Opacity = 0.7
+                    }
+                });
+            }
+            else
+            {
+                var listPanel = new StackPanel { Spacing = 6 };
+                foreach (var entry in attachments)
+                {
+                    var fileName = entry.FileName;
+                    var row = new Grid { ColumnSpacing = 6, Padding = new Thickness(10, 8, 10, 8) };
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                    var icon = new FontIcon { Glyph = "\uE723", FontSize = 14, VerticalAlignment = VerticalAlignment.Center };
+                    var infoStack = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
+                    infoStack.Children.Add(new TextBlock { Text = fileName, FontSize = 12.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+                    infoStack.Children.Add(new TextBlock { Text = entry.LocationDisplay, FontSize = 11, Opacity = 0.68 });
+
+                    var pinBtn = new Button { Content = "Pin", Padding = new Thickness(8, 4, 8, 4), FontSize = 11 };
+                    ToolTipService.SetToolTip(pinBtn, "Click on a page to place this paperclip icon");
+                    pinBtn.Click += (_, _) => { pinTarget = fileName; activeDialog?.Hide(); };
+
+                    var openBtn = new Button { Content = "Open", Padding = new Thickness(8, 4, 8, 4), FontSize = 11 };
+                    openBtn.Click += (_, _) => { openTarget = fileName; activeDialog?.Hide(); };
+
+                    var saveBtn = new Button { Content = "Save", Padding = new Thickness(8, 4, 8, 4), FontSize = 11 };
+                    saveBtn.Click += (_, _) => { saveTarget = fileName; activeDialog?.Hide(); };
+
+                    var delBtn = new Button { Width = 28, Height = 26, Padding = new Thickness(0), Content = new FontIcon { Glyph = "\uE74D", FontSize = 11 } };
+                    ToolTipService.SetToolTip(delBtn, "Remove attachment");
+                    delBtn.Click += (_, _) => { removeTarget = fileName; activeDialog?.Hide(); };
+
+                    Grid.SetColumn(icon, 0);
+                    Grid.SetColumn(infoStack, 1);
+                    Grid.SetColumn(pinBtn, 2);
+                    Grid.SetColumn(openBtn, 3);
+                    Grid.SetColumn(saveBtn, 4);
+                    Grid.SetColumn(delBtn, 5);
+                    row.Children.Add(icon);
+                    row.Children.Add(infoStack);
+                    row.Children.Add(pinBtn);
+                    row.Children.Add(openBtn);
+                    row.Children.Add(saveBtn);
+                    row.Children.Add(delBtn);
+
+                    listPanel.Children.Add(new Border
+                    {
+                        CornerRadius = new CornerRadius(6),
+                        BorderThickness = new Thickness(1),
+                        BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(40, 128, 128, 128)),
+                        Child = row
+                    });
+                }
+
+                panel.Children.Add(new ScrollViewer { MaxHeight = 240, Content = listPanel });
+            }
+
+            activeDialog = new ContentDialog
+            {
+                Title = $"File attachments ({attachments.Count})",
+                Content = panel,
+                PrimaryButtonText = "Add files...",
+                SecondaryButtonText = "Place pin",
+                IsSecondaryButtonEnabled = attachments.Count > 0,
+                CloseButtonText = "Close",
+                DefaultButton = ContentDialogButton.Primary,
+                XamlRoot = XamlRoot,
+                RequestedTheme = SystemEffectsService.EffectiveTheme
+            };
+
+            var res = await activeDialog.ShowAsync();
+
+            if (!string.IsNullOrEmpty(pinTarget))
+            {
+                // Let user click directly on any PDF page to place the paperclip (no file picker!)
+                _vm.PendingPinAttachmentNames = [pinTarget];
+                _vm.SelectAnnotationTool(AnnotationToolKind.FileAttachment);
+                SyncAnnotationToolUi();
+                return;
+            }
+
+            if (!string.IsNullOrEmpty(openTarget))
+            {
+                try
+                {
+                    var extractDir = Path.Combine(Path.GetTempPath(), "WinPdfAttachments");
+                    Directory.CreateDirectory(extractDir);
+                    var safeName = Path.GetFileName(openTarget);
+                    var tempPath = Path.Combine(extractDir, safeName);
+                    await PdfDocumentEditService.ExtractAttachmentAsync(_vm.Session.Info.FilePath, openTarget, tempPath, _vm.DocumentPassword);
+                    Process.Start(new ProcessStartInfo(tempPath) { UseShellExecute = true });
+                }
+                catch (Exception ex)
+                {
+                    await ShowInfoDialogAsync("Could not open attachment", ex.Message);
+                }
+                continue;
+            }
+
+            if (!string.IsNullOrEmpty(saveTarget))
+            {
+                try
+                {
+                    var ext = Path.GetExtension(saveTarget);
+                    var savePicker = new FileSavePicker
+                    {
+                        SuggestedStartLocation = PickerLocationId.DocumentsLibrary,
+                        SuggestedFileName = Path.GetFileNameWithoutExtension(saveTarget)
+                    };
+                    savePicker.FileTypeChoices.Add(string.IsNullOrEmpty(ext) ? "File" : $"{ext.TrimStart('.').ToUpperInvariant()} File", [string.IsNullOrEmpty(ext) ? ".bin" : ext]);
+                    InitializeWithWindow.Initialize(savePicker, WindowNative.GetWindowHandle(window));
+                    var dest = await savePicker.PickSaveFileAsync();
+                    if (dest is not null)
+                    {
+                        await PdfDocumentEditService.ExtractAttachmentAsync(_vm.Session.Info.FilePath, saveTarget, dest.Path, _vm.DocumentPassword);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    await ShowInfoDialogAsync("Could not save attachment", ex.Message);
+                }
+                continue;
+            }
+
+            if (!string.IsNullOrEmpty(removeTarget))
+            {
+                try
+                {
+                    var target = removeTarget;
+                    await _vm.ApplyDocumentTransformAsync((src, dst) =>
+                        PdfDocumentEditService.RemoveAttachmentAsync(src, dst, target, _vm.DocumentPassword));
+                }
+                catch (Exception ex)
+                {
+                    await ShowInfoDialogAsync("Could not remove attachment", ex.Message);
+                }
+                continue;
+            }
+
+            if (res == ContentDialogResult.Primary)
+            {
+                // Multi-file selection! Pick one or many files at once and attach them cleanly to the document
+                try
+                {
+                    var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.DocumentsLibrary };
+                    picker.FileTypeFilter.Add("*");
+                    InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(window));
+                    var files = await picker.PickMultipleFilesAsync();
+                    if (files is null || files.Count == 0) continue;
+
+                    var paths = files.Select(f => f.Path).ToArray();
+                    await _vm.ApplyDocumentTransformAsync((src, dst) =>
+                        PdfDocumentEditService.AttachFilesToDocumentAsync(src, dst, paths, password: _vm.DocumentPassword));
+                }
+                catch (Exception ex)
+                {
+                    await ShowInfoDialogAsync("Attach files failed", ex.Message);
+                }
+                continue;
+            }
+
+            if (res == ContentDialogResult.Secondary && attachments.Count > 0)
+            {
+                // Place pin WITHOUT reopening file chooser: pin unpinned attachments (or all attached files) where user clicks!
+                var unpinned = attachments.Where(a => !a.PageIndex.HasValue).Select(a => a.FileName).ToArray();
+                _vm.PendingPinAttachmentNames = unpinned.Length > 0
+                    ? unpinned
+                    : attachments.Select(a => a.FileName).ToArray();
+                _vm.SelectAnnotationTool(AnnotationToolKind.FileAttachment);
+                SyncAnnotationToolUi();
+                return;
+            }
+
+            return;
+        }
+    }
+
+    private async void Viewport_AttachmentSpotClicked(int pageIndex, double normX, double normY)
+    {
+        if (_vm is null || _vm.PendingPinAttachmentNames.Length == 0) return;
+        var names = _vm.PendingPinAttachmentNames;
+        _vm.PendingPinAttachmentNames = [];
+        _vm.SelectAnnotationTool(AnnotationToolKind.None);
+        SyncAnnotationToolUi();
+
+        try
+        {
+            await _vm.ApplyDocumentTransformAsync((src, dst) =>
+                PdfDocumentEditService.PlaceAttachmentPinAsync(src, dst, names, pageIndex, normX, normY, password: _vm.DocumentPassword));
+        }
+        catch (Exception ex)
+        {
+            await ShowInfoDialogAsync("Place pin failed", ex.Message);
+        }
+    }
+
+    private async void SetPassword_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null || XamlRoot is null) return;
+        var window = App.FindWindowForContent(this);
+        if (window is null) return;
+
+        var passBox = new PasswordBox { Header = "Open password", PlaceholderText = "Required to open PDF" };
+        var confirmBox = new PasswordBox { Header = "Confirm password", PlaceholderText = "Re-enter password" };
+        var panel = new StackPanel { Spacing = 10, MinWidth = 300 };
+        panel.Children.Add(passBox);
+        panel.Children.Add(confirmBox);
+
+        var dlg = new ContentDialog
+        {
+            Title = "Protect PDF with password",
+            Content = panel,
+            PrimaryButtonText = "Save protected PDF...",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot,
+            RequestedTheme = SystemEffectsService.EffectiveTheme
+        };
+
+        if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
+        if (string.IsNullOrEmpty(passBox.Password) || passBox.Password != confirmBox.Password)
+        {
+            await ShowInfoDialogAsync("Password mismatch", "Please enter matching non-empty passwords.");
+            return;
+        }
+
+        var savePicker = new FileSavePicker
+        {
+            SuggestedStartLocation = PickerLocationId.DocumentsLibrary,
+            SuggestedFileName = $"{Path.GetFileNameWithoutExtension(_vm.DisplayTitle)}_protected"
+        };
+        savePicker.FileTypeChoices.Add("PDF Document", [".pdf"]);
+        InitializeWithWindow.Initialize(savePicker, WindowNative.GetWindowHandle(window));
+        var dest = await savePicker.PickSaveFileAsync();
+        if (dest is null) return;
+
+        try
+        {
+            await PdfDocumentEditService.ProtectWithPasswordAsync(_vm.Session.Info.FilePath, dest.Path, passBox.Password, currentPassword: _vm.DocumentPassword);
+            await ShowInfoDialogAsync("PDF protected", $"Saved password-protected copy to \"{dest.Name}\".");
+        }
+        catch (Exception ex)
+        {
+            await ShowInfoDialogAsync("Protect PDF failed", ex.Message);
+        }
+    }
+
+    private async void RemovePassword_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null || XamlRoot is null) return;
+        var window = App.FindWindowForContent(this);
+        if (window is null) return;
+
+        var currentPass = _vm.DocumentPassword;
+        if (string.IsNullOrEmpty(currentPass))
+        {
+            var passBox = new PasswordBox
+            {
+                Header = "Current password (leave blank if none)",
+                PlaceholderText = "Document password",
+                PasswordRevealMode = PasswordRevealMode.Peek
+            };
+            var dlg = new ContentDialog
+            {
+                Title = "Remove PDF password",
+                Content = passBox,
+                PrimaryButtonText = "Save unlocked PDF...",
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Primary,
+                XamlRoot = XamlRoot,
+                RequestedTheme = SystemEffectsService.EffectiveTheme
+            };
+
+            if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
+            currentPass = passBox.Password;
+        }
+
+        var savePicker = new FileSavePicker
+        {
+            SuggestedStartLocation = PickerLocationId.DocumentsLibrary,
+            SuggestedFileName = $"{Path.GetFileNameWithoutExtension(_vm.DisplayTitle)}_unlocked"
+        };
+        savePicker.FileTypeChoices.Add("PDF Document", [".pdf"]);
+        InitializeWithWindow.Initialize(savePicker, WindowNative.GetWindowHandle(window));
+        var dest = await savePicker.PickSaveFileAsync();
+        if (dest is null) return;
+
+        try
+        {
+            await PdfDocumentEditService.RemovePasswordAsync(_vm.Session.Info.FilePath, dest.Path, currentPass);
+            await ShowInfoDialogAsync("Password removed", $"Saved unlocked PDF to \"{dest.Name}\".");
+        }
+        catch (Exception ex)
+        {
+            await ShowInfoDialogAsync("Remove password failed", ex.Message);
+        }
     }
 
     private async void ToolSignatureBtn_Click(object sender, RoutedEventArgs e)
@@ -877,7 +2145,7 @@ public sealed partial class DocumentTabView : UserControl
         if (_vm is null || sender is not Button btn || btn.Tag is not string hex) return;
         if (uint.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var argb))
         {
-            _vm.ActiveAnnotationColorArgb = argb;
+            _vm.UpdateSelectedAnnotationColor(argb);
             SyncAnnotationToolUi();
         }
     }
@@ -885,19 +2153,22 @@ public sealed partial class DocumentTabView : UserControl
     private void AnnotStrokeSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
         if (StrokeWidthLabel is not null) StrokeWidthLabel.Text = $"{e.NewValue:0.0} pt";
-        if (_vm is not null) _vm.ActiveStrokeWidth = e.NewValue;
+        if (_syncingControls || _vm is null) return;
+        _vm.UpdateSelectedAnnotationStrokeWidth(e.NewValue);
     }
 
     private void AnnotOpacitySlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
         if (OpacityLabel is not null) OpacityLabel.Text = $"{Math.Round(e.NewValue)}%";
-        if (_vm is not null) _vm.ActiveAnnotationOpacity = e.NewValue / 100.0;
+        if (_syncingControls || _vm is null) return;
+        _vm.UpdateSelectedAnnotationOpacity(e.NewValue / 100.0);
     }
 
     private void AnnotFontSizeSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
         if (FontSizeLabel is not null) FontSizeLabel.Text = $"{Math.Round(e.NewValue)} pt";
-        if (_vm is not null) _vm.ActiveFontSize = e.NewValue;
+        if (_syncingControls || _vm is null) return;
+        _vm.UpdateSelectedAnnotationFontSize(e.NewValue);
     }
 
     private void SigWidthSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
@@ -996,6 +2267,13 @@ public sealed partial class DocumentTabView : UserControl
     {
         if (_syncingControls || _vm is null) return;
         _vm.IsVerticalScrolling = VerticalScrollToggle.IsOn;
+    }
+
+    private void ViewModeHideAnnotationsToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_syncingControls || _vm is null) return;
+        _vm.HideAnnotations = ViewModeHideAnnotationsToggle.IsOn;
+        SyncAnnotationToolUi();
     }
 
     private void ColorModeLight_Click(object sender, RoutedEventArgs e)
@@ -1105,6 +2383,121 @@ public sealed partial class DocumentTabView : UserControl
         }
     }
 
+    private async void Viewport_AddTextSpotClicked(int pageIndex, PdfNormalizedRect rect)
+    {
+        if (_vm is null || XamlRoot is null) return;
+        var input = new TextBox
+        {
+            Header = $"Add text on page {pageIndex + 1}",
+            PlaceholderText = "Type text to insert onto the page...",
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            Height = 96
+        };
+
+        var dlg = new ContentDialog
+        {
+            Title = "Add text",
+            Content = input,
+            PrimaryButtonText = "Insert",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot,
+            RequestedTheme = SystemEffectsService.EffectiveTheme
+        };
+
+        if (await dlg.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(input.Text))
+        {
+            _vm.AddDirectText(pageIndex, rect, input.Text);
+        }
+    }
+
+    private void Viewport_ImageRectDragged(int pageIndex, PdfNormalizedRect rect)
+    {
+        if (_vm is null || string.IsNullOrWhiteSpace(_vm.PendingImagePath)) return;
+        _vm.PlaceImage(pageIndex, rect, _vm.PendingImagePath);
+        _vm.SelectAnnotationTool(AnnotationToolKind.None);
+        if (_vm.AnnotationsStore.Count > 0)
+            _vm.SelectedAnnotation = _vm.AnnotationsStore.Items[^1];
+        SyncAnnotationToolUi();
+    }
+
+    private async void Viewport_LinkRectDragged(int pageIndex, PdfNormalizedRect rect)
+    {
+        if (_vm is null || XamlRoot is null) return;
+
+        var typeCombo = new ComboBox { Header = "Link type", HorizontalAlignment = HorizontalAlignment.Stretch, SelectedIndex = 0 };
+        typeCombo.Items.Add("Web URL (https://...)");
+        typeCombo.Items.Add($"Go to page (1–{_vm.PageCount})");
+
+        var valueBox = new TextBox { Header = "Destination", PlaceholderText = "https://example.com" };
+        var displayBox = new TextBox
+        {
+            Header = "Display text (optional)",
+            PlaceholderText = "Leave blank to show nothing"
+        };
+        var showDestCheck = new CheckBox
+        {
+            Content = "Show entered link as text",
+            IsChecked = false
+        };
+
+        showDestCheck.Checked += (_, _) => displayBox.IsEnabled = false;
+        showDestCheck.Unchecked += (_, _) => displayBox.IsEnabled = true;
+
+        typeCombo.SelectionChanged += (_, _) =>
+        {
+            valueBox.PlaceholderText = typeCombo.SelectedIndex == 0 ? "https://example.com" : "Enter page number (e.g. 2)";
+        };
+
+        var panel = new StackPanel { Spacing = 10, MinWidth = 320 };
+        panel.Children.Add(typeCombo);
+        panel.Children.Add(valueBox);
+        panel.Children.Add(displayBox);
+        panel.Children.Add(showDestCheck);
+
+        var dlg = new ContentDialog
+        {
+            Title = "Add link",
+            Content = panel,
+            PrimaryButtonText = "Add link",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot,
+            RequestedTheme = SystemEffectsService.EffectiveTheme
+        };
+
+        if (await dlg.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(valueBox.Text))
+        {
+            var useDestAsText = showDestCheck.IsChecked == true;
+            if (typeCombo.SelectedIndex == 0)
+            {
+                var rawUrl = valueBox.Text.Trim();
+                var url = rawUrl.Contains("://", StringComparison.Ordinal) ? rawUrl : "https://" + rawUrl;
+                var visibleText = useDestAsText ? rawUrl : displayBox.Text;
+                _vm.AddLink(pageIndex, rect, url, null, visibleText);
+            }
+            else if (int.TryParse(valueBox.Text.Trim(), out var targetPage))
+            {
+                var idx = Math.Clamp(targetPage - 1, 0, Math.Max(0, _vm.PageCount - 1));
+                var visibleText = useDestAsText ? $"Page {idx + 1}" : displayBox.Text;
+                _vm.AddLink(pageIndex, rect, null, idx, visibleText);
+            }
+        }
+    }
+
+    private void Viewport_StampSpotClicked(int pageIndex, double normX, double normY)
+    {
+        if (_vm is null) return;
+        _vm.PlaceStamp(pageIndex, normX, normY, _vm.PendingStampText, _vm.PendingStampColorArgb);
+    }
+
+    private void Viewport_FormMarkSpotClicked(int pageIndex, double normX, double normY)
+    {
+        if (_vm is null) return;
+        _vm.PlaceFormMark(pageIndex, normX, normY, _vm.PendingFormMarkSymbol);
+    }
+
     private async void Viewport_SignatureSpotClicked(int pageIndex, double normX, double normY)
     {
         if (_vm is null) return;
@@ -1182,7 +2575,14 @@ public sealed partial class DocumentTabView : UserControl
     private async Task ShowInfoDialogAsync(string title, string message)
     {
         if (XamlRoot is null) return;
-        var dlg = new ContentDialog { Title = title, Content = message, CloseButtonText = "OK", XamlRoot = XamlRoot };
+        var dlg = new ContentDialog
+        {
+            Title = title,
+            Content = message,
+            CloseButtonText = "OK",
+            XamlRoot = XamlRoot,
+            RequestedTheme = SystemEffectsService.EffectiveTheme
+        };
         await dlg.ShowAsync();
     }
 

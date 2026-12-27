@@ -193,6 +193,19 @@
                                         <ToggleSwitch x:Name="VerticalScrollToggle" Grid.Column="1" IsOn="True" MinWidth="0" OnContent="On" OffContent="Off" Toggled="VerticalScrollToggle_Toggled" />
                                     </Grid>
 
+                                    <!-- Hide Annotations Toggle (hides both embedded PDF annotations and new overlays) -->
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                            <FontIcon Glyph="&#xED1A;" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            <TextBlock Text="Hide Annotations" FontSize="13" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                        <ToggleSwitch x:Name="ViewModeHideAnnotationsToggle" Grid.Column="1" IsOn="False" MinWidth="0" OnContent="On" OffContent="Off" Toggled="ViewModeHideAnnotationsToggle_Toggled" />
+                                    </Grid>
+
                                     <!-- Color Mode Circular Swatches -->
                                     <StackPanel Spacing="8">
                                         <Grid>
@@ -365,7 +378,7 @@
             </Grid>
         </Border>
 
-        <!-- Contextual Single-Row Annotation & Edit Sub-Toolbar (visible in Annotate / Edit modes) -->
+        <!-- Contextual Mode Sub-Toolbar: distinct toolsets for Annotate (Comment/Markup) vs Edit (Content, Fill & Sign, Protect) -->
         <Border
             x:Name="AnnotationToolbarBorder"
             Grid.Row="1"
@@ -373,74 +386,303 @@
             Background="{ThemeResource LayerFillColorDefaultBrush}"
             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
             BorderThickness="0,0,0,1"
-            Padding="8,4">
-            <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" HorizontalScrollMode="Auto" VerticalScrollMode="Disabled">
-                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                    <ToggleButton x:Name="ToolHandBtn" Style="{StaticResource ToolbarToggleButtonStyle}" IsChecked="True" Tag="None" ToolTipService.ToolTip="Select / Pan (Esc)" Click="AnnotationToolBtn_Click">
+            Padding="8,4"
+            SizeChanged="SubToolbarBorder_SizeChanged">
+            <Grid ColumnSpacing="6">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <!-- 1. ANNOTATE SUB-TOOLBAR (Markup, Draw, Shapes, Notes, Stamps, Visibility) -->
+                <StackPanel x:Name="AnnotateToolsRow" Grid.Column="0" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Visibility="Collapsed">
+                    <ToggleButton x:Name="ToolHandBtn" Style="{StaticResource SubtleToolbarToggleButtonStyle}" Padding="7,0" IsChecked="True" Tag="None" ToolTipService.ToolTip="Select, move &amp; resize (Esc)" Click="AnnotationToolBtn_Click">
                         <FontIcon Glyph="&#xE8B0;" FontSize="13" />
                     </ToggleButton>
 
                     <Border Width="1" Height="18" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="2,0" />
 
-                    <ToggleButton x:Name="ToolHighlightBtn" Style="{StaticResource ToolbarToggleButtonStyle}" Tag="Highlight" ToolTipService.ToolTip="Highlight" Click="AnnotationToolBtn_Click">
+                    <ToggleButton x:Name="ToolHighlightBtn" Style="{StaticResource SubtleToolbarToggleButtonStyle}" Padding="7,0" Tag="Highlight" ToolTipService.ToolTip="Highlight text (applies to text only)" Click="AnnotationToolBtn_Click">
                         <FontIcon Glyph="&#xE7E6;" FontSize="13" />
                     </ToggleButton>
-                    <ToggleButton x:Name="ToolUnderlineBtn" Style="{StaticResource ToolbarToggleButtonStyle}" Tag="Underline" ToolTipService.ToolTip="Underline" Click="AnnotationToolBtn_Click">
+                    <ToggleButton x:Name="ToolUnderlineBtn" Style="{StaticResource SubtleToolbarToggleButtonStyle}" Padding="7,0" Tag="Underline" ToolTipService.ToolTip="Underline text (applies to text only)" Click="AnnotationToolBtn_Click">
                         <FontIcon Glyph="&#xE8DC;" FontSize="13" />
                     </ToggleButton>
-                    <ToggleButton x:Name="ToolStrikeBtn" Style="{StaticResource ToolbarToggleButtonStyle}" Tag="Strikethrough" ToolTipService.ToolTip="Strikethrough" Click="AnnotationToolBtn_Click">
+                    <ToggleButton x:Name="ToolStrikeBtn" Style="{StaticResource SubtleToolbarToggleButtonStyle}" Padding="7,0" Tag="Strikethrough" ToolTipService.ToolTip="Strikethrough text (applies to text only)" Click="AnnotationToolBtn_Click">
                         <FontIcon Glyph="&#xEDE0;" FontSize="13" />
                     </ToggleButton>
-                    <ToggleButton x:Name="ToolInkBtn" Style="{StaticResource ToolbarToggleButtonStyle}" Tag="Ink" ToolTipService.ToolTip="Freehand ink (mouse, touch, or pen)" Click="AnnotationToolBtn_Click">
-                        <FontIcon Glyph="&#xEE56;" FontSize="13" />
-                    </ToggleButton>
-                    <ToggleButton x:Name="ToolEraserBtn" Style="{StaticResource ToolbarToggleButtonStyle}" Tag="Eraser" ToolTipService.ToolTip="Erase annotations" Click="AnnotationToolBtn_Click">
-                        <FontIcon Glyph="&#xE75C;" FontSize="13" />
+                    <ToggleButton x:Name="ToolAreaHighlightBtn" Style="{StaticResource SubtleToolbarToggleButtonStyle}" Padding="7,0" Tag="AreaHighlight" ToolTipService.ToolTip="Area highlight (free region)" Click="AnnotationToolBtn_Click">
+                        <FontIcon Glyph="&#xEF20;" FontSize="13" />
                     </ToggleButton>
 
                     <Border Width="1" Height="18" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="2,0" />
 
-                    <ToggleButton x:Name="ToolTextBoxBtn" Style="{StaticResource ToolbarToggleButtonStyle}" Tag="TextBox" ToolTipService.ToolTip="Text box (click page to add text)" Click="AnnotationToolBtn_Click">
-                        <FontIcon Glyph="&#xE8D2;" FontSize="13" />
-                    </ToggleButton>
-                    <ToggleButton x:Name="ToolStickyNoteBtn" Style="{StaticResource ToolbarToggleButtonStyle}" Tag="StickyNote" ToolTipService.ToolTip="Sticky note comment" Click="AnnotationToolBtn_Click">
-                        <FontIcon Glyph="&#xE90A;" FontSize="13" />
+                    <ToggleButton x:Name="ToolInkBtn" Style="{StaticResource SubtleToolbarToggleButtonStyle}" Padding="7,0" Tag="Ink" ToolTipService.ToolTip="Freehand ink" Click="AnnotationToolBtn_Click">
+                        <FontIcon Glyph="&#xEE56;" FontSize="13" />
                     </ToggleButton>
 
-                    <!-- Shapes Flyout Button -->
-                    <Button x:Name="ToolShapesBtn" Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Shapes (Rectangle, Ellipse, Line, Arrow)">
+                    <!-- Shapes Flyout (shows active accent highlight + checked sub-item) -->
+                    <Button x:Name="ToolShapesBtn" Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Shapes (Line, Rectangle, Oval, Arrow)">
                         <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                             <FontIcon x:Name="ToolShapesIcon" Glyph="&#xF158;" FontSize="13" />
                             <TextBlock x:Name="ToolShapesLabel" Text="Shape" FontSize="12" />
-                            <FontIcon Glyph="&#xE70D;" FontSize="9" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <FontIcon x:Name="ToolShapesChevron" Glyph="&#xE70D;" FontSize="9" />
                         </StackPanel>
                         <Button.Flyout>
-                            <MenuFlyout x:Name="ShapesFlyout" Placement="Bottom" ShouldConstrainToRootBounds="False" Opening="ShapesFlyout_Opening">
-                                <MenuFlyoutItem Text="Rectangle" Tag="Rectangle" Click="ShapeMenuItem_Click">
-                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xF158;" /></MenuFlyoutItem.Icon>
-                                </MenuFlyoutItem>
-                                <MenuFlyoutItem Text="Ellipse" Tag="Ellipse" Click="ShapeMenuItem_Click">
-                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xEA3A;" /></MenuFlyoutItem.Icon>
-                                </MenuFlyoutItem>
-                                <MenuFlyoutItem Text="Line" Tag="Line" Click="ShapeMenuItem_Click">
-                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE94E;" /></MenuFlyoutItem.Icon>
-                                </MenuFlyoutItem>
-                                <MenuFlyoutItem Text="Arrow" Tag="Arrow" Click="ShapeMenuItem_Click">
-                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE72A;" /></MenuFlyoutItem.Icon>
-                                </MenuFlyoutItem>
+                            <MenuFlyout x:Name="ShapesFlyout" Placement="Bottom" ShouldConstrainToRootBounds="False" Opening="GenericMenuFlyout_Opening">
+                                <ToggleMenuFlyoutItem x:Name="ShapeLineItem" Text="Line" Tag="Line" Click="ShapeMenuItem_Click">
+                                    <ToggleMenuFlyoutItem.Icon><FontIcon Glyph="&#xE94E;" /></ToggleMenuFlyoutItem.Icon>
+                                </ToggleMenuFlyoutItem>
+                                <ToggleMenuFlyoutItem x:Name="ShapeRectItem" Text="Rectangle" Tag="Rectangle" Click="ShapeMenuItem_Click">
+                                    <ToggleMenuFlyoutItem.Icon><FontIcon Glyph="&#xF158;" /></ToggleMenuFlyoutItem.Icon>
+                                </ToggleMenuFlyoutItem>
+                                <ToggleMenuFlyoutItem x:Name="ShapeOvalItem" Text="Oval" Tag="Ellipse" Click="ShapeMenuItem_Click">
+                                    <ToggleMenuFlyoutItem.Icon><FontIcon Glyph="&#xEA3A;" /></ToggleMenuFlyoutItem.Icon>
+                                </ToggleMenuFlyoutItem>
+                                <ToggleMenuFlyoutItem x:Name="ShapeArrowItem" Text="Arrow" Tag="Arrow" Click="ShapeMenuItem_Click">
+                                    <ToggleMenuFlyoutItem.Icon><FontIcon Glyph="&#xE72A;" /></ToggleMenuFlyoutItem.Icon>
+                                </ToggleMenuFlyoutItem>
                             </MenuFlyout>
                         </Button.Flyout>
                     </Button>
 
-                    <ToggleButton x:Name="ToolSignatureBtn" Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleIconToggleButtonStyle}" ToolTipService.ToolTip="Draw or place signature" Click="ToolSignatureBtn_Click">
-                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                            <FontIcon Glyph="&#xE929;" FontSize="13" />
-                            <TextBlock Text="Sign" FontSize="12" />
-                        </StackPanel>
+                    <ToggleButton x:Name="ToolEraserBtn" Style="{StaticResource SubtleToolbarToggleButtonStyle}" Padding="7,0" Tag="Eraser" ToolTipService.ToolTip="Erase annotations" Click="AnnotationToolBtn_Click">
+                        <FontIcon Glyph="&#xE75C;" FontSize="13" />
+                    </ToggleButton>
+
+                    <!-- Secondary Annotate Tools (fold cleanly into overflow on narrow windows) -->
+                    <StackPanel x:Name="AnnotateSecondaryGroup" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                        <Border Width="1" Height="18" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="2,0" />
+
+                        <ToggleButton x:Name="ToolTextBoxBtn" Style="{StaticResource SubtleToolbarToggleButtonStyle}" Padding="7,0" Tag="TextBox" ToolTipService.ToolTip="Text box callout" Click="AnnotationToolBtn_Click">
+                            <FontIcon Glyph="&#xE8D2;" FontSize="13" />
+                        </ToggleButton>
+                        <ToggleButton x:Name="ToolStickyNoteBtn" Style="{StaticResource SubtleToolbarToggleButtonStyle}" Padding="7,0" Tag="StickyNote" ToolTipService.ToolTip="Sticky note comment" Click="AnnotationToolBtn_Click">
+                            <FontIcon Glyph="&#xE90A;" FontSize="13" />
+                        </ToggleButton>
+
+                        <Button x:Name="ToolStampBtn" Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Place stamp">
+                            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                <FontIcon Glyph="&#xE8EC;" FontSize="13" />
+                                <TextBlock x:Name="StampBtnLabel" Text="Stamp" FontSize="12" />
+                                <FontIcon x:Name="StampBtnChevron" Glyph="&#xE70D;" FontSize="9" />
+                            </StackPanel>
+                            <Button.Flyout>
+                                <MenuFlyout x:Name="StampFlyout" Placement="Bottom" ShouldConstrainToRootBounds="False" Opening="GenericMenuFlyout_Opening">
+                                    <ToggleMenuFlyoutItem x:Name="StampApprovedItem" Text="APPROVED" Tag="APPROVED,FF1E7E34" Click="StampPreset_Click" />
+                                    <ToggleMenuFlyoutItem x:Name="StampConfItem" Text="CONFIDENTIAL" Tag="CONFIDENTIAL,FFD93025" Click="StampPreset_Click" />
+                                    <ToggleMenuFlyoutItem x:Name="StampDraftItem" Text="DRAFT" Tag="DRAFT,FF0078D4" Click="StampPreset_Click" />
+                                    <ToggleMenuFlyoutItem x:Name="StampFinalItem" Text="FINAL" Tag="FINAL,FF141416" Click="StampPreset_Click" />
+                                    <ToggleMenuFlyoutItem x:Name="StampReviewedItem" Text="REVIEWED" Tag="REVIEWED,FF6B3FA0" Click="StampPreset_Click" />
+                                    <ToggleMenuFlyoutItem x:Name="StampVoidItem" Text="VOID" Tag="VOID,FFB00020" Click="StampPreset_Click" />
+                                    <MenuFlyoutSeparator />
+                                    <MenuFlyoutItem Text="Custom stamp..." Click="CustomStamp_Click">
+                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE70F;" /></MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
+                                </MenuFlyout>
+                            </Button.Flyout>
+                        </Button>
+
+                        <Border Width="1" Height="18" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="2,0" />
+
+                        <ToggleButton x:Name="HideAnnotationsToggle" Style="{StaticResource SubtleToolbarToggleButtonStyle}" Padding="7,0" ToolTipService.ToolTip="Hide / show annotations" Click="HideAnnotationsToggle_Click">
+                            <FontIcon Glyph="&#xED1A;" FontSize="13" />
+                        </ToggleButton>
+                        <Button Style="{StaticResource ToolbarIconButtonStyle}" ToolTipService.ToolTip="Manage annotations" Click="ManageAnnotations_Click">
+                            <FontIcon Glyph="&#xE8FD;" FontSize="13" />
+                        </Button>
+                    </StackPanel>
+
+                    <!-- Compact Overflow for Annotate (visible only when window is narrow) -->
+                    <Button x:Name="AnnotateOverflowBtn" Visibility="Collapsed" Style="{StaticResource ToolbarIconButtonStyle}" ToolTipService.ToolTip="More annotate tools">
+                        <FontIcon Glyph="&#xE712;" FontSize="13" />
+                        <Button.Flyout>
+                            <MenuFlyout x:Name="AnnotateOverflowFlyout" Placement="Bottom" ShouldConstrainToRootBounds="False" Opening="GenericMenuFlyout_Opening">
+                                <MenuFlyoutItem Text="Text box" Tag="TextBox" Click="ShapeMenuItem_Click">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8D2;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                                <MenuFlyoutItem Text="Sticky note" Tag="StickyNote" Click="ShapeMenuItem_Click">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE90A;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                                <MenuFlyoutSubItem Text="Stamp">
+                                    <MenuFlyoutSubItem.Icon><FontIcon Glyph="&#xE8EC;" /></MenuFlyoutSubItem.Icon>
+                                    <MenuFlyoutItem Text="APPROVED" Tag="APPROVED,FF1E7E34" Click="StampPreset_Click" />
+                                    <MenuFlyoutItem Text="CONFIDENTIAL" Tag="CONFIDENTIAL,FFD93025" Click="StampPreset_Click" />
+                                    <MenuFlyoutItem Text="DRAFT" Tag="DRAFT,FF0078D4" Click="StampPreset_Click" />
+                                    <MenuFlyoutItem Text="FINAL" Tag="FINAL,FF141416" Click="StampPreset_Click" />
+                                    <MenuFlyoutItem Text="Custom stamp..." Click="CustomStamp_Click" />
+                                </MenuFlyoutSubItem>
+                                <MenuFlyoutSeparator />
+                                <MenuFlyoutItem x:Name="OverflowHideAnnotItem" Text="Hide annotations" Click="OverflowHideAnnotations_Click">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xED1A;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                                <MenuFlyoutItem Text="Manage annotations" Click="ManageAnnotations_Click">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8FD;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                            </MenuFlyout>
+                        </Button.Flyout>
+                    </Button>
+                </StackPanel>
+
+                <!-- 2. EDIT SUB-TOOLBAR (Content Edit + Fill & Sign + Protect) -->
+                <StackPanel x:Name="EditToolsRow" Grid.Column="0" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Visibility="Collapsed">
+                    <ToggleButton x:Name="EditHandBtn" Style="{StaticResource SubtleToolbarToggleButtonStyle}" Padding="7,0" IsChecked="True" Tag="None" ToolTipService.ToolTip="Select, move &amp; resize (Esc)" Click="AnnotationToolBtn_Click">
+                        <FontIcon Glyph="&#xE8B0;" FontSize="13" />
                     </ToggleButton>
 
                     <Border Width="1" Height="18" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="2,0" />
 
+                    <!-- Content Edit: Add Text + Add Image (auto-width subtle toggles, no background at rest) -->
+                    <ToggleButton x:Name="ToolAddTextBtn" Style="{StaticResource SubtleToolbarToggleButtonStyle}" Tag="AddText" ToolTipService.ToolTip="Add text directly on page" Click="AnnotationToolBtn_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <FontIcon Glyph="&#xE8D2;" FontSize="13" />
+                            <TextBlock x:Name="EditAddTextLabel" Text="Add Text" FontSize="12" />
+                        </StackPanel>
+                    </ToggleButton>
+
+                    <ToggleButton x:Name="ToolAddImageBtn" Style="{StaticResource SubtleToolbarToggleButtonStyle}" ToolTipService.ToolTip="Insert image onto page" Click="ToolAddImageBtn_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <FontIcon Glyph="&#xEB9F;" FontSize="13" />
+                            <TextBlock x:Name="EditAddImageLabel" Text="Image" FontSize="12" />
+                        </StackPanel>
+                    </ToggleButton>
+
+                    <!-- Fill & Sign: Form Marks (shows active accent highlight + checked glyph!) + Signature -->
+                    <Button x:Name="ToolFormMarksBtn" Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Fill marks (Check, Cross, Dot, Box)">
+                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <TextBlock x:Name="FormMarksGlyphText" Text="✓" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <TextBlock x:Name="FormMarksLabel" Text="Fill" FontSize="12" VerticalAlignment="Center" />
+                            <FontIcon x:Name="FormMarksChevron" Glyph="&#xE70D;" FontSize="9" />
+                        </StackPanel>
+                        <Button.Flyout>
+                            <MenuFlyout x:Name="FormMarksFlyout" Placement="Bottom" ShouldConstrainToRootBounds="False" Opening="GenericMenuFlyout_Opening">
+                                <ToggleMenuFlyoutItem x:Name="MarkCheckItem" Text="✓  Checkmark" Tag="check" Click="FormMarkMenu_Click" />
+                                <ToggleMenuFlyoutItem x:Name="MarkCrossItem" Text="✕  Cross" Tag="cross" Click="FormMarkMenu_Click" />
+                                <ToggleMenuFlyoutItem x:Name="MarkDotItem" Text="●  Dot" Tag="dot" Click="FormMarkMenu_Click" />
+                                <ToggleMenuFlyoutItem x:Name="MarkLineItem" Text="─  Line" Tag="line" Click="FormMarkMenu_Click" />
+                                <ToggleMenuFlyoutItem x:Name="MarkBoxItem" Text="□  Box" Tag="box" Click="FormMarkMenu_Click" />
+                                <ToggleMenuFlyoutItem x:Name="MarkFilledBoxItem" Text="■  Filled box" Tag="filledbox" Click="FormMarkMenu_Click" />
+                            </MenuFlyout>
+                        </Button.Flyout>
+                    </Button>
+
+                    <ToggleButton x:Name="ToolSignatureBtn" Style="{StaticResource SubtleToolbarToggleButtonStyle}" ToolTipService.ToolTip="Draw or place signature" Click="ToolSignatureBtn_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <FontIcon Glyph="&#xE929;" FontSize="13" />
+                            <TextBlock x:Name="EditSignLabel" Text="Sign" FontSize="12" />
+                        </StackPanel>
+                    </ToggleButton>
+
+                    <!-- Secondary Edit & Protect Tools (fold cleanly into overflow on narrow windows) -->
+                    <StackPanel x:Name="EditSecondaryGroup" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                        <Border Width="1" Height="18" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="2,0" />
+
+                        <ToggleButton x:Name="ToolLinkBtn" Style="{StaticResource SubtleToolbarToggleButtonStyle}" Tag="Link" ToolTipService.ToolTip="Add web or page link" Click="AnnotationToolBtn_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                <FontIcon Glyph="&#xE71B;" FontSize="13" />
+                                <TextBlock x:Name="EditLinkLabel" Text="Link" FontSize="12" />
+                            </StackPanel>
+                        </ToggleButton>
+
+                        <!-- Insert Page Elements (Watermark, Page Numbers, Header & Footer, Attach File) -->
+                        <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Watermark, page numbers, header &amp; footer, attachments">
+                            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                <FontIcon Glyph="&#xE7C3;" FontSize="13" />
+                                <TextBlock x:Name="EditInsertLabel" Text="Insert" FontSize="12" />
+                                <FontIcon Glyph="&#xE70D;" FontSize="9" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                            <Button.Flyout>
+                                <MenuFlyout x:Name="InsertElementsFlyout" Placement="Bottom" ShouldConstrainToRootBounds="False" Opening="GenericMenuFlyout_Opening">
+                                    <MenuFlyoutItem Text="Watermark..." Click="WatermarkDialog_Click">
+                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE790;" /></MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
+                                    <MenuFlyoutItem Text="Page numbers..." Click="PageNumbersDialog_Click">
+                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8EF;" /></MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
+                                    <MenuFlyoutItem Text="Header &amp; footer..." Click="HeaderFooterDialog_Click">
+                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8A5;" /></MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
+                                    <MenuFlyoutSeparator />
+                                    <MenuFlyoutItem Text="Attachments..." Click="AttachFile_Click">
+                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE723;" /></MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
+                                </MenuFlyout>
+                            </Button.Flyout>
+                        </Button>
+
+                        <Border Width="1" Height="18" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="2,0" />
+
+                        <ToggleButton x:Name="ToolRedactBtn" Style="{StaticResource SubtleToolbarToggleButtonStyle}" Tag="Redact" ToolTipService.ToolTip="Redact sensitive content (permanent black bar)" Click="AnnotationToolBtn_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                <FontIcon Glyph="&#xE8F8;" FontSize="13" />
+                                <TextBlock x:Name="EditRedactLabel" Text="Redact" FontSize="12" />
+                            </StackPanel>
+                        </ToggleButton>
+
+                        <!-- Protect (Password, Unlock, Flatten) -->
+                        <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Password protection and flattening">
+                            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                <FontIcon Glyph="&#xE72E;" FontSize="13" />
+                                <TextBlock x:Name="EditProtectLabel" Text="Protect" FontSize="12" />
+                                <FontIcon Glyph="&#xE70D;" FontSize="9" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                            <Button.Flyout>
+                                <MenuFlyout x:Name="ProtectFlyout" Placement="Bottom" ShouldConstrainToRootBounds="False" Opening="GenericMenuFlyout_Opening">
+                                    <MenuFlyoutItem Text="Set password..." Click="SetPassword_Click">
+                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE72E;" /></MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
+                                    <MenuFlyoutItem Text="Remove password..." Click="RemovePassword_Click">
+                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE785;" /></MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
+                                    <MenuFlyoutSeparator />
+                                    <MenuFlyoutItem Text="Flatten PDF..." Click="FlattenPdf_Click">
+                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE81E;" /></MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
+                                </MenuFlyout>
+                            </Button.Flyout>
+                        </Button>
+                    </StackPanel>
+
+                    <!-- Compact Overflow for Edit (visible only when window is narrow) -->
+                    <Button x:Name="EditOverflowBtn" Visibility="Collapsed" Style="{StaticResource ToolbarIconButtonStyle}" ToolTipService.ToolTip="More edit &amp; protect tools">
+                        <FontIcon Glyph="&#xE712;" FontSize="13" />
+                        <Button.Flyout>
+                            <MenuFlyout x:Name="EditOverflowFlyout" Placement="Bottom" ShouldConstrainToRootBounds="False" Opening="GenericMenuFlyout_Opening">
+                                <MenuFlyoutItem Text="Add link" Tag="Link" Click="ShapeMenuItem_Click">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE71B;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                                <MenuFlyoutItem Text="Watermark..." Click="WatermarkDialog_Click">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE790;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                                <MenuFlyoutItem Text="Page numbers..." Click="PageNumbersDialog_Click">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8EF;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                                <MenuFlyoutItem Text="Header &amp; footer..." Click="HeaderFooterDialog_Click">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8A5;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                                <MenuFlyoutItem Text="Attachments..." Click="AttachFile_Click">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE723;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                                <MenuFlyoutSeparator />
+                                <MenuFlyoutItem Text="Redact area" Tag="Redact" Click="ShapeMenuItem_Click">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8F8;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                                <MenuFlyoutItem Text="Set password..." Click="SetPassword_Click">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE72E;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                                <MenuFlyoutItem Text="Remove password..." Click="RemovePassword_Click">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE785;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                                <MenuFlyoutItem Text="Flatten PDF..." Click="FlattenPdf_Click">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE81E;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                            </MenuFlyout>
+                        </Button.Flyout>
+                    </Button>
+                </StackPanel>
+
+                <!-- Shared Right Cluster: Undo, Redo, Save -->
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                     <Button x:Name="UndoAnnotBtn" Style="{StaticResource ToolbarIconButtonStyle}" IsEnabled="False" ToolTipService.ToolTip="Undo (Ctrl+Z)" Click="UndoAnnot_Click">
                         <FontIcon Glyph="&#xE7A7;" FontSize="13" />
                     </Button>
@@ -450,20 +692,14 @@
 
                     <Border Width="1" Height="18" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="2,0" />
 
-                    <Button Height="28" Padding="10,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Save annotations &amp; form edits (Ctrl+S)" Click="SavePdf_Click">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
+                    <Button Height="28" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Save changes (Ctrl+S)" Click="SavePdf_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
                             <FontIcon Glyph="&#xE74E;" FontSize="12" />
-                            <TextBlock Text="Save" FontSize="12" />
-                        </StackPanel>
-                    </Button>
-                    <Button Height="28" Padding="10,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Burn all annotations and form values permanently into PDF pages" Click="FlattenPdf_Click">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                            <FontIcon Glyph="&#xE81E;" FontSize="12" />
-                            <TextBlock Text="Flatten..." FontSize="12" />
+                            <TextBlock x:Name="SubToolbarSaveLabel" Text="Save" FontSize="12" />
                         </StackPanel>
                     </Button>
                 </StackPanel>
-            </ScrollViewer>
+            </Grid>
         </Border>
 
         <!-- Main Resizable 3-Pane Workspace (Search floats inside Center Viewport so nav pane never shifts down!) -->
@@ -801,28 +1037,114 @@
                             </StackPanel>
                         </Border>
 
-                        <!-- Contextual Annotation Tool Options (visible in Annotate / Edit modes) -->
+                        <!-- Contextual Tool & Selected Element Options (dynamic per active tool or selected element) -->
                         <StackPanel x:Name="AnnotationInspectorSection" Visibility="Collapsed" Spacing="10" Margin="0,4,0,4">
-                            <TextBlock Text="Tool options" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBlock x:Name="InspectorOptionsHeader" Text="Tool options" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+                            <!-- Inline Selected Element Editor (visible whenever an added element is selected on a page!) -->
+                            <Border x:Name="SelectedElementEditorPanel" Visibility="Collapsed" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}" BorderThickness="1" CornerRadius="6" Padding="10">
+                                <StackPanel Spacing="8">
+                                    <Grid>
+                                        <TextBlock x:Name="SelectedElementBadge" Text="Selected element" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                        <Button HorizontalAlignment="Right" Width="26" Height="26" Padding="0" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Delete selected element (Del)" Click="DeleteSelectedElement_Click">
+                                            <FontIcon Glyph="&#xE74D;" FontSize="12" />
+                                        </Button>
+                                    </Grid>
+
+                                    <TextBox
+                                        x:Name="SelectedTextEditorBox"
+                                        Visibility="Collapsed"
+                                        Header="Text content"
+                                        AcceptsReturn="True"
+                                        TextWrapping="Wrap"
+                                        MaxHeight="88"
+                                        FontSize="12"
+                                        TextChanged="SelectedTextEditorBox_TextChanged" />
+
+                                    <TextBox
+                                        x:Name="SelectedLinkEditorBox"
+                                        Visibility="Collapsed"
+                                        Header="Link URL or page #"
+                                        FontSize="12"
+                                        LostFocus="SelectedLinkEditorBox_LostFocus"
+                                        PreviewKeyDown="SelectedLinkEditorBox_PreviewKeyDown" />
+
+                                    <TextBox
+                                        x:Name="SelectedLinkDisplayTextBox"
+                                        Visibility="Collapsed"
+                                        Header="Display text (blank = hidden)"
+                                        PlaceholderText="Leave blank to show nothing"
+                                        FontSize="12"
+                                        TextChanged="SelectedLinkDisplayTextBox_TextChanged" />
+
+                                    <Grid x:Name="SelectedScaleRow" ColumnSpacing="6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="Resize" FontSize="12" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <Button Grid.Column="1" Width="30" Height="26" Padding="0" ToolTipService.ToolTip="Shrink element" Click="ShrinkSelectedElement_Click">
+                                            <FontIcon Glyph="&#xE738;" FontSize="11" />
+                                        </Button>
+                                        <Button Grid.Column="2" Width="30" Height="26" Padding="0" ToolTipService.ToolTip="Enlarge element" Click="GrowSelectedElement_Click">
+                                            <FontIcon Glyph="&#xE710;" FontSize="11" />
+                                        </Button>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
 
                             <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6" Padding="10">
                                 <StackPanel Spacing="10">
-                                    <!-- Color Swatches -->
-                                    <StackPanel Spacing="6">
-                                        <TextBlock Text="Color" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                        <StackPanel Orientation="Horizontal" Spacing="6">
-                                            <Button x:Name="SwatchYellow" Width="24" Height="24" Padding="0" CornerRadius="12" Background="#FFD400" Tag="FFFFD400" ToolTipService.ToolTip="Yellow" Click="AnnotColorSwatch_Click" />
-                                            <Button x:Name="SwatchGreen" Width="24" Height="24" Padding="0" CornerRadius="12" Background="#34A853" Tag="FF34A853" ToolTipService.ToolTip="Green" Click="AnnotColorSwatch_Click" />
-                                            <Button x:Name="SwatchCyan" Width="24" Height="24" Padding="0" CornerRadius="12" Background="#00ACC1" Tag="FF00ACC1" ToolTipService.ToolTip="Cyan" Click="AnnotColorSwatch_Click" />
-                                            <Button x:Name="SwatchPink" Width="24" Height="24" Padding="0" CornerRadius="12" Background="#E91E63" Tag="FFE91E63" ToolTipService.ToolTip="Pink" Click="AnnotColorSwatch_Click" />
-                                            <Button x:Name="SwatchRed" Width="24" Height="24" Padding="0" CornerRadius="12" Background="#D93025" Tag="FFD93025" ToolTipService.ToolTip="Red" Click="AnnotColorSwatch_Click" />
-                                            <Button x:Name="SwatchBlue" Width="24" Height="24" Padding="0" CornerRadius="12" Background="#0078D4" Tag="FF0078D4" ToolTipService.ToolTip="Blue" Click="AnnotColorSwatch_Click" />
-                                            <Button x:Name="SwatchBlack" Width="24" Height="24" Padding="0" CornerRadius="12" Background="#141416" Tag="FF141416" ToolTipService.ToolTip="Ink black" Click="AnnotColorSwatch_Click" />
+                                    <!-- Expanded 14-Color Swatches + Custom Color Picker -->
+                                    <StackPanel x:Name="ColorOptionsPanel" Spacing="6">
+                                        <Grid>
+                                            <TextBlock Text="Color" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                            <Button x:Name="CustomColorBtn" HorizontalAlignment="Right" Height="24" Padding="7,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Choose custom color">
+                                                <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                                    <Border x:Name="CustomColorDot" Width="12" Height="12" CornerRadius="6" Background="#0078D4" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" />
+                                                    <TextBlock Text="Custom" FontSize="11" />
+                                                </StackPanel>
+                                                <Button.Flyout>
+                                                    <Flyout x:Name="CustomColorFlyout" Placement="Left" ShouldConstrainToRootBounds="False" Opening="CustomColorFlyout_Opening">
+                                                        <StackPanel Spacing="8">
+                                                            <ColorPicker
+                                                                x:Name="CustomColorPicker"
+                                                                IsAlphaEnabled="False"
+                                                                IsColorSliderVisible="True"
+                                                                IsColorChannelTextInputVisible="False"
+                                                                IsHexInputVisible="True"
+                                                                ColorChanged="CustomColorPicker_ColorChanged" />
+                                                        </StackPanel>
+                                                    </Flyout>
+                                                </Button.Flyout>
+                                            </Button>
+                                        </Grid>
+
+                                        <StackPanel Spacing="6">
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <Button x:Name="SwatchYellow" Width="22" Height="22" Padding="0" CornerRadius="11" Background="#FFD400" Tag="FFFFD400" ToolTipService.ToolTip="Yellow" Click="AnnotColorSwatch_Click" />
+                                                <Button x:Name="SwatchOrange" Width="22" Height="22" Padding="0" CornerRadius="11" Background="#F57C00" Tag="FFF57C00" ToolTipService.ToolTip="Orange" Click="AnnotColorSwatch_Click" />
+                                                <Button x:Name="SwatchGreen" Width="22" Height="22" Padding="0" CornerRadius="11" Background="#34A853" Tag="FF34A853" ToolTipService.ToolTip="Green" Click="AnnotColorSwatch_Click" />
+                                                <Button x:Name="SwatchTeal" Width="22" Height="22" Padding="0" CornerRadius="11" Background="#00897B" Tag="FF00897B" ToolTipService.ToolTip="Teal" Click="AnnotColorSwatch_Click" />
+                                                <Button x:Name="SwatchCyan" Width="22" Height="22" Padding="0" CornerRadius="11" Background="#00ACC1" Tag="FF00ACC1" ToolTipService.ToolTip="Cyan" Click="AnnotColorSwatch_Click" />
+                                                <Button x:Name="SwatchBlue" Width="22" Height="22" Padding="0" CornerRadius="11" Background="#0078D4" Tag="FF0078D4" ToolTipService.ToolTip="Blue" Click="AnnotColorSwatch_Click" />
+                                                <Button x:Name="SwatchIndigo" Width="22" Height="22" Padding="0" CornerRadius="11" Background="#3F51B5" Tag="FF3F51B5" ToolTipService.ToolTip="Indigo" Click="AnnotColorSwatch_Click" />
+                                            </StackPanel>
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <Button x:Name="SwatchPurple" Width="22" Height="22" Padding="0" CornerRadius="11" Background="#7B1FA2" Tag="FF7B1FA2" ToolTipService.ToolTip="Purple" Click="AnnotColorSwatch_Click" />
+                                                <Button x:Name="SwatchPink" Width="22" Height="22" Padding="0" CornerRadius="11" Background="#E91E63" Tag="FFE91E63" ToolTipService.ToolTip="Pink" Click="AnnotColorSwatch_Click" />
+                                                <Button x:Name="SwatchRed" Width="22" Height="22" Padding="0" CornerRadius="11" Background="#D93025" Tag="FFD93025" ToolTipService.ToolTip="Red" Click="AnnotColorSwatch_Click" />
+                                                <Button x:Name="SwatchBrown" Width="22" Height="22" Padding="0" CornerRadius="11" Background="#6D4C41" Tag="FF6D4C41" ToolTipService.ToolTip="Brown" Click="AnnotColorSwatch_Click" />
+                                                <Button x:Name="SwatchSlate" Width="22" Height="22" Padding="0" CornerRadius="11" Background="#546E7A" Tag="FF546E7A" ToolTipService.ToolTip="Slate" Click="AnnotColorSwatch_Click" />
+                                                <Button x:Name="SwatchGray" Width="22" Height="22" Padding="0" CornerRadius="11" Background="#757575" Tag="FF757575" ToolTipService.ToolTip="Gray" Click="AnnotColorSwatch_Click" />
+                                                <Button x:Name="SwatchBlack" Width="22" Height="22" Padding="0" CornerRadius="11" Background="#141416" Tag="FF141416" ToolTipService.ToolTip="Ink black" Click="AnnotColorSwatch_Click" />
+                                            </StackPanel>
                                         </StackPanel>
                                     </StackPanel>
 
                                     <!-- Stroke Width -->
-                                    <StackPanel Spacing="2">
+                                    <StackPanel x:Name="StrokeOptionsPanel" Spacing="2">
                                         <Grid>
                                             <TextBlock Text="Stroke width" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                             <TextBlock x:Name="StrokeWidthLabel" Text="2.5 pt" FontSize="11" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
@@ -831,7 +1153,7 @@
                                     </StackPanel>
 
                                     <!-- Opacity -->
-                                    <StackPanel Spacing="2">
+                                    <StackPanel x:Name="OpacityOptionsPanel" Spacing="2">
                                         <Grid>
                                             <TextBlock Text="Opacity" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                             <TextBlock x:Name="OpacityLabel" Text="100%" FontSize="11" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
@@ -839,28 +1161,52 @@
                                         <Slider x:Name="AnnotOpacitySlider" Minimum="25" Maximum="100" StepFrequency="5" Value="100" ValueChanged="AnnotOpacitySlider_ValueChanged" />
                                     </StackPanel>
 
-                                    <!-- Text Box Font Size -->
-                                    <StackPanel Spacing="2">
+                                    <!-- Text Size -->
+                                    <StackPanel x:Name="FontSizeOptionsPanel" Spacing="2">
                                         <Grid>
                                             <TextBlock Text="Text size" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                             <TextBlock x:Name="FontSizeLabel" Text="13 pt" FontSize="11" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                                         </Grid>
-                                        <Slider x:Name="AnnotFontSizeSlider" Minimum="9" Maximum="32" StepFrequency="1" Value="13" ValueChanged="AnnotFontSizeSlider_ValueChanged" />
+                                        <Slider x:Name="AnnotFontSizeSlider" Minimum="8" Maximum="48" StepFrequency="1" Value="13" ValueChanged="AnnotFontSizeSlider_ValueChanged" />
                                     </StackPanel>
 
-                                    <!-- Signature Scale & Picker -->
-                                    <StackPanel Spacing="6">
+                                    <!-- Signature Controls -->
+                                    <StackPanel x:Name="SignatureOptionsPanel" Visibility="Collapsed" Spacing="6">
                                         <Grid>
                                             <TextBlock Text="Signature size" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                             <TextBlock x:Name="SigSizeLabel" Text="24%" FontSize="11" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                                         </Grid>
                                         <Slider x:Name="SigWidthSlider" Minimum="10" Maximum="45" StepFrequency="1" Value="24" ValueChanged="SigWidthSlider_ValueChanged" />
-                                        <Button HorizontalAlignment="Stretch" Padding="8,6" Click="OpenSignaturePad_Click">
-                                            <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
-                                                <FontIcon Glyph="&#xE929;" FontSize="12" />
-                                                <TextBlock x:Name="SigPickerBtnText" Text="Draw or pick signature..." FontSize="12" />
-                                            </StackPanel>
+                                        <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="10,6" Click="OpenSignaturePad_Click">
+                                            <Grid ColumnSpacing="6">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <FontIcon Glyph="&#xE929;" FontSize="12" VerticalAlignment="Center" />
+                                                <TextBlock x:Name="SigPickerBtnText" Grid.Column="1" Text="Draw / pick signature" FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                            </Grid>
                                         </Button>
+                                    </StackPanel>
+
+                                    <!-- Edit-specific Document Tools -->
+                                    <StackPanel x:Name="InspectorEditControls" Visibility="Collapsed" Spacing="8">
+                                        <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="0,2" />
+                                        <TextBlock Text="Document tools" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <Grid ColumnSpacing="6" RowSpacing="6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="Auto" />
+                                            </Grid.RowDefinitions>
+                                            <Button Grid.Row="0" Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Watermark" Click="WatermarkDialog_Click" />
+                                            <Button Grid.Row="0" Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Page #" Click="PageNumbersDialog_Click" />
+                                            <Button Grid.Row="1" Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Header/Foot" Click="HeaderFooterDialog_Click" />
+                                            <Button Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Password" Click="SetPassword_Click" />
+                                        </Grid>
                                     </StackPanel>
                                 </StackPanel>
                             </Border>
@@ -872,10 +1218,10 @@
                                         <TextBlock Text="Save PDF" FontSize="12" FontWeight="SemiBold" />
                                     </StackPanel>
                                 </Button>
-                                <Button HorizontalAlignment="Stretch" Padding="10,7" Click="FlattenPdf_Click">
+                                <Button x:Name="InspectorFlattenBtn" HorizontalAlignment="Stretch" Padding="10,7" Click="FlattenPdf_Click">
                                     <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
                                         <FontIcon Glyph="&#xE81E;" FontSize="12" />
-                                        <TextBlock Text="Flatten annotations &amp; forms..." FontSize="12" />
+                                        <TextBlock Text="Flatten PDF..." FontSize="12" />
                                     </StackPanel>
                                 </Button>
                             </StackPanel>

@@ -82,6 +82,11 @@ public sealed class AnnotationStore
         return true;
     }
 
+    public void NotifyItemMutated()
+    {
+        Changed?.Invoke();
+    }
+
     public void Clear()
     {
         _items.Clear();
