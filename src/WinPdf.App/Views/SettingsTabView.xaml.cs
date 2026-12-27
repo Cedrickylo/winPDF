@@ -13,6 +13,12 @@ public sealed partial class SettingsTabView : UserControl
     public SettingsTabView()
     {
         InitializeComponent();
+        SystemEffectsService.AttachComboBox(AppThemeCombo);
+        SystemEffectsService.AttachComboBox(BackdropCombo);
+        SystemEffectsService.AttachComboBox(AnimationsCombo);
+        SystemEffectsService.AttachComboBox(DefaultReadingThemeCombo);
+        SystemEffectsService.AttachComboBox(DefaultLayoutCombo);
+        SystemEffectsService.AttachComboBox(DefaultZoomCombo);
         Loaded += (_, _) => Refresh();
         SystemEffectsService.PreferencesChanged += OnSystemPreferencesChanged;
         Unloaded += (_, _) => SystemEffectsService.PreferencesChanged -= OnSystemPreferencesChanged;

@@ -33,6 +33,8 @@ public sealed partial class DocumentTabView : UserControl
         InitializeComponent();
         Loaded += DocumentTabView_Loaded;
         SystemEffectsService.PreferencesChanged += OnSystemPreferencesChanged;
+        SystemEffectsService.AttachComboBox(ModeDropdownCombo);
+        SystemEffectsService.AttachComboBox(NavSectionCombo);
     }
 
     public DocumentTabViewModel? ViewModel => _vm;
@@ -63,6 +65,7 @@ public sealed partial class DocumentTabView : UserControl
         ViewModeFlyoutRoot.RequestedTheme = SystemEffectsService.EffectiveTheme;
         SystemEffectsService.ApplyToFlyout(ViewModeFlyout);
         SystemEffectsService.ApplyToFlyout(MoreMenuFlyout);
+        SystemEffectsService.ApplyToFloatingSurface(SearchBarBorder);
     }
 
     private void TopToolbarBorder_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -346,6 +349,8 @@ public sealed partial class DocumentTabView : UserControl
     {
         if (_vm is null) return;
         var open = _vm.IsSearchOpen;
+        if (open)
+            SystemEffectsService.ApplyToFloatingSurface(SearchBarBorder);
         SearchToggle.IsChecked = open;
         SearchBarBorder.IsHitTestVisible = open;
         SearchBarBorder.Opacity = open ? 1.0 : 0.0;

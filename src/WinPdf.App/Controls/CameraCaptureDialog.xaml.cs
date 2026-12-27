@@ -7,6 +7,7 @@ using Windows.Media.Capture;
 using Windows.Media.Capture.Frames;
 using Windows.Media.MediaProperties;
 using Windows.Storage;
+using WinPdf.App.Services;
 using WinPdf.Core.Services;
 
 namespace WinPdf.App.Controls;
@@ -29,6 +30,7 @@ public sealed partial class CameraCaptureDialog : ContentDialog
     public CameraCaptureDialog()
     {
         InitializeComponent();
+        SystemEffectsService.AttachComboBox(CameraDeviceCombo);
         IsPrimaryButtonEnabled = false;
         Loaded += CameraCaptureDialog_Loaded;
         Closed += (_, _) => _ = StopCameraAsync(closing: true);

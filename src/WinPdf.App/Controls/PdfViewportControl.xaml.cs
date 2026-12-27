@@ -10,6 +10,7 @@ using Microsoft.UI.Xaml.Shapes;
 using Windows.Foundation;
 using Windows.System;
 using Windows.UI;
+using WinPdf.App.Services;
 using WinPdf.App.ViewModels;
 using WinPdf.Core.Models;
 using WinPdf.Core.Services;
@@ -851,6 +852,7 @@ public sealed partial class PdfViewportControl : UserControl
                     SelectedItem = field.Options.FirstOrDefault(o => string.Equals(o, field.TextValue, StringComparison.Ordinal)),
                     Background = new SolidColorBrush(Color.FromArgb(210, 232, 242, 255))
                 };
+                SystemEffectsService.AttachComboBox(combo);
                 combo.SelectionChanged += (_, _) =>
                 {
                     if (combo.SelectedItem is string val)

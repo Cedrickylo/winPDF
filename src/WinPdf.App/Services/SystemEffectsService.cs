@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Microsoft.UI;
 using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Xaml;
@@ -12,11 +13,14 @@ namespace WinPdf.App.Services;
 
 /// <summary>
 /// Tracks live Windows 11 theme, transparency effects, and animation accessibility preferences
-/// and synchronizes them with WinPDF's user settings across windows, flyouts, and dropdown popups.
+/// and synchronizes them with WinPDF's user settings across windows, flyouts, cascading submenus,
+/// dropdown popups, and floating overlays.
 /// </summary>
 public static class SystemEffectsService
 {
     private static readonly UISettings _uiSettings = new();
+    private static readonly ConditionalWeakTable<MenuFlyout, MenuFlyoutBackdropWatcher> _menuWatchers = new();
+    private static readonly ConditionalWeakTable<ComboBox, ComboBoxBackdropHook> _comboHooks = new();
     private static bool _initialized;
 
     public static event Action? PreferencesChanged;
@@ -71,29 +75,76 @@ public static class SystemEffectsService
     }
 
     /// <summary>
-    /// Builds a real frosted AcrylicBrush (or opaque SolidColorBrush when transparency is off)
-    /// tuned distinctly for Mica, Mica Alt, Acrylic, and Solid in both Light and Dark themes.
+    /// Creates a real DWM SystemBackdrop matching the user's current WindowBackdropPreference
+    /// (Mica, Mica Alt, Desktop Acrylic, or null for Solid / transparency disabled).
     /// </summary>
-    public static Brush CreatePopupSurfaceBrush(bool isDark)
+    public static SystemBackdrop? CreateSystemBackdrop()
+    {
+        if (!EffectiveTransparencyEnabled) return null;
+
+        var pref = AppSettingsStore.Current.Backdrop;
+        return pref switch
+        {
+            WindowBackdropPreference.MicaAlt => MicaController.IsSupported()
+                ? new MicaBackdrop { Kind = MicaKind.BaseAlt }
+                : (DesktopAcrylicController.IsSupported() ? new DesktopAcrylicBackdrop() : null),
+            WindowBackdropPreference.Acrylic => DesktopAcrylicController.IsSupported()
+                ? new DesktopAcrylicBackdrop()
+                : null,
+            WindowBackdropPreference.Mica => MicaController.IsSupported()
+                ? new MicaBackdrop { Kind = MicaKind.Base }
+                : (DesktopAcrylicController.IsSupported() ? new DesktopAcrylicBackdrop() : null),
+            _ => null
+        };
+    }
+
+    private static bool BackdropMatchesCurrentPreference(SystemBackdrop? backdrop)
     {
         if (!EffectiveTransparencyEnabled)
+            return backdrop is null;
+
+        return AppSettingsStore.Current.Backdrop switch
         {
-            return new SolidColorBrush(isDark
-                ? Color.FromArgb(255, 44, 44, 46)
-                : Color.FromArgb(255, 249, 249, 249));
-        }
+            WindowBackdropPreference.MicaAlt => MicaController.IsSupported()
+                ? backdrop is MicaBackdrop m && m.Kind == MicaKind.BaseAlt
+                : (DesktopAcrylicController.IsSupported() ? backdrop is DesktopAcrylicBackdrop : backdrop is null),
+            WindowBackdropPreference.Acrylic => DesktopAcrylicController.IsSupported()
+                ? backdrop is DesktopAcrylicBackdrop
+                : backdrop is null,
+            WindowBackdropPreference.Mica => MicaController.IsSupported()
+                ? backdrop is MicaBackdrop m && m.Kind == MicaKind.Base
+                : (DesktopAcrylicController.IsSupported() ? backdrop is DesktopAcrylicBackdrop : backdrop is null),
+            _ => backdrop is null
+        };
+    }
+
+    private static SolidColorBrush CreateSolidPopupBrush(bool isDark) => new(
+        isDark ? Color.FromArgb(255, 44, 44, 46) : Color.FromArgb(255, 249, 249, 249));
+
+    private static SolidColorBrush CreatePopupBorderBrush(bool isDark) => new(
+        isDark ? Color.FromArgb(36, 255, 255, 255) : Color.FromArgb(28, 0, 0, 0));
+
+    /// <summary>
+    /// Builds a distinct in-app surface brush (for floating cards inside the window like the Search bar
+    /// and in-window ComboBox dropdown popups) tuned cleanly for Mica, Mica Alt, Acrylic, and Solid
+    /// in both Light and Dark themes.
+    /// </summary>
+    public static Brush CreateInAppFloatingSurfaceBrush(bool isDark)
+    {
+        if (!EffectiveTransparencyEnabled)
+            return CreateSolidPopupBrush(isDark);
 
         var (tint, fallback, tintOpacity, luminosity) = AppSettingsStore.Current.Backdrop switch
         {
             WindowBackdropPreference.MicaAlt => isDark
-                ? (Color.FromArgb(255, 28, 28, 32), Color.FromArgb(255, 32, 32, 36), 0.78, 0.92)
-                : (Color.FromArgb(255, 236, 236, 240), Color.FromArgb(255, 240, 240, 244), 0.78, 0.94),
+                ? (Color.FromArgb(255, 18, 18, 22), Color.FromArgb(255, 24, 24, 28), 0.62, 0.88)
+                : (Color.FromArgb(255, 226, 226, 232), Color.FromArgb(255, 234, 234, 240), 0.64, 0.90),
             WindowBackdropPreference.Acrylic => isDark
-                ? (Color.FromArgb(255, 40, 40, 44), Color.FromArgb(255, 44, 44, 48), 0.56, 0.80)
-                : (Color.FromArgb(255, 250, 250, 252), Color.FromArgb(255, 248, 248, 250), 0.58, 0.84),
+                ? (Color.FromArgb(255, 38, 38, 42), Color.FromArgb(255, 44, 44, 48), 0.32, 0.56)
+                : (Color.FromArgb(255, 250, 250, 252), Color.FromArgb(255, 246, 246, 250), 0.36, 0.66),
             _ => isDark // Mica
-                ? (Color.FromArgb(255, 38, 38, 42), Color.FromArgb(255, 42, 42, 46), 0.72, 0.88)
-                : (Color.FromArgb(255, 246, 246, 248), Color.FromArgb(255, 248, 248, 250), 0.72, 0.90)
+                ? (Color.FromArgb(255, 34, 34, 38), Color.FromArgb(255, 40, 40, 44), 0.58, 0.84)
+                : (Color.FromArgb(255, 244, 244, 248), Color.FromArgb(255, 248, 248, 250), 0.60, 0.88)
         };
 
         return new AcrylicBrush
@@ -105,46 +156,202 @@ public static class SystemEffectsService
         };
     }
 
-    private static SolidColorBrush CreatePopupBorderBrush(bool isDark) => new(
-        isDark ? Color.FromArgb(36, 255, 255, 255) : Color.FromArgb(28, 0, 0, 0));
-
-    public static void ApplyToFlyout(FlyoutBase flyout)
+    /// <summary>
+    /// Applies the active theme and backdrop (Mica, Mica Alt, Acrylic, or Solid) to an in-app
+    /// floating surface such as the document search card or fullscreen caption overlay.
+    /// </summary>
+    public static void ApplyToFloatingSurface(Border surface)
     {
         try
         {
             var theme = EffectiveTheme;
             var isDark = theme == ElementTheme.Dark;
-            var bg = CreatePopupSurfaceBrush(isDark);
-            var border = CreatePopupBorderBrush(isDark);
+            surface.RequestedTheme = theme;
+            surface.Background = CreateInAppFloatingSurfaceBrush(isDark);
+            surface.BorderBrush = CreatePopupBorderBrush(isDark);
+        }
+        catch
+        {
+        }
+    }
 
-            // Clear FlyoutBase.SystemBackdrop so frosted AcrylicBrush + CornerRadius=8 renders cleanly without see-through artifacts
-            flyout.SystemBackdrop = null;
+    private static Style CreateMenuFlyoutPresenterStyle(ElementTheme theme, bool isDark, SystemBackdrop? backdrop)
+    {
+        var style = new Style(typeof(MenuFlyoutPresenter));
+        if (Application.Current?.Resources.TryGetValue("DefaultMenuFlyoutPresenterStyle", out var baseObj) == true &&
+            baseObj is Style baseStyle)
+        {
+            style.BasedOn = baseStyle;
+        }
+
+        Brush bg = backdrop is not null
+            ? new SolidColorBrush(Colors.Transparent)
+            : CreateSolidPopupBrush(isDark);
+
+        style.Setters.Add(new Setter(MenuFlyoutPresenter.SystemBackdropProperty, backdrop));
+        style.Setters.Add(new Setter(Control.BackgroundProperty, bg));
+        style.Setters.Add(new Setter(Control.BorderBrushProperty, CreatePopupBorderBrush(isDark)));
+        style.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(1)));
+        style.Setters.Add(new Setter(Control.CornerRadiusProperty, new CornerRadius(8)));
+        style.Setters.Add(new Setter(FrameworkElement.RequestedThemeProperty, theme));
+        return style;
+    }
+
+    private static Style CreateFlyoutPresenterStyle(ElementTheme theme, bool isDark, bool hasSystemBackdrop)
+    {
+        var style = new Style(typeof(FlyoutPresenter));
+        if (Application.Current?.Resources.TryGetValue("DefaultFlyoutPresenterStyle", out var baseObj) == true &&
+            baseObj is Style baseStyle)
+        {
+            style.BasedOn = baseStyle;
+        }
+
+        Brush bg = hasSystemBackdrop
+            ? new SolidColorBrush(Colors.Transparent)
+            : CreateSolidPopupBrush(isDark);
+
+        style.Setters.Add(new Setter(Control.BackgroundProperty, bg));
+        style.Setters.Add(new Setter(Control.BorderBrushProperty, CreatePopupBorderBrush(isDark)));
+        style.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(1)));
+        style.Setters.Add(new Setter(Control.CornerRadiusProperty, new CornerRadius(8)));
+        style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(14)));
+        style.Setters.Add(new Setter(FrameworkElement.RequestedThemeProperty, theme));
+        return style;
+    }
+
+    /// <summary>
+    /// Updates the app-wide implicit MenuFlyoutPresenter style so every cascading MenuFlyoutSubItem
+    /// submenu (and built-in context menu) automatically inherits the active Mica/MicaAlt/Acrylic/Solid backdrop.
+    /// </summary>
+    public static void SyncGlobalMenuPresenterStyle()
+    {
+        try
+        {
+            if (Application.Current?.Resources is null) return;
+            var theme = EffectiveTheme;
+            var isDark = theme == ElementTheme.Dark;
+            var backdrop = CreateSystemBackdrop();
+            Application.Current.Resources[typeof(MenuFlyoutPresenter)] =
+                CreateMenuFlyoutPresenterStyle(theme, isDark, backdrop);
+        }
+        catch
+        {
+        }
+    }
+
+    public static void ApplyToFlyout(FlyoutBase flyout)
+    {
+        try
+        {
+            SyncGlobalMenuPresenterStyle();
+
+            var theme = EffectiveTheme;
+            var isDark = theme == ElementTheme.Dark;
+            var backdrop = CreateSystemBackdrop();
+
+            // Windowed popup host (ShouldConstrainToRootBounds = false) is required for real DWM SystemBackdrop
+            flyout.ShouldConstrainToRootBounds = false;
 
             if (flyout is Flyout f)
             {
-                var style = new Style(typeof(FlyoutPresenter));
-                style.Setters.Add(new Setter(Control.BackgroundProperty, bg));
-                style.Setters.Add(new Setter(Control.BorderBrushProperty, border));
-                style.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(1)));
-                style.Setters.Add(new Setter(Control.CornerRadiusProperty, new CornerRadius(8)));
-                style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(14)));
-                style.Setters.Add(new Setter(FrameworkElement.RequestedThemeProperty, theme));
-                f.FlyoutPresenterStyle = style;
+                f.SystemBackdrop = backdrop;
+                f.FlyoutPresenterStyle = CreateFlyoutPresenterStyle(theme, isDark, backdrop is not null);
             }
             else if (flyout is MenuFlyout mf)
             {
-                var style = new Style(typeof(MenuFlyoutPresenter));
-                style.Setters.Add(new Setter(Control.BackgroundProperty, bg));
-                style.Setters.Add(new Setter(Control.BorderBrushProperty, border));
-                style.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(1)));
-                style.Setters.Add(new Setter(Control.CornerRadiusProperty, new CornerRadius(8)));
-                style.Setters.Add(new Setter(FrameworkElement.RequestedThemeProperty, theme));
-                mf.MenuFlyoutPresenterStyle = style;
+                mf.SystemBackdrop = backdrop;
+                var presenterStyle = CreateMenuFlyoutPresenterStyle(theme, isDark, backdrop);
+                mf.MenuFlyoutPresenterStyle = presenterStyle;
+
+                ApplyToMenuSubItems(mf.Items, theme, isDark, presenterStyle);
+
+                if (!_menuWatchers.TryGetValue(mf, out _))
+                {
+                    _menuWatchers.Add(mf, new MenuFlyoutBackdropWatcher(mf));
+                }
             }
         }
         catch
         {
         }
+    }
+
+    private static void ApplyToMenuSubItems(IList<MenuFlyoutItemBase> items, ElementTheme theme, bool isDark, Style presenterStyle)
+    {
+        foreach (var item in items)
+        {
+            if (item is MenuFlyoutSubItem subItem)
+            {
+                subItem.RequestedTheme = theme;
+                subItem.Resources[typeof(MenuFlyoutPresenter)] = presenterStyle;
+
+                if (subItem.Items.Count > 0)
+                    ApplyToMenuSubItems(subItem.Items, theme, isDark, presenterStyle);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Updates all currently open MenuFlyoutPresenter / FlyoutPresenter popups (including cached
+    /// cascading MenuFlyoutSubItem submenus) to match the current backdrop and theme.
+    /// </summary>
+    public static void ApplyToOpenMenuPopups(XamlRoot? xamlRoot)
+    {
+        if (xamlRoot is null) return;
+        try
+        {
+            var theme = EffectiveTheme;
+            var isDark = theme == ElementTheme.Dark;
+            var borderBrush = CreatePopupBorderBrush(isDark);
+
+            foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(xamlRoot))
+            {
+                if (popup.Child is MenuFlyoutPresenter mfp)
+                {
+                    var wantsBackdrop = CreateSystemBackdrop() is not null;
+                    if (!BackdropMatchesCurrentPreference(mfp.SystemBackdrop))
+                        mfp.SystemBackdrop = CreateSystemBackdrop();
+                    if (!BackdropMatchesCurrentPreference(popup.SystemBackdrop))
+                        popup.SystemBackdrop = mfp.SystemBackdrop ?? CreateSystemBackdrop();
+
+                    mfp.RequestedTheme = theme;
+                    mfp.Background = wantsBackdrop
+                        ? new SolidColorBrush(Colors.Transparent)
+                        : CreateSolidPopupBrush(isDark);
+                    mfp.BorderBrush = borderBrush;
+                    mfp.BorderThickness = new Thickness(1);
+                    mfp.CornerRadius = new CornerRadius(8);
+                }
+                else if (popup.Child is FlyoutPresenter fp)
+                {
+                    var wantsBackdrop = CreateSystemBackdrop() is not null && !popup.ShouldConstrainToRootBounds;
+                    if (!popup.ShouldConstrainToRootBounds && !BackdropMatchesCurrentPreference(popup.SystemBackdrop))
+                        popup.SystemBackdrop = CreateSystemBackdrop();
+
+                    fp.RequestedTheme = theme;
+                    fp.Background = wantsBackdrop
+                        ? new SolidColorBrush(Colors.Transparent)
+                        : CreateSolidPopupBrush(isDark);
+                    fp.BorderBrush = borderBrush;
+                    fp.BorderThickness = new Thickness(1);
+                    fp.CornerRadius = new CornerRadius(8);
+                }
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    /// <summary>
+    /// Attaches live backdrop support to a ComboBox so its dropdown popup blurs the live
+    /// Mica / Mica Alt / Acrylic surface behind it (or renders solid when transparency is off)
+    /// without triggering WinUI 3's raw Popup.SystemBackdrop transparency bug.
+    /// </summary>
+    public static void AttachComboBox(ComboBox combo)
+    {
+        if (_comboHooks.TryGetValue(combo, out _)) return;
+        _comboHooks.Add(combo, new ComboBoxBackdropHook(combo));
     }
 
     public static void ApplyToComboBoxDropDown(ComboBox combo)
@@ -154,20 +361,21 @@ public static class SystemEffectsService
         {
             var theme = EffectiveTheme;
             var isDark = theme == ElementTheme.Dark;
-            var bg = CreatePopupSurfaceBrush(isDark);
+            var bg = CreateInAppFloatingSurfaceBrush(isDark);
             var borderBrush = CreatePopupBorderBrush(isDark);
 
             foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(combo.XamlRoot))
             {
-                if (popup.Child is FrameworkElement fe)
+                if (popup.Child is FrameworkElement fe && FindNamedBorder(fe, "PopupBorder") is Border border)
                 {
+                    if (popup.SystemBackdrop is not null)
+                        popup.SystemBackdrop = null;
+
                     fe.RequestedTheme = theme;
-                    if (FindNamedBorder(fe, "PopupBorder") is Border border)
-                    {
-                        border.Background = bg;
-                        border.BorderBrush = borderBrush;
-                        border.CornerRadius = new CornerRadius(8);
-                    }
+                    border.Background = bg;
+                    border.BorderBrush = borderBrush;
+                    border.BorderThickness = new Thickness(1);
+                    border.CornerRadius = new CornerRadius(8);
                 }
             }
         }
@@ -196,6 +404,8 @@ public static class SystemEffectsService
             rootElement.RequestedTheme = theme;
         }
 
+        SyncGlobalMenuPresenterStyle();
+
         var isDark = theme == ElementTheme.Dark;
 
         if (!EffectiveTransparencyEnabled)
@@ -212,24 +422,13 @@ public static class SystemEffectsService
             if (rootElement.Background is not SolidColorBrush existingBg || existingBg.Color.A != 0)
                 rootElement.Background = new SolidColorBrush(Colors.Transparent);
 
-            var pref = AppSettingsStore.Current.Backdrop;
-            var needsUpdate = pref switch
+            if (!BackdropMatchesCurrentPreference(window.SystemBackdrop))
             {
-                WindowBackdropPreference.MicaAlt => window.SystemBackdrop is not MicaBackdrop m || m.Kind != MicaKind.BaseAlt,
-                WindowBackdropPreference.Acrylic => window.SystemBackdrop is not DesktopAcrylicBackdrop,
-                _ => window.SystemBackdrop is not MicaBackdrop m2 || m2.Kind != MicaKind.Base
-            };
-
-            if (needsUpdate)
-            {
-                window.SystemBackdrop = pref switch
-                {
-                    WindowBackdropPreference.MicaAlt => new MicaBackdrop { Kind = MicaKind.BaseAlt },
-                    WindowBackdropPreference.Acrylic => new DesktopAcrylicBackdrop(),
-                    _ => new MicaBackdrop { Kind = MicaKind.Base }
-                };
+                window.SystemBackdrop = CreateSystemBackdrop();
             }
         }
+
+        ApplyToOpenMenuPopups(rootElement.XamlRoot);
 
         var titleBar = window.AppWindow.TitleBar;
         if (titleBar is not null)
@@ -244,6 +443,63 @@ public static class SystemEffectsService
                 : Color.FromArgb(16, 0, 0, 0);
             titleBar.ButtonBackgroundColor = Colors.Transparent;
             titleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
+        }
+    }
+
+    private sealed class MenuFlyoutBackdropWatcher
+    {
+        private readonly MenuFlyout _menuFlyout;
+        private Microsoft.UI.Dispatching.DispatcherQueueTimer? _subMenuPollTimer;
+
+        public MenuFlyoutBackdropWatcher(MenuFlyout menuFlyout)
+        {
+            _menuFlyout = menuFlyout;
+            _menuFlyout.Opened += OnOpened;
+            _menuFlyout.Closed += OnClosed;
+        }
+
+        private void OnOpened(object? sender, object e)
+        {
+            ApplyToOpenMenuPopups(_menuFlyout.XamlRoot);
+
+            if (_subMenuPollTimer is null && _menuFlyout.DispatcherQueue is not null)
+            {
+                _subMenuPollTimer = _menuFlyout.DispatcherQueue.CreateTimer();
+                _subMenuPollTimer.Interval = TimeSpan.FromMilliseconds(90);
+                _subMenuPollTimer.IsRepeating = true;
+                _subMenuPollTimer.Tick += (_, _) =>
+                {
+                    if (!_menuFlyout.IsOpen)
+                    {
+                        _subMenuPollTimer.Stop();
+                        return;
+                    }
+                    ApplyToOpenMenuPopups(_menuFlyout.XamlRoot);
+                };
+            }
+
+            _subMenuPollTimer?.Start();
+        }
+
+        private void OnClosed(object? sender, object e)
+        {
+            _subMenuPollTimer?.Stop();
+        }
+    }
+
+    private sealed class ComboBoxBackdropHook
+    {
+        private readonly ComboBox _combo;
+
+        public ComboBoxBackdropHook(ComboBox combo)
+        {
+            _combo = combo;
+            _combo.DropDownOpened += OnDropDownOpened;
+        }
+
+        private void OnDropDownOpened(object? sender, object e)
+        {
+            ApplyToComboBoxDropDown(_combo);
         }
     }
 }

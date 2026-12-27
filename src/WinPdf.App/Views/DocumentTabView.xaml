@@ -137,7 +137,7 @@
                             <FontIcon x:Name="ViewModeChevron" Glyph="&#xE70D;" FontSize="9" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </StackPanel>
                         <Button.Flyout>
-                            <Flyout Placement="Bottom" x:Name="ViewModeFlyout" Opening="ViewModeFlyout_Opening">
+                            <Flyout Placement="Bottom" x:Name="ViewModeFlyout" ShouldConstrainToRootBounds="False" Opening="ViewModeFlyout_Opening">
                                 <StackPanel x:Name="ViewModeFlyoutRoot" Width="264" Spacing="12">
                                     <!-- 2x2 Page Layout Grid -->
                                     <Grid ColumnSpacing="8" RowSpacing="8">
@@ -280,7 +280,7 @@
                     <Button Style="{StaticResource ToolbarIconButtonStyle}" ToolTipService.ToolTip="More actions">
                         <FontIcon Glyph="&#xE712;" FontSize="14" />
                         <Button.Flyout>
-                            <MenuFlyout x:Name="MoreMenuFlyout" Placement="BottomEdgeAlignedRight" Opening="MoreMenu_Opening">
+                            <MenuFlyout x:Name="MoreMenuFlyout" Placement="BottomEdgeAlignedRight" ShouldConstrainToRootBounds="False" Opening="MoreMenu_Opening">
                                 <!-- Overflow items shown ONLY in small-window mode -->
                                 <MenuFlyoutItem x:Name="OverflowSearchItem" Text="Find in document (Ctrl+F)" Visibility="Collapsed" Click="OverflowSearch_Click">
                                     <MenuFlyoutItem.Icon>

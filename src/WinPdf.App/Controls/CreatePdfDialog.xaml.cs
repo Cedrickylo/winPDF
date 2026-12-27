@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Storage;
 using Windows.Storage.Pickers;
+using WinPdf.App.Services;
 using WinPdf.Core.Services;
 using WinRT.Interop;
 
@@ -18,6 +19,8 @@ public sealed partial class CreatePdfDialog : ContentDialog
     {
         _ownerWindow = ownerWindow;
         InitializeComponent();
+        SystemEffectsService.AttachComboBox(PaperTypeCombo);
+        SystemEffectsService.AttachComboBox(PageSizeCombo);
 
         if (!string.IsNullOrWhiteSpace(initialTitle))
         {

@@ -118,6 +118,7 @@ public sealed partial class MainWindow : Window
     {
         SystemEffectsService.ApplyToWindow(this, RootLayout);
         SystemEffectsService.ApplyToFlyout(AddTabFlyout);
+        SystemEffectsService.ApplyToFloatingSurface(FullScreenCaptionOverlay);
 
         var durFast = SystemEffectsService.TransitionDuration(160);
         HomeOpacityTrans.Duration = durFast;
@@ -829,27 +830,29 @@ public sealed partial class MainWindow : Window
     // '+' Menu Flyout with live Mica/MicaAlt/Acrylic backdrop
     private void AddTabFlyout_Opening(object sender, object e)
     {
-        SystemEffectsService.ApplyToFlyout(AddTabFlyout);
         RecentFilesSubMenu.Items.Clear();
         var recent = RecentFilesStore.Load();
         if (recent.Count == 0)
         {
             RecentFilesSubMenu.Items.Add(new MenuFlyoutItem { Text = "No recent files", IsEnabled = false });
-            return;
+        }
+        else
+        {
+            foreach (var entry in recent.Take(8))
+            {
+                var item = new MenuFlyoutItem
+                {
+                    Text = entry.FileName,
+                    Icon = new FontIcon { Glyph = "\uEA90" }
+                };
+                ToolTipService.SetToolTip(item, entry.FilePath);
+                var targetPath = entry.FilePath;
+                item.Click += (_, _) => _ = OpenFileAsync(targetPath);
+                RecentFilesSubMenu.Items.Add(item);
+            }
         }
 
-        foreach (var entry in recent.Take(8))
-        {
-            var item = new MenuFlyoutItem
-            {
-                Text = entry.FileName,
-                Icon = new FontIcon { Glyph = "\uEA90" }
-            };
-            ToolTipService.SetToolTip(item, entry.FilePath);
-            var targetPath = entry.FilePath;
-            item.Click += (_, _) => _ = OpenFileAsync(targetPath);
-            RecentFilesSubMenu.Items.Add(item);
-        }
+        SystemEffectsService.ApplyToFlyout(AddTabFlyout);
     }
 
     private void OpenFileMenu_Click(object sender, RoutedEventArgs e) => _ = PickAndOpenFilesAsync();

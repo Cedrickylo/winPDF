@@ -1,0 +1,127 @@
+# ==============================================================================
+# .NET / Visual Studio / WinUI 3 .gitignore
+# ==============================================================================
+
+# Build outputs
+[Dd]ebug/
+[Dd]ebugPublic/
+[Rr]elease/
+[Rr]eleases/
+x64/
+x86/
+[Ww][Ii][Nn]32/
+[Aa][Rr][Mm]/
+[Aa][Rr][Mm]64/
+bld/
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+artifacts/
+out/
+publish/
+
+# WinUI 3 / MSIX / AppX packaging & signing artifacts
+AppPackages/
+BundleArtifacts/
+Package.StoreAssociation.xml
+*.appx
+*.appxbundle
+*.appxupload
+*.msix
+*.msixbundle
+*.msixupload
+*.appxsym
+*.pri
+*.xbf
+*.cer
+*.pfx
+
+# MSBuild & compilation intermediates
+*.binlog
+*.Cache
+*.ilk
+*.meta
+*.iobj
+*.pch
+*.pdb
+*.ipdb
+*.pgc
+*.pgd
+*.rsp
+*.sbr
+*.tlb
+*.tli
+*.tlh
+*.tmp
+*.tmp_proj
+*_wpftmp.csproj
+*.log
+*.tlog
+*.pidb
+*.svclog
+.builds
+
+# NuGet packages & restore files
+*.nupkg
+*.snupkg
+packages/
+.nuget/
+project.lock.json
+project.fragment.lock.json
+*.nuget.props
+*.nuget.targets
+
+# Test results, coverage & benchmarks
+[Tt]est[Rr]esult*/
+[Bb]uild[Ll]og.*
+*.trx
+*.coverage
+*.coveragexml
+coverage/
+BenchmarkDotNet.Artifacts/
+
+# Visual Studio & IDE user/cache files
+.vs/
+.vscode/
+.idea/
+*.rsuser
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.slnx.docstates
+*.userprefs
+*.iml
+*.DotSettings.user
+*.dbmdl
+*.dbproj.schemaview
+*.jfm
+*.publishsettings
+*.pubxml.user
+*.vspscc
+*.vssscc
+*.scc
+
+# Diagnostics, profiling & crash dumps
+*.dmp
+*.diagsession
+*.etl
+*.nettrace
+*.gcdump
+
+# Local environment & secrets
+.env
+.env.local
+.env.*.local
+
+# OS & editor temporary files
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.DS_Store
+*.bak
+*.swp
+*.swo
+*~
