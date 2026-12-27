@@ -558,7 +558,9 @@ public sealed partial class MainWindow : Window
         tab.PointerPressed -= TabItem_PointerPressed;
         tab.PointerPressed += TabItem_PointerPressed;
 
+        docView.SaveRequested += vm => _ = SaveDocumentAsync(vm);
         docView.SaveAsRequested += vm => _ = SaveDocumentAsAsync(vm);
+        docView.FlattenRequested += vm => _ = FlattenDocumentAsAsync(vm);
         docView.DeleteDraftRequested += vm => _ = DeleteDraftTabAsync(vm);
         docView.ToggleFullScreenRequested += ToggleFullScreen;
         docView.StartSlideshowRequested += StartSlideshow;
@@ -627,6 +629,51 @@ public sealed partial class MainWindow : Window
         catch (Exception ex)
         {
             await ShowErrorDialogAsync("Could not save PDF", ex.Message);
+            return false;
+        }
+    }
+
+    public async Task<bool> FlattenDocumentAsAsync(DocumentTabViewModel docVm)
+    {
+        var baseName = Path.GetFileNameWithoutExtension(docVm.DisplayTitle);
+        var picker = new FileSavePicker
+        {
+            SuggestedStartLocation = PickerLocationId.DocumentsLibrary,
+            SuggestedFileName = $"{baseName}_flattened"
+        };
+        picker.FileTypeChoices.Add("PDF Document", [".pdf"]);
+
+        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+        var file = await picker.PickSaveFileAsync();
+        if (file is null) return false;
+
+        try
+        {
+            await docVm.SaveToPathAsync(file.Path, flatten: true);
+            _homeVm.RefreshRecent();
+
+            if (RootLayout.XamlRoot is not null)
+            {
+                var dlg = new ContentDialog
+                {
+                    Title = "Flattened PDF saved",
+                    Content = $"All annotations, signatures, and form values were flattened into \"{file.Name}\".",
+                    PrimaryButtonText = "Open flattened PDF",
+                    CloseButtonText = "Done",
+                    DefaultButton = ContentDialogButton.Primary,
+                    XamlRoot = RootLayout.XamlRoot,
+                    RequestedTheme = SystemEffectsService.EffectiveTheme
+                };
+                if (await dlg.ShowAsync() == ContentDialogResult.Primary)
+                {
+                    await OpenFileAsync(file.Path);
+                }
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            await ShowErrorDialogAsync("Could not flatten PDF", ex.Message);
             return false;
         }
     }
@@ -953,6 +1000,13 @@ public sealed partial class MainWindow : Window
                 e.Handled = true;
                 return;
             }
+            if (!_isHomeSelected &&
+                (MainTabView.SelectedItem as TabViewItem)?.Content is DocumentTabView currentDoc &&
+                currentDoc.TryClearActiveTool())
+            {
+                e.Handled = true;
+                return;
+            }
         }
 
         var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
@@ -977,6 +1031,25 @@ public sealed partial class MainWindow : Window
             case VirtualKey.N:
                 _ = ShowCreatePdfDialogAsync();
                 e.Handled = true;
+                break;
+            case VirtualKey.Z:
+                if (activeDocView is not null &&
+                    FocusManager.GetFocusedElement(RootLayout.XamlRoot) is not TextBox and not PasswordBox)
+                {
+                    var shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
+                        .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+                    if (shift) activeDocView.Redo();
+                    else activeDocView.Undo();
+                    e.Handled = true;
+                }
+                break;
+            case VirtualKey.Y:
+                if (activeDocView is not null &&
+                    FocusManager.GetFocusedElement(RootLayout.XamlRoot) is not TextBox and not PasswordBox)
+                {
+                    activeDocView.Redo();
+                    e.Handled = true;
+                }
                 break;
             case VirtualKey.S:
                 if (activeDocVm is not null)

@@ -385,19 +385,25 @@
                                         </Grid>
                                     </Button>
 
-                                    <Grid Padding="10,9" ColumnSpacing="10" Opacity="0.72">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="20" />
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <FontIcon Glyph="&#xEE56;" FontSize="15" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                        <StackPanel Grid.Column="1" Spacing="1">
-                                            <TextBlock Text="Annotate &amp; sign" FontSize="13" />
-                                            <TextBlock Text="Ink, highlights, notes, forms" FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
-                                        </StackPanel>
-                                        <TextBlock Grid.Column="2" Text="M2" FontFamily="Consolas" FontSize="10" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
-                                    </Grid>
+                                    <Button
+                                        HorizontalAlignment="Stretch"
+                                        HorizontalContentAlignment="Left"
+                                        Style="{StaticResource SubtleButtonStyle}"
+                                        Padding="10,10"
+                                        CornerRadius="6"
+                                        Click="OpenPdfButton_Click">
+                                        <Grid ColumnSpacing="10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="20" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <FontIcon Glyph="&#xEE56;" FontSize="15" VerticalAlignment="Center" />
+                                            <StackPanel Grid.Column="1" Spacing="1">
+                                                <TextBlock Text="Annotate &amp; sign" FontWeight="SemiBold" FontSize="13" />
+                                                <TextBlock Text="Ink, highlights, shapes, signatures, flatten" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </Button>
 
                                     <Grid Padding="10,9" ColumnSpacing="10" Opacity="0.72">
                                         <Grid.ColumnDefinitions>

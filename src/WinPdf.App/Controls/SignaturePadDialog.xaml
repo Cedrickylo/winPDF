@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ContentDialog
+    x:Class="WinPdf.App.Controls.SignaturePadDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:canvas="using:Microsoft.Graphics.Canvas.UI.Xaml"
+    xmlns:services="using:WinPdf.Core.Services"
+    Title="Signature"
+    PrimaryButtonText="Use signature"
+    CloseButtonText="Cancel"
+    DefaultButton="Primary"
+    Style="{ThemeResource DefaultContentDialogStyle}"
+    PrimaryButtonClick="ContentDialog_PrimaryButtonClick">
+
+    <StackPanel Width="480" Spacing="14">
+        <!-- Segmented Switcher: Draw / Saved -->
+        <Border
+            Background="{ThemeResource ControlFillColorSecondaryBrush}"
+            BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+            BorderThickness="1"
+            CornerRadius="6"
+            Padding="3">
+            <Grid ColumnSpacing="3">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <Button x:Name="DrawTabBtn" Grid.Column="0" HorizontalAlignment="Stretch" Height="30" CornerRadius="4" Content="Draw signature" Click="DrawTabBtn_Click" />
+                <Button x:Name="SavedTabBtn" Grid.Column="1" HorizontalAlignment="Stretch" Height="30" CornerRadius="4" Content="Saved signatures" Click="SavedTabBtn_Click" />
+            </Grid>
+        </Border>
+
+        <!-- Tab 1: Direct2D Drawing Pad -->
+        <StackPanel x:Name="DrawPanel" Spacing="10">
+            <!-- Color & Thickness Row -->
+            <Grid>
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <TextBlock Text="Ink" FontSize="12" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <Button x:Name="InkBlackBtn" Width="22" Height="22" Padding="0" CornerRadius="11" Background="#141416" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}" BorderThickness="2" Tag="FF141416" Click="InkColor_Click" />
+                    <Button x:Name="InkNavyBtn" Width="22" Height="22" Padding="0" CornerRadius="11" Background="#0B3D91" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" Tag="FF0B3D91" Click="InkColor_Click" />
+                    <Button x:Name="InkRedBtn" Width="22" Height="22" Padding="0" CornerRadius="11" Background="#A61C1C" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" Tag="FFA61C1C" Click="InkColor_Click" />
+                </StackPanel>
+
+                <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <TextBlock Text="Width" FontSize="12" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <Slider x:Name="StrokeSlider" Width="96" Minimum="1.5" Maximum="6.0" StepFrequency="0.5" Value="2.5" VerticalAlignment="Center" ValueChanged="StrokeSlider_ValueChanged" />
+                    <Button Content="Clear" FontSize="12" Padding="10,4" Click="ClearPad_Click" />
+                </StackPanel>
+            </Grid>
+
+            <!-- Win2D Direct2D Signature Surface (always crisp white paper with baseline guide) -->
+            <Border
+                Height="184"
+                CornerRadius="6"
+                Background="White"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1">
+                <Grid>
+                    <Line X1="24" Y1="142" X2="456" Y2="142" Stroke="#24000000" StrokeThickness="1" StrokeDashArray="4,3" IsHitTestVisible="False" />
+                    <TextBlock
+                        x:Name="PadHintText"
+                        Text="Sign here with mouse, touch, or pen"
+                        FontSize="12"
+                        Foreground="#66000000"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        IsHitTestVisible="False" />
+                    <canvas:CanvasControl
+                        x:Name="SignatureCanvas"
+                        Draw="SignatureCanvas_Draw"
+                        PointerPressed="SignatureCanvas_PointerPressed"
+                        PointerMoved="SignatureCanvas_PointerMoved"
+                        PointerReleased="SignatureCanvas_PointerReleased"
+                        PointerCanceled="SignatureCanvas_PointerReleased" />
+                </Grid>
+            </Border>
+
+            <!-- Save for reuse row -->
+            <Grid ColumnSpacing="10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <CheckBox x:Name="SaveForReuseCheck" Content="Save for reuse" IsChecked="True" FontSize="12" VerticalAlignment="Center" />
+                <TextBox x:Name="SignatureNameBox" Grid.Column="1" PlaceholderText="Signature name (optional)" FontSize="12" Height="30" MinHeight="30" />
+            </Grid>
+        </StackPanel>
+
+        <!-- Tab 2: Saved Signatures -->
+        <Grid x:Name="SavedPanel" Height="244" Visibility="Collapsed">
+            <ListView x:Name="SavedListView" SelectionMode="Single" SelectionChanged="SavedListView_SelectionChanged">
+                <ListView.ItemTemplate>
+                    <DataTemplate x:DataType="services:SavedSignatureEntry">
+                        <Grid Padding="8,8" ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="2" VerticalAlignment="Center">
+                                <TextBlock Text="{x:Bind Name}" FontSize="13" FontWeight="SemiBold" />
+                                <TextBlock Text="Saved ink signature" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                            <Button Grid.Column="1" Width="28" Height="28" Padding="0" Style="{StaticResource SubtleButtonStyle}" Tag="{x:Bind Id}" ToolTipService.ToolTip="Delete signature" Click="DeleteSavedSignature_Click">
+                                <FontIcon Glyph="&#xE74D;" FontSize="12" />
+                            </Button>
+                        </Grid>
+                    </DataTemplate>
+                </ListView.ItemTemplate>
+            </ListView>
+            <TextBlock
+                x:Name="NoSavedText"
+                Text="No saved signatures yet. Draw one on the Draw tab."
+                FontSize="12"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                Visibility="Collapsed" />
+        </Grid>
+    </StackPanel>
+</ContentDialog>

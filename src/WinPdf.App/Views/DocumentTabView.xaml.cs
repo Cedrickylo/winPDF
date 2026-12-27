@@ -10,8 +10,10 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.System;
+using WinPdf.App.Controls;
 using WinPdf.App.Services;
 using WinPdf.App.ViewModels;
+using WinPdf.Core.Annotations;
 using WinPdf.Core.Models;
 using WinPdf.Core.Services;
 
@@ -39,7 +41,9 @@ public sealed partial class DocumentTabView : UserControl
 
     public DocumentTabViewModel? ViewModel => _vm;
 
+    public event Action<DocumentTabViewModel>? SaveRequested;
     public event Action<DocumentTabViewModel>? SaveAsRequested;
+    public event Action<DocumentTabViewModel>? FlattenRequested;
     public event Action<DocumentTabViewModel>? DeleteDraftRequested;
     public event Action? ToggleFullScreenRequested;
     public event Action? StartSlideshowRequested;
@@ -65,7 +69,9 @@ public sealed partial class DocumentTabView : UserControl
         ViewModeFlyoutRoot.RequestedTheme = SystemEffectsService.EffectiveTheme;
         SystemEffectsService.ApplyToFlyout(ViewModeFlyout);
         SystemEffectsService.ApplyToFlyout(MoreMenuFlyout);
+        SystemEffectsService.ApplyToFlyout(ShapesFlyout);
         SystemEffectsService.ApplyToFloatingSurface(SearchBarBorder);
+        SyncAnnotationToolUi();
     }
 
     private void TopToolbarBorder_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -174,6 +180,11 @@ public sealed partial class DocumentTabView : UserControl
 
         Viewport.CommentSpotClicked -= Viewport_CommentSpotClicked;
         Viewport.CommentSpotClicked += Viewport_CommentSpotClicked;
+        Viewport.TextBoxSpotClicked -= Viewport_TextBoxSpotClicked;
+        Viewport.TextBoxSpotClicked += Viewport_TextBoxSpotClicked;
+        Viewport.SignatureSpotClicked -= Viewport_SignatureSpotClicked;
+        Viewport.SignatureSpotClicked += Viewport_SignatureSpotClicked;
+        SyncAnnotationToolUi();
         Viewport.Attach(_vm);
     }
 
@@ -183,6 +194,8 @@ public sealed partial class DocumentTabView : UserControl
         _printService?.Dispose();
         _printService = null;
         Viewport.CommentSpotClicked -= Viewport_CommentSpotClicked;
+        Viewport.TextBoxSpotClicked -= Viewport_TextBoxSpotClicked;
+        Viewport.SignatureSpotClicked -= Viewport_SignatureSpotClicked;
 
         if (_vm is not null)
         {
@@ -190,6 +203,17 @@ public sealed partial class DocumentTabView : UserControl
             _vm = null;
         }
         Viewport.Detach();
+    }
+
+    public void Undo() => _vm?.UndoAnnotation();
+    public void Redo() => _vm?.RedoAnnotation();
+
+    public bool TryClearActiveTool()
+    {
+        if (_vm is null || _vm.ActiveAnnotationTool == AnnotationToolKind.None) return false;
+        _vm.SelectAnnotationTool(AnnotationToolKind.None);
+        SyncAnnotationToolUi();
+        return true;
     }
 
     public void UpdateFullScreenIndicator(bool isFullScreen)
@@ -270,6 +294,12 @@ public sealed partial class DocumentTabView : UserControl
             case nameof(DocumentTabViewModel.ReadingTheme):
             case nameof(DocumentTabViewModel.IsVerticalScrolling):
                 SyncViewModeFlyoutState();
+                break;
+            case nameof(DocumentTabViewModel.ActiveAnnotationTool):
+            case nameof(DocumentTabViewModel.ActiveAnnotationColorArgb):
+            case nameof(DocumentTabViewModel.CanUndo):
+            case nameof(DocumentTabViewModel.CanRedo):
+                SyncAnnotationToolUi();
                 break;
         }
     }
@@ -655,18 +685,231 @@ public sealed partial class DocumentTabView : UserControl
             ModeDropdownCombo.SelectedIndex = (int)mode;
         _syncingControls = false;
 
+        var isAnnotOrEdit = mode is AppWorkspaceMode.Annotate or AppWorkspaceMode.Edit;
+        AnnotationToolbarBorder.Visibility = isAnnotOrEdit ? Visibility.Visible : Visibility.Collapsed;
+        AnnotationInspectorSection.Visibility = isAnnotOrEdit ? Visibility.Visible : Visibility.Collapsed;
+
+        if (!isAnnotOrEdit)
+        {
+            _vm.SelectAnnotationTool(AnnotationToolKind.None);
+        }
+
+        UpdateModeContextCopy(mode);
+        SyncAnnotationToolUi();
+
+        if (mode != AppWorkspaceMode.Read) _vm.IsRightPaneOpen = true;
+    }
+
+    private void UpdateModeContextCopy(AppWorkspaceMode mode)
+    {
+        if (_vm is null) return;
         (ModeContextTitle.Text, ModeContextDescription.Text) = mode switch
         {
             AppWorkspaceMode.Read => ("Read mode", "Pinch or Ctrl+Scroll to zoom, drag to pan, Ctrl+F to search."),
-            AppWorkspaceMode.Annotate => ("Annotate mode (M2)", "Highlight, underline, ink, shapes, sticky notes & signatures unlock in Milestone 2."),
-            AppWorkspaceMode.Edit => ("Edit mode (M2)", "Form filling, text boxes & annotation flattening unlock in Milestone 2."),
+            AppWorkspaceMode.Annotate => ("Annotate mode", GetActiveToolHint()),
+            AppWorkspaceMode.Edit => ("Edit & forms mode", _vm.FormFields.Count > 0
+                ? $"{_vm.FormFields.Count} interactive form field(s) detected. Edit fields directly on the page, add text boxes, or flatten."
+                : "Click Text box or Sign to edit page content, or flatten annotations permanently into the PDF."),
             AppWorkspaceMode.Convert => ("Convert & OCR mode (M4)", "Offline Office/image conversion and Windows OCR unlock in Milestone 4."),
             AppWorkspaceMode.Organize => ("Organize mode (M3)", "Merge, split, rotate, delete, reorder & compress unlock in Milestone 3."),
             _ => ("Read mode", string.Empty)
         };
-
-        if (mode != AppWorkspaceMode.Read) _vm.IsRightPaneOpen = true;
     }
+
+    private string GetActiveToolHint() => (_vm?.ActiveAnnotationTool ?? AnnotationToolKind.None) switch
+    {
+        AnnotationToolKind.Highlight => "Drag across text or a region to highlight.",
+        AnnotationToolKind.Underline => "Drag horizontally to underline text.",
+        AnnotationToolKind.Strikethrough => "Drag horizontally to strike through text.",
+        AnnotationToolKind.Ink => "Draw freehand with mouse, touch, or stylus.",
+        AnnotationToolKind.Eraser => "Click or drag over annotations to erase them.",
+        AnnotationToolKind.TextBox => "Click anywhere on a page to insert a text box.",
+        AnnotationToolKind.StickyNote => "Click anywhere on a page to pin a sticky note comment.",
+        AnnotationToolKind.Rectangle => "Drag on a page to draw a rectangle.",
+        AnnotationToolKind.Ellipse => "Drag on a page to draw an ellipse.",
+        AnnotationToolKind.Line => "Drag on a page to draw a straight line.",
+        AnnotationToolKind.Arrow => "Drag on a page to draw an arrow.",
+        AnnotationToolKind.Signature => _vm?.PendingSignature is not null
+            ? $"Click anywhere on a page to place \"{_vm.PendingSignature.Name}\"."
+            : "Draw or choose a signature, then click a page to place it.",
+        _ => "Pick a markup, ink, shape, text box, or signature tool from the bar above."
+    };
+
+    private void SyncAnnotationToolUi()
+    {
+        if (_vm is null) return;
+        _syncingControls = true;
+        try
+        {
+            var t = _vm.ActiveAnnotationTool;
+            ToolHandBtn.IsChecked = t == AnnotationToolKind.None;
+            ToolHighlightBtn.IsChecked = t == AnnotationToolKind.Highlight;
+            ToolUnderlineBtn.IsChecked = t == AnnotationToolKind.Underline;
+            ToolStrikeBtn.IsChecked = t == AnnotationToolKind.Strikethrough;
+            ToolInkBtn.IsChecked = t == AnnotationToolKind.Ink;
+            ToolEraserBtn.IsChecked = t == AnnotationToolKind.Eraser;
+            ToolTextBoxBtn.IsChecked = t == AnnotationToolKind.TextBox;
+            ToolStickyNoteBtn.IsChecked = t == AnnotationToolKind.StickyNote;
+            ToolSignatureBtn.IsChecked = t == AnnotationToolKind.Signature;
+            PlaceCommentToggle.IsChecked = t == AnnotationToolKind.StickyNote;
+
+            (ToolShapesLabel.Text, ToolShapesIcon.Glyph) = t switch
+            {
+                AnnotationToolKind.Rectangle => ("Rect", "\uF158"),
+                AnnotationToolKind.Ellipse => ("Ellipse", "\uEA3A"),
+                AnnotationToolKind.Line => ("Line", "\uE94E"),
+                AnnotationToolKind.Arrow => ("Arrow", "\uE72A"),
+                _ => ("Shape", "\uF158")
+            };
+
+            UndoAnnotBtn.IsEnabled = _vm.CanUndo;
+            RedoAnnotBtn.IsEnabled = _vm.CanRedo;
+
+            SigPickerBtnText.Text = _vm.PendingSignature is not null
+                ? $"Signature: {_vm.PendingSignature.Name}"
+                : "Draw or pick signature...";
+
+            var isDark = SystemEffectsService.EffectiveTheme == ElementTheme.Dark;
+            var accent = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0, 120, 212));
+            var subtle = new SolidColorBrush(isDark
+                ? Windows.UI.Color.FromArgb(65, 255, 255, 255)
+                : Windows.UI.Color.FromArgb(50, 0, 0, 0));
+
+            Button[] swatches = [SwatchYellow, SwatchGreen, SwatchCyan, SwatchPink, SwatchRed, SwatchBlue, SwatchBlack];
+            foreach (var btn in swatches)
+            {
+                if (btn.Tag is string hex && uint.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var argb))
+                {
+                    SetSwatchSelected(btn, _vm.ActiveAnnotationColorArgb == argb, accent, subtle);
+                }
+            }
+
+            if (_vm.ActiveMode is AppWorkspaceMode.Annotate or AppWorkspaceMode.Edit)
+                UpdateModeContextCopy(_vm.ActiveMode);
+        }
+        finally
+        {
+            _syncingControls = false;
+        }
+    }
+
+    private void AnnotationToolBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_syncingControls || _vm is null) return;
+        if (sender is ToggleButton btn && btn.Tag is string tag)
+        {
+            var tool = Enum.Parse<AnnotationToolKind>(tag);
+            // Clicking an already-active tool toggles back to Select/Pan
+            if (tool != AnnotationToolKind.None && _vm.ActiveAnnotationTool == tool && btn.IsChecked == false)
+                _vm.SelectAnnotationTool(AnnotationToolKind.None);
+            else
+                _vm.SelectAnnotationTool(tool);
+            SyncAnnotationToolUi();
+        }
+    }
+
+    private void ShapesFlyout_Opening(object sender, object e)
+    {
+        SystemEffectsService.ApplyToFlyout(ShapesFlyout);
+    }
+
+    private void ShapeMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null || sender is not MenuFlyoutItem item || item.Tag is not string tag) return;
+        _vm.SelectAnnotationTool(Enum.Parse<AnnotationToolKind>(tag));
+        SyncAnnotationToolUi();
+    }
+
+    private async void ToolSignatureBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_syncingControls || _vm is null) return;
+        if (_vm.ActiveAnnotationTool == AnnotationToolKind.Signature && ToolSignatureBtn.IsChecked == false)
+        {
+            _vm.SelectAnnotationTool(AnnotationToolKind.None);
+            SyncAnnotationToolUi();
+            return;
+        }
+
+        if (_vm.PendingSignature is null)
+        {
+            var picked = await OpenSignaturePadAsync();
+            if (!picked)
+            {
+                SyncAnnotationToolUi();
+                return;
+            }
+        }
+
+        _vm.SelectAnnotationTool(AnnotationToolKind.Signature);
+        SyncAnnotationToolUi();
+    }
+
+    private async void OpenSignaturePad_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        if (await OpenSignaturePadAsync())
+        {
+            _vm.SelectAnnotationTool(AnnotationToolKind.Signature);
+            SyncAnnotationToolUi();
+        }
+    }
+
+    private async Task<bool> OpenSignaturePadAsync()
+    {
+        if (_vm is null || XamlRoot is null) return false;
+        var dlg = new SignaturePadDialog
+        {
+            XamlRoot = XamlRoot,
+            RequestedTheme = SystemEffectsService.EffectiveTheme
+        };
+
+        if (await dlg.ShowAsync() == ContentDialogResult.Primary && dlg.ResultSignature is not null)
+        {
+            _vm.PendingSignature = dlg.ResultSignature;
+            SyncAnnotationToolUi();
+            return true;
+        }
+        return false;
+    }
+
+    private void AnnotColorSwatch_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null || sender is not Button btn || btn.Tag is not string hex) return;
+        if (uint.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var argb))
+        {
+            _vm.ActiveAnnotationColorArgb = argb;
+            SyncAnnotationToolUi();
+        }
+    }
+
+    private void AnnotStrokeSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (StrokeWidthLabel is not null) StrokeWidthLabel.Text = $"{e.NewValue:0.0} pt";
+        if (_vm is not null) _vm.ActiveStrokeWidth = e.NewValue;
+    }
+
+    private void AnnotOpacitySlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (OpacityLabel is not null) OpacityLabel.Text = $"{Math.Round(e.NewValue)}%";
+        if (_vm is not null) _vm.ActiveAnnotationOpacity = e.NewValue / 100.0;
+    }
+
+    private void AnnotFontSizeSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (FontSizeLabel is not null) FontSizeLabel.Text = $"{Math.Round(e.NewValue)} pt";
+        if (_vm is not null) _vm.ActiveFontSize = e.NewValue;
+    }
+
+    private void SigWidthSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (SigSizeLabel is not null) SigSizeLabel.Text = $"{Math.Round(e.NewValue)}%";
+        if (_vm is not null) _vm.SignatureWidthFraction = e.NewValue / 100.0;
+    }
+
+    private void UndoAnnot_Click(object sender, RoutedEventArgs e) => _vm?.UndoAnnotation();
+    private void RedoAnnot_Click(object sender, RoutedEventArgs e) => _vm?.RedoAnnotation();
+    private void SavePdf_Click(object sender, RoutedEventArgs e) { if (_vm is not null) SaveRequested?.Invoke(_vm); }
+    private void FlattenPdf_Click(object sender, RoutedEventArgs e) { if (_vm is not null) FlattenRequested?.Invoke(_vm); }
 
     private void PrevPage_Click(object sender, RoutedEventArgs e) => _vm?.PreviousPage();
     private void NextPage_Click(object sender, RoutedEventArgs e) => _vm?.NextPage();
@@ -810,7 +1053,10 @@ public sealed partial class DocumentTabView : UserControl
     private void PlaceCommentToggle_Click(object sender, RoutedEventArgs e)
     {
         if (_vm is null) return;
-        _vm.IsCommentToolActive = PlaceCommentToggle.IsChecked == true;
+        _vm.SelectAnnotationTool(PlaceCommentToggle.IsChecked == true
+            ? AnnotationToolKind.StickyNote
+            : AnnotationToolKind.None);
+        SyncAnnotationToolUi();
     }
 
     private async void AddCommentDialog_Click(object sender, RoutedEventArgs e)
@@ -823,10 +1069,53 @@ public sealed partial class DocumentTabView : UserControl
     private async void Viewport_CommentSpotClicked(int pageIndex, PdfNormalizedRect rect)
     {
         await PromptAndAddCommentAsync(pageIndex, rect);
-        if (_vm is not null)
+        if (_vm is not null && _vm.ActiveMode == AppWorkspaceMode.Read)
         {
-            _vm.IsCommentToolActive = false;
-            PlaceCommentToggle.IsChecked = false;
+            _vm.SelectAnnotationTool(AnnotationToolKind.None);
+            SyncAnnotationToolUi();
+        }
+    }
+
+    private async void Viewport_TextBoxSpotClicked(int pageIndex, PdfNormalizedRect rect)
+    {
+        if (_vm is null || XamlRoot is null) return;
+        var input = new TextBox
+        {
+            Header = $"Text box on page {pageIndex + 1}",
+            PlaceholderText = "Enter text to place on page...",
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            Height = 96
+        };
+
+        var dlg = new ContentDialog
+        {
+            Title = "Add text box",
+            Content = input,
+            PrimaryButtonText = "Place text",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot,
+            RequestedTheme = SystemEffectsService.EffectiveTheme
+        };
+
+        if (await dlg.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(input.Text))
+        {
+            _vm.AddTextBox(pageIndex, rect, input.Text);
+        }
+    }
+
+    private async void Viewport_SignatureSpotClicked(int pageIndex, double normX, double normY)
+    {
+        if (_vm is null) return;
+        if (_vm.PendingSignature is null)
+        {
+            if (!await OpenSignaturePadAsync()) return;
+        }
+
+        if (_vm.PendingSignature is not null)
+        {
+            _vm.PlaceSignature(pageIndex, normX, normY, _vm.PendingSignature);
         }
     }
 
@@ -849,7 +1138,8 @@ public sealed partial class DocumentTabView : UserControl
             PrimaryButtonText = "Add",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = XamlRoot
+            XamlRoot = XamlRoot,
+            RequestedTheme = SystemEffectsService.EffectiveTheme
         };
 
         if (await dlg.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(input.Text))

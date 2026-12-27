@@ -2,6 +2,7 @@ using PdfSharp.Drawing;
 using PdfSharp.Fonts;
 using PdfSharp.Pdf;
 using PdfSharp.Pdf.Annotations;
+using WinPdf.Core.Annotations;
 using WinPdf.Core.Models;
 using WinPdf.Core.Rendering;
 using WinPdf.Core.Services;
@@ -176,6 +177,162 @@ public sealed class CoreEngineTests
         {
             PdfCreatorService.TryDeleteDraftFile(draft.CacheFilePath);
             if (File.Exists(savedPath)) File.Delete(savedPath);
+        }
+    }
+
+    [Fact]
+    public void AnnotationStore_SupportsAddRemoveUndoRedo()
+    {
+        var store = new AnnotationStore();
+        Assert.False(store.CanUndo);
+        Assert.False(store.CanRedo);
+
+        var a1 = new AnnotationItem
+        {
+            PageIndex = 0,
+            Kind = AnnotationToolKind.Highlight,
+            Bounds = new PdfNormalizedRect(0.1, 0.2, 0.3, 0.04)
+        };
+        var a2 = new AnnotationItem
+        {
+            PageIndex = 0,
+            Kind = AnnotationToolKind.Rectangle,
+            Bounds = new PdfNormalizedRect(0.4, 0.5, 0.2, 0.1)
+        };
+
+        store.Add(a1);
+        store.Add(a2);
+        Assert.Equal(2, store.Items.Count);
+        Assert.True(store.CanUndo);
+
+        Assert.True(store.Undo());
+        Assert.Single(store.Items);
+        Assert.True(store.CanRedo);
+
+        Assert.True(store.Redo());
+        Assert.Equal(2, store.Items.Count);
+
+        Assert.True(store.RemoveById(a1.Id));
+        Assert.Single(store.Items);
+        Assert.True(store.Undo());
+        Assert.Equal(2, store.Items.Count);
+    }
+
+    [Fact]
+    public async Task PdfAnnotationSaver_SavesAndFlattensAllM2AnnotationsCleanly()
+    {
+        var draft = PdfCreatorService.CreateBlankDraft(new CreateBlankPdfOptions(
+            "Annotate Test",
+            BlankPaperType.Blank,
+            PdfPaperSizePreset.A4,
+            Landscape: false,
+            PageCount: 1));
+        var savedPath = Path.Combine(Path.GetTempPath(), $"winpdf_annot_{Guid.NewGuid():N}.pdf");
+        var flattenedPath = Path.Combine(Path.GetTempPath(), $"winpdf_flat_{Guid.NewGuid():N}.pdf");
+
+        try
+        {
+            var items = new List<AnnotationItem>
+            {
+                new()
+                {
+                    PageIndex = 0,
+                    Kind = AnnotationToolKind.Highlight,
+                    Bounds = new PdfNormalizedRect(0.1, 0.1, 0.4, 0.05),
+                    ColorArgb = 0xFFFFD400,
+                    Opacity = 0.45
+                },
+                new()
+                {
+                    PageIndex = 0,
+                    Kind = AnnotationToolKind.Ink,
+                    Bounds = new PdfNormalizedRect(0.1, 0.25, 0.3, 0.1),
+                    ColorArgb = 0xFFD93025,
+                    StrokeWidth = 3.0,
+                    Strokes =
+                    [
+                        [new NormalizedPoint(0.1, 0.25), new NormalizedPoint(0.25, 0.30), new NormalizedPoint(0.4, 0.35)]
+                    ]
+                },
+                new()
+                {
+                    PageIndex = 0,
+                    Kind = AnnotationToolKind.Arrow,
+                    Bounds = new PdfNormalizedRect(0.5, 0.2, 0.2, 0.15),
+                    Strokes = [[new NormalizedPoint(0.5, 0.2), new NormalizedPoint(0.7, 0.35)]],
+                    ColorArgb = 0xFF0078D4,
+                    StrokeWidth = 2.5
+                },
+                new()
+                {
+                    PageIndex = 0,
+                    Kind = AnnotationToolKind.TextBox,
+                    Bounds = new PdfNormalizedRect(0.1, 0.45, 0.35, 0.06),
+                    ColorArgb = 0xFF141416,
+                    FontSize = 14,
+                    Text = "Approved for Q4 release"
+                },
+                new()
+                {
+                    PageIndex = 0,
+                    Kind = AnnotationToolKind.StickyNote,
+                    Bounds = new PdfNormalizedRect(0.8, 0.15, 0.04, 0.04),
+                    ColorArgb = 0xFFFFD400,
+                    Author = "QA",
+                    Text = "Signed off"
+                },
+                new()
+                {
+                    PageIndex = 0,
+                    Kind = AnnotationToolKind.Signature,
+                    Bounds = new PdfNormalizedRect(0.15, 0.65, 0.25, 0.08),
+                    ColorArgb = 0xFF0B3B8C,
+                    StrokeWidth = 2.2,
+                    Text = "My Signature",
+                    Strokes =
+                    [
+                        [new NormalizedPoint(0.15, 0.70), new NormalizedPoint(0.25, 0.66), new NormalizedPoint(0.40, 0.72)]
+                    ]
+                }
+            };
+
+            // 1. Standard save (preserves interactive sticky note annotation + vector markup)
+            await PdfAnnotationSaver.SaveAsync(draft.CacheFilePath, savedPath, items, [], [], flatten: false);
+            using (var savedSession = await PdfiumDocumentSession.OpenAsync(savedPath))
+            {
+                var annots = await savedSession.GetAnnotationsAsync();
+                Assert.Single(annots);
+                Assert.Equal("Signed off", annots[0].Contents);
+                var matches = await savedSession.SearchAsync("Approved for Q4 release");
+                Assert.Single(matches);
+            }
+
+            // 2. Flatten save (burns all annotations into content stream and strips interactive /Annots)
+            await PdfAnnotationSaver.SaveAsync(savedPath, flattenedPath, items, [], [], flatten: true);
+            using (var flatSession = await PdfiumDocumentSession.OpenAsync(flattenedPath))
+            {
+                var annots = await flatSession.GetAnnotationsAsync();
+                Assert.Empty(annots);
+
+                // Verify flattened pixels are visibly rendered on the blank page (non-white pixels exist)
+                using var bmp = await flatSession.RenderPageAsync(0, 400, ReadingTheme.Light);
+                var hasInkPixels = false;
+                for (var i = 0; i < bmp.Pixels.Length; i += 4)
+                {
+                    if (bmp.Pixels[i] < 230 || bmp.Pixels[i + 1] < 230 || bmp.Pixels[i + 2] < 230)
+                    {
+                        hasInkPixels = true;
+                        break;
+                    }
+                }
+                Assert.True(hasInkPixels);
+            }
+        }
+        finally
+        {
+            PdfCreatorService.TryDeleteDraftFile(draft.CacheFilePath);
+            if (File.Exists(savedPath)) File.Delete(savedPath);
+            if (File.Exists(flattenedPath)) File.Delete(flattenedPath);
         }
     }
 }

@@ -10,8 +10,8 @@ using Microsoft.UI.Xaml.Shapes;
 using Windows.Foundation;
 using Windows.System;
 using Windows.UI;
-using WinPdf.App.Services;
 using WinPdf.App.ViewModels;
+using WinPdf.Core.Annotations;
 using WinPdf.Core.Models;
 using WinPdf.Core.Services;
 
@@ -38,6 +38,14 @@ public sealed partial class PdfViewportControl : UserControl
     private long _renderEpoch;
     private CancellationTokenSource? _reflowCts;
 
+    // Active M2 drawing state (zero overhead when tool == None)
+    private PageSlot? _drawingSlot;
+    private Point _dragStartLocal;
+    private List<NormalizedPoint>? _activeInkStroke;
+    private Polyline? _activeInkPolyline;
+    private UIElement? _activeShapePreview;
+    private bool _isErasing;
+
     public PdfViewportControl()
     {
         InitializeComponent();
@@ -49,6 +57,8 @@ public sealed partial class PdfViewportControl : UserControl
     }
 
     public event Action<int, PdfNormalizedRect>? CommentSpotClicked;
+    public event Action<int, PdfNormalizedRect>? TextBoxSpotClicked;
+    public event Action<int, double, double>? SignatureSpotClicked;
 
     public void Attach(DocumentTabViewModel viewModel)
     {
@@ -70,16 +80,12 @@ public sealed partial class PdfViewportControl : UserControl
         if (_viewModel.LayoutMode == PageLayoutMode.Reflow)
         {
             if (ReflowHost.Children.Count == 0)
-            {
                 _ = LoadReflowViewAsync();
-            }
             return;
         }
 
         if (_slots.Count == 0 && _viewModel.PageCount > 0)
-        {
             RebuildPageSlots();
-        }
         _ = RefreshVisiblePagesAsync(forceRerender: true);
     }
 
@@ -89,6 +95,7 @@ public sealed partial class PdfViewportControl : UserControl
         _reflowCts?.Cancel();
         _reflowCts?.Dispose();
         _reflowCts = null;
+        ResetDrawingState();
 
         if (_viewModel is not null)
         {
@@ -136,33 +143,24 @@ public sealed partial class PdfViewportControl : UserControl
     public void FitWidth()
     {
         if (_viewModel is null) return;
-        if (_viewModel.LayoutMode == PageLayoutMode.Reflow)
-        {
-            SetZoom(1.0f);
-            return;
-        }
-
+        if (_viewModel.LayoutMode == PageLayoutMode.Reflow) { SetZoom(1.0f); return; }
         if (_slots.Count == 0 || ViewportScroll.ViewportWidth <= 40) return;
+
         var currentIdx = Math.Clamp(_viewModel.CurrentPageNumber - 1, 0, _slots.Count - 1);
         var isSpread = _viewModel.LayoutMode is PageLayoutMode.Double or PageLayoutMode.Cover;
         var targetWidth = isSpread
             ? (_slots[currentIdx].LogicalWidth * 2 + SpreadGap)
             : _slots[currentIdx].LogicalWidth;
 
-        var target = (float)((ViewportScroll.ViewportWidth - 56.0) / Math.Max(100.0, targetWidth));
-        SetZoom(target);
+        SetZoom((float)((ViewportScroll.ViewportWidth - 56.0) / Math.Max(100.0, targetWidth)));
     }
 
     public void FitPage()
     {
         if (_viewModel is null) return;
-        if (_viewModel.LayoutMode == PageLayoutMode.Reflow)
-        {
-            SetZoom(1.0f);
-            return;
-        }
-
+        if (_viewModel.LayoutMode == PageLayoutMode.Reflow) { SetZoom(1.0f); return; }
         if (_slots.Count == 0 || ViewportScroll.ViewportWidth <= 40 || ViewportScroll.ViewportHeight <= 40) return;
+
         var currentIdx = Math.Clamp(_viewModel.CurrentPageNumber - 1, 0, _slots.Count - 1);
         var slot = _slots[currentIdx];
         var isSpread = _viewModel.LayoutMode is PageLayoutMode.Double or PageLayoutMode.Cover;
@@ -178,9 +176,7 @@ public sealed partial class PdfViewportControl : UserControl
         if (_viewModel?.LayoutMode == PageLayoutMode.Reflow)
         {
             if (pageIndex >= 0 && pageIndex < ReflowHost.Children.Count && ReflowHost.Children[pageIndex] is FrameworkElement fe)
-            {
                 fe.StartBringIntoView();
-            }
             return;
         }
 
@@ -188,13 +184,9 @@ public sealed partial class PdfViewportControl : UserControl
         var slot = _slots[pageIndex];
         var zoom = ViewportScroll.ZoomFactor;
         if (_viewModel?.IsVerticalScrolling == false)
-        {
             ViewportScroll.ChangeView(Math.Max(0, (slot.LeftX - 16.0) * zoom), null, null, disableAnimation: false);
-        }
         else
-        {
             ViewportScroll.ChangeView(null, Math.Max(0, (slot.TopY - 8.0) * zoom), null, disableAnimation: false);
-        }
     }
 
     private void OnNavigationRequested(int pageIndex) => ScrollToPage(pageIndex);
@@ -218,14 +210,9 @@ public sealed partial class PdfViewportControl : UserControl
 
         var zoom = ViewportScroll.ZoomFactor;
         if (_viewModel?.IsVerticalScrolling == false)
-        {
             ViewportScroll.ChangeView(Math.Max(0, (slot.LeftX - 16.0) * zoom), null, null, disableAnimation: false);
-        }
         else
-        {
-            var targetV = Math.Max(0, (slot.TopY + matchOffsetY) * zoom - ViewportScroll.ViewportHeight * 0.35);
-            ViewportScroll.ChangeView(null, targetV, null, disableAnimation: false);
-        }
+            ViewportScroll.ChangeView(null, Math.Max(0, (slot.TopY + matchOffsetY) * zoom - ViewportScroll.ViewportHeight * 0.35), null, disableAnimation: false);
 
         RedrawAllVisibleHighlights();
     }
@@ -398,7 +385,6 @@ public sealed partial class PdfViewportControl : UserControl
 
         if (theme == ReadingTheme.Light)
         {
-            // Clear local value so XAML {ThemeResource SolidBackgroundFillColorSecondaryBrush} tracks Light/Dark live!
             RootGrid.ClearValue(Panel.BackgroundProperty);
             return;
         }
@@ -428,11 +414,16 @@ public sealed partial class PdfViewportControl : UserControl
         _ => new SolidColorBrush(Color.FromArgb(255, 28, 28, 30))
     };
 
-    private static Color FromArgb(uint argb) => Color.FromArgb(
-        (byte)((argb >> 24) & 0xFF),
-        (byte)((argb >> 16) & 0xFF),
-        (byte)((argb >> 8) & 0xFF),
-        (byte)(argb & 0xFF));
+    private static Color FromArgb(uint argb, double opacity = 1.0)
+    {
+        var baseA = (argb >> 24) & 0xFF;
+        if (baseA == 0) baseA = 255;
+        return Color.FromArgb(
+            (byte)Math.Clamp(baseA * opacity, 0, 255),
+            (byte)((argb >> 16) & 0xFF),
+            (byte)((argb >> 8) & 0xFF),
+            (byte)(argb & 0xFF));
+    }
 
     private static Color DarkenColor(Color c, double factor) => Color.FromArgb(
         255,
@@ -547,23 +538,20 @@ public sealed partial class PdfViewportControl : UserControl
             VerticalAlignment = VerticalAlignment.Stretch
         };
 
-        var highlights = new Canvas
-        {
-            IsHitTestVisible = false,
-            Width = width,
-            Height = height
-        };
+        var highlights = new Canvas { IsHitTestVisible = false, Width = width, Height = height };
+        var interactive = new Canvas { Width = width, Height = height };
+        var preview = new Canvas { IsHitTestVisible = false, Width = width, Height = height };
 
-        var interactive = new Canvas
+        var grid = new Grid
         {
             Width = width,
-            Height = height
+            Height = height,
+            Background = new SolidColorBrush(Colors.Transparent)
         };
-
-        var grid = new Grid { Width = width, Height = height };
         grid.Children.Add(img);
         grid.Children.Add(highlights);
         grid.Children.Add(interactive);
+        grid.Children.Add(preview);
 
         var border = new Border
         {
@@ -575,27 +563,357 @@ public sealed partial class PdfViewportControl : UserControl
             Child = grid
         };
 
-        var slot = new PageSlot(pageIndex, leftX, topY, width, height, rotOdd, border, img, highlights, interactive);
-        grid.Tapped += (_, e) =>
-        {
-            if (_viewModel is null || !_viewModel.IsCommentToolActive) return;
-            var pos = e.GetPosition(grid);
-            var nx = Math.Clamp(pos.X / slot.LogicalWidth, 0.01, 0.94);
-            var ny = Math.Clamp(pos.Y / slot.LogicalHeight, 0.01, 0.94);
-            CommentSpotClicked?.Invoke(slot.PageIndex, new PdfNormalizedRect(nx, ny, 0.035, 0.035));
-            e.Handled = true;
-        };
+        var slot = new PageSlot(pageIndex, leftX, topY, width, height, rotOdd, border, grid, img, highlights, interactive, preview);
+
+        grid.PointerPressed += (_, e) => PageSlot_PointerPressed(slot, e);
+        grid.PointerMoved += (_, e) => PageSlot_PointerMoved(slot, e);
+        grid.PointerReleased += (_, e) => PageSlot_PointerReleased(slot, e);
+        grid.PointerCanceled += (_, e) => PageSlot_PointerReleased(slot, e);
 
         return slot;
     }
 
+    // =========================================================================
+    // M2 Interactive Drawing / Highlight / Shapes / TextBox / Note / Signature / Eraser
+    // =========================================================================
+
+    private void PageSlot_PointerPressed(PageSlot slot, PointerRoutedEventArgs e)
+    {
+        var vm = _viewModel;
+        if (vm is null) return;
+
+        var tool = vm.ActiveAnnotationTool;
+        if (tool == AnnotationToolKind.None && vm.IsCommentToolActive)
+            tool = AnnotationToolKind.StickyNote;
+
+        if (tool == AnnotationToolKind.None) return;
+
+        var pt = e.GetCurrentPoint(slot.Grid);
+        if (e.Pointer.PointerDeviceType == PointerDeviceType.Mouse && !pt.Properties.IsLeftButtonPressed)
+            return;
+
+        // Avoid starting annotation while typing inside an interactive form field
+        if (e.OriginalSource is TextBox or ComboBox or CheckBox)
+            return;
+
+        var pos = pt.Position;
+        var normPt = ToUnrotatedNormalized(pos.X / slot.LogicalWidth, pos.Y / slot.LogicalHeight, vm.RotationSteps);
+
+        if (tool == AnnotationToolKind.StickyNote)
+        {
+            CommentSpotClicked?.Invoke(slot.PageIndex, new PdfNormalizedRect(
+                Math.Clamp(normPt.X, 0.01, 0.94),
+                Math.Clamp(normPt.Y, 0.01, 0.94),
+                0.035,
+                0.035));
+            e.Handled = true;
+            return;
+        }
+
+        if (tool == AnnotationToolKind.TextBox)
+        {
+            TextBoxSpotClicked?.Invoke(slot.PageIndex, new PdfNormalizedRect(
+                Math.Clamp(normPt.X, 0.02, 0.72),
+                Math.Clamp(normPt.Y, 0.02, 0.90),
+                0.26,
+                0.08));
+            e.Handled = true;
+            return;
+        }
+
+        if (tool == AnnotationToolKind.Signature)
+        {
+            SignatureSpotClicked?.Invoke(slot.PageIndex, normPt.X, normPt.Y);
+            e.Handled = true;
+            return;
+        }
+
+        if (tool == AnnotationToolKind.Eraser)
+        {
+            _drawingSlot = slot;
+            _isErasing = true;
+            slot.Grid.CapturePointer(e.Pointer);
+            TryEraseAt(slot, normPt.X, normPt.Y);
+            e.Handled = true;
+            return;
+        }
+
+        // Drag-based tools: Ink, Highlight, Underline, Strikethrough, Rectangle, Ellipse, Line, Arrow
+        _drawingSlot = slot;
+        _dragStartLocal = pos;
+        slot.Preview.Children.Clear();
+        slot.Grid.CapturePointer(e.Pointer);
+
+        if (tool == AnnotationToolKind.Ink)
+        {
+            _activeInkStroke = [new NormalizedPoint(normPt.X, normPt.Y, pt.Properties.Pressure)];
+            _activeInkPolyline = new Polyline
+            {
+                Stroke = new SolidColorBrush(FromArgb(vm.ActiveAnnotationColorArgb, vm.ActiveAnnotationOpacity)),
+                StrokeThickness = Math.Max(1.2, vm.ActiveStrokeWidth),
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                StrokeLineJoin = PenLineJoin.Round
+            };
+            _activeInkPolyline.Points.Add(pos);
+            slot.Preview.Children.Add(_activeInkPolyline);
+        }
+        else
+        {
+            UpdateShapePreview(slot, tool, pos, pos);
+        }
+
+        e.Handled = true;
+    }
+
+    private void PageSlot_PointerMoved(PageSlot slot, PointerRoutedEventArgs e)
+    {
+        var vm = _viewModel;
+        if (vm is null || !ReferenceEquals(_drawingSlot, slot)) return;
+
+        var tool = vm.ActiveAnnotationTool;
+        if (_isErasing && tool == AnnotationToolKind.Eraser)
+        {
+            var cur = e.GetCurrentPoint(slot.Grid).Position;
+            var norm = ToUnrotatedNormalized(cur.X / slot.LogicalWidth, cur.Y / slot.LogicalHeight, vm.RotationSteps);
+            TryEraseAt(slot, norm.X, norm.Y);
+            e.Handled = true;
+            return;
+        }
+
+        if (tool == AnnotationToolKind.Ink && _activeInkStroke is not null && _activeInkPolyline is not null)
+        {
+            var intermediates = e.GetIntermediatePoints(slot.Grid);
+            for (var i = intermediates.Count - 1; i >= 0; i--)
+            {
+                var p = intermediates[i];
+                var pos = p.Position;
+                if (pos.X < 0 || pos.Y < 0 || pos.X > slot.LogicalWidth || pos.Y > slot.LogicalHeight)
+                    continue;
+
+                var lastUi = _activeInkPolyline.Points[^1];
+                var dx = pos.X - lastUi.X;
+                var dy = pos.Y - lastUi.Y;
+                if (dx * dx + dy * dy < 2.25) continue;
+
+                _activeInkPolyline.Points.Add(pos);
+                var norm = ToUnrotatedNormalized(pos.X / slot.LogicalWidth, pos.Y / slot.LogicalHeight, vm.RotationSteps);
+                _activeInkStroke.Add(new NormalizedPoint(norm.X, norm.Y, p.Properties.Pressure));
+            }
+            e.Handled = true;
+            return;
+        }
+
+        var end = e.GetCurrentPoint(slot.Grid).Position;
+        end = new Point(Math.Clamp(end.X, 0, slot.LogicalWidth), Math.Clamp(end.Y, 0, slot.LogicalHeight));
+        UpdateShapePreview(slot, tool, _dragStartLocal, end);
+        e.Handled = true;
+    }
+
+    private void PageSlot_PointerReleased(PageSlot slot, PointerRoutedEventArgs e)
+    {
+        var vm = _viewModel;
+        if (vm is null || !ReferenceEquals(_drawingSlot, slot)) return;
+
+        slot.Grid.ReleasePointerCapture(e.Pointer);
+        var tool = vm.ActiveAnnotationTool;
+
+        if (_isErasing)
+        {
+            ResetDrawingState();
+            e.Handled = true;
+            return;
+        }
+
+        if (tool == AnnotationToolKind.Ink && _activeInkStroke is not null && _activeInkStroke.Count >= 2)
+        {
+            var minX = _activeInkStroke.Min(p => p.X);
+            var minY = _activeInkStroke.Min(p => p.Y);
+            var maxX = _activeInkStroke.Max(p => p.X);
+            var maxY = _activeInkStroke.Max(p => p.Y);
+
+            vm.AnnotationsStore.Add(new AnnotationItem
+            {
+                PageIndex = slot.PageIndex,
+                Kind = AnnotationToolKind.Ink,
+                Bounds = new PdfNormalizedRect(minX, minY, Math.Max(0.005, maxX - minX), Math.Max(0.005, maxY - minY)),
+                ColorArgb = vm.ActiveAnnotationColorArgb,
+                StrokeWidth = vm.ActiveStrokeWidth,
+                Opacity = vm.ActiveAnnotationOpacity,
+                Strokes = [_activeInkStroke]
+            });
+        }
+        else if (tool is AnnotationToolKind.Highlight or AnnotationToolKind.Underline or AnnotationToolKind.Strikethrough
+            or AnnotationToolKind.Rectangle or AnnotationToolKind.Ellipse or AnnotationToolKind.Line or AnnotationToolKind.Arrow)
+        {
+            var end = e.GetCurrentPoint(slot.Grid).Position;
+            end = new Point(Math.Clamp(end.X, 0, slot.LogicalWidth), Math.Clamp(end.Y, 0, slot.LogicalHeight));
+            var dx = Math.Abs(end.X - _dragStartLocal.X);
+            var dy = Math.Abs(end.Y - _dragStartLocal.Y);
+
+            if (dx >= 4 || dy >= 4)
+            {
+                var p0 = ToUnrotatedNormalized(_dragStartLocal.X / slot.LogicalWidth, _dragStartLocal.Y / slot.LogicalHeight, vm.RotationSteps);
+                var p1 = ToUnrotatedNormalized(end.X / slot.LogicalWidth, end.Y / slot.LogicalHeight, vm.RotationSteps);
+
+                var x = Math.Min(p0.X, p1.X);
+                var y = Math.Min(p0.Y, p1.Y);
+                var w = Math.Max(0.008, Math.Abs(p1.X - p0.X));
+                var h = Math.Max(tool is AnnotationToolKind.Highlight or AnnotationToolKind.Underline or AnnotationToolKind.Strikethrough ? 0.016 : 0.008, Math.Abs(p1.Y - p0.Y));
+
+                var item = new AnnotationItem
+                {
+                    PageIndex = slot.PageIndex,
+                    Kind = tool,
+                    Bounds = new PdfNormalizedRect(x, y, w, h),
+                    ColorArgb = vm.ActiveAnnotationColorArgb,
+                    StrokeWidth = vm.ActiveStrokeWidth,
+                    Opacity = vm.ActiveAnnotationOpacity
+                };
+
+                if (tool is AnnotationToolKind.Line or AnnotationToolKind.Arrow)
+                {
+                    item.Strokes.Add([new NormalizedPoint(p0.X, p0.Y), new NormalizedPoint(p1.X, p1.Y)]);
+                }
+
+                vm.AnnotationsStore.Add(item);
+            }
+        }
+
+        slot.Preview.Children.Clear();
+        ResetDrawingState();
+        e.Handled = true;
+    }
+
+    private void UpdateShapePreview(PageSlot slot, AnnotationToolKind tool, Point start, Point end)
+    {
+        var vm = _viewModel;
+        if (vm is null) return;
+
+        slot.Preview.Children.Clear();
+        var x = Math.Min(start.X, end.X);
+        var y = Math.Min(start.Y, end.Y);
+        var w = Math.Max(4, Math.Abs(end.X - start.X));
+        var h = Math.Max(4, Math.Abs(end.Y - start.Y));
+
+        if (tool == AnnotationToolKind.Highlight)
+        {
+            var rect = new Rectangle
+            {
+                Width = w,
+                Height = Math.Max(14, h),
+                Fill = new SolidColorBrush(FromArgb(vm.ActiveAnnotationColorArgb, Math.Clamp(vm.ActiveAnnotationOpacity * 0.42, 0.15, 0.65))),
+                RadiusX = 2,
+                RadiusY = 2
+            };
+            Canvas.SetLeft(rect, x);
+            Canvas.SetTop(rect, y);
+            _activeShapePreview = rect;
+            slot.Preview.Children.Add(rect);
+        }
+        else if (tool is AnnotationToolKind.Underline or AnnotationToolKind.Strikethrough)
+        {
+            var lineY = tool == AnnotationToolKind.Underline ? y + Math.Max(14, h) : y + Math.Max(14, h) * 0.5;
+            var line = new Line
+            {
+                X1 = x,
+                Y1 = lineY,
+                X2 = x + w,
+                Y2 = lineY,
+                Stroke = new SolidColorBrush(FromArgb(vm.ActiveAnnotationColorArgb, vm.ActiveAnnotationOpacity)),
+                StrokeThickness = Math.Max(2.0, vm.ActiveStrokeWidth * 0.8),
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round
+            };
+            _activeShapePreview = line;
+            slot.Preview.Children.Add(line);
+        }
+        else if (tool == AnnotationToolKind.Rectangle)
+        {
+            var rect = new Rectangle
+            {
+                Width = w,
+                Height = h,
+                Stroke = new SolidColorBrush(FromArgb(vm.ActiveAnnotationColorArgb, vm.ActiveAnnotationOpacity)),
+                StrokeThickness = Math.Max(1.2, vm.ActiveStrokeWidth)
+            };
+            Canvas.SetLeft(rect, x);
+            Canvas.SetTop(rect, y);
+            _activeShapePreview = rect;
+            slot.Preview.Children.Add(rect);
+        }
+        else if (tool == AnnotationToolKind.Ellipse)
+        {
+            var el = new Ellipse
+            {
+                Width = w,
+                Height = h,
+                Stroke = new SolidColorBrush(FromArgb(vm.ActiveAnnotationColorArgb, vm.ActiveAnnotationOpacity)),
+                StrokeThickness = Math.Max(1.2, vm.ActiveStrokeWidth)
+            };
+            Canvas.SetLeft(el, x);
+            Canvas.SetTop(el, y);
+            _activeShapePreview = el;
+            slot.Preview.Children.Add(el);
+        }
+        else if (tool is AnnotationToolKind.Line or AnnotationToolKind.Arrow)
+        {
+            var line = new Line
+            {
+                X1 = start.X,
+                Y1 = start.Y,
+                X2 = end.X,
+                Y2 = end.Y,
+                Stroke = new SolidColorBrush(FromArgb(vm.ActiveAnnotationColorArgb, vm.ActiveAnnotationOpacity)),
+                StrokeThickness = Math.Max(1.5, vm.ActiveStrokeWidth),
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round
+            };
+            _activeShapePreview = line;
+            slot.Preview.Children.Add(line);
+        }
+    }
+
+    private void TryEraseAt(PageSlot slot, double normX, double normY)
+    {
+        var vm = _viewModel;
+        if (vm is null) return;
+
+        const double pad = 0.018;
+        var pageItems = vm.AnnotationsStore.GetForPage(slot.PageIndex);
+        for (var i = pageItems.Count - 1; i >= 0; i--)
+        {
+            var item = pageItems[i];
+            var b = item.Bounds;
+            if (normX >= b.X - pad && normX <= b.X + b.Width + pad &&
+                normY >= b.Y - pad && normY <= b.Y + b.Height + pad)
+            {
+                vm.AnnotationsStore.RemoveById(item.Id);
+                return;
+            }
+        }
+    }
+
+    private void ResetDrawingState()
+    {
+        if (_drawingSlot is not null)
+            _drawingSlot.Preview.Children.Clear();
+        _drawingSlot = null;
+        _activeInkStroke = null;
+        _activeInkPolyline = null;
+        _activeShapePreview = null;
+        _isErasing = false;
+    }
+
     private void ClearAllSlots()
     {
+        ResetDrawingState();
         foreach (var slot in _slots)
         {
             slot.Image.Source = null;
             slot.Highlights.Children.Clear();
             slot.Interactive.Children.Clear();
+            slot.Preview.Children.Clear();
         }
         _slots.Clear();
         PagesHost.Children.Clear();
@@ -657,10 +975,8 @@ public sealed partial class PdfViewportControl : UserControl
 
     private void ViewportScroll_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
-        if (_viewModel is null || _viewModel.ActiveMode != AppWorkspaceMode.Read || _viewModel.IsCommentToolActive) return;
+        if (_viewModel is null || _viewModel.ActiveAnnotationTool != AnnotationToolKind.None || _viewModel.IsCommentToolActive) return;
         if (e.Pointer.PointerDeviceType != PointerDeviceType.Mouse) return;
-
-        // Do not hijack left-click when interacting with overlaid form controls
         if (e.OriginalSource is Control) return;
 
         var pt = e.GetCurrentPoint(ViewportScroll);
@@ -677,11 +993,9 @@ public sealed partial class PdfViewportControl : UserControl
     {
         if (!_isPanning) return;
         var pt = e.GetCurrentPoint(ViewportScroll).Position;
-        var dx = pt.X - _panStartPoint.X;
-        var dy = pt.Y - _panStartPoint.Y;
         ViewportScroll.ChangeView(
-            Math.Max(0, _panStartH - dx),
-            Math.Max(0, _panStartV - dy),
+            Math.Max(0, _panStartH - (pt.X - _panStartPoint.X)),
+            Math.Max(0, _panStartV - (pt.Y - _panStartPoint.Y)),
             null,
             disableAnimation: true);
     }
@@ -792,9 +1106,7 @@ public sealed partial class PdfViewportControl : UserControl
             var slot = _slots[idx];
             DrawHighlightsForSlot(slot, vm);
             if (!slot.InteractivePopulated)
-            {
                 PopulateInteractiveLayer(slot, vm);
-            }
 
             if (!forceRerender &&
                 slot.Image.Source is not null &&
@@ -812,7 +1124,13 @@ public sealed partial class PdfViewportControl : UserControl
         slot.Interactive.Children.Clear();
         slot.InteractivePopulated = true;
 
-        // 1. Interactive PDF AcroForm fields (editable live on page!)
+        // 1. Committed M2 Annotations on this page
+        foreach (var item in vm.AnnotationsStore.GetForPage(slot.PageIndex))
+        {
+            RenderAnnotationToCanvas(slot, item, vm.RotationSteps);
+        }
+
+        // 2. Interactive PDF AcroForm fields
         foreach (var field in vm.FormFields)
         {
             if (field.PageIndex != slot.PageIndex) continue;
@@ -825,15 +1143,7 @@ public sealed partial class PdfViewportControl : UserControl
 
             if (field.Kind == PdfFormFieldKind.CheckBox)
             {
-                var cb = new CheckBox
-                {
-                    IsChecked = field.BoolValue,
-                    MinWidth = 0,
-                    MinHeight = 0,
-                    Padding = new Thickness(0),
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center
-                };
+                var cb = new CheckBox { IsChecked = field.BoolValue, MinWidth = 0, MinHeight = 0, Padding = new Thickness(0) };
                 cb.Checked += (_, _) => { field.BoolValue = true; vm.MarkEdited(); };
                 cb.Unchecked += (_, _) => { field.BoolValue = false; vm.MarkEdited(); };
                 Canvas.SetLeft(cb, x);
@@ -852,14 +1162,9 @@ public sealed partial class PdfViewportControl : UserControl
                     SelectedItem = field.Options.FirstOrDefault(o => string.Equals(o, field.TextValue, StringComparison.Ordinal)),
                     Background = new SolidColorBrush(Color.FromArgb(210, 232, 242, 255))
                 };
-                SystemEffectsService.AttachComboBox(combo);
                 combo.SelectionChanged += (_, _) =>
                 {
-                    if (combo.SelectedItem is string val)
-                    {
-                        field.TextValue = val;
-                        vm.MarkEdited();
-                    }
+                    if (combo.SelectedItem is string val) { field.TextValue = val; vm.MarkEdited(); }
                 };
                 Canvas.SetLeft(combo, x);
                 Canvas.SetTop(combo, y);
@@ -896,34 +1201,209 @@ public sealed partial class PdfViewportControl : UserControl
                 slot.Interactive.Children.Add(tb);
             }
         }
+    }
 
-        // 2. Sticky-note Comment Pins added in this session
-        foreach (var comment in vm.PendingComments)
+    private static void RenderAnnotationToCanvas(PageSlot slot, AnnotationItem item, int rotationSteps)
+    {
+        var r = TransformRect(item.Bounds, rotationSteps);
+        var x = r.X * slot.LogicalWidth;
+        var y = r.Y * slot.LogicalHeight;
+        var w = Math.Max(4, r.Width * slot.LogicalWidth);
+        var h = Math.Max(4, r.Height * slot.LogicalHeight);
+        var color = FromArgb(item.ColorArgb, item.Opacity);
+
+        switch (item.Kind)
         {
-            if (comment.PageIndex != slot.PageIndex) continue;
-            var r = TransformRect(comment.Rect, vm.RotationSteps);
-
-            var pin = new Border
+            case AnnotationToolKind.Highlight:
             {
-                Width = 24,
-                Height = 24,
-                CornerRadius = new CornerRadius(12),
-                Background = new SolidColorBrush(Color.FromArgb(245, 255, 208, 0)),
-                BorderBrush = new SolidColorBrush(Color.FromArgb(255, 168, 120, 0)),
-                BorderThickness = new Thickness(1.5),
-                Child = new FontIcon
+                var rect = new Rectangle
                 {
-                    Glyph = "\uE90A",
-                    FontSize = 12,
-                    Foreground = new SolidColorBrush(Color.FromArgb(255, 42, 32, 8)),
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center
+                    Width = w,
+                    Height = Math.Max(12, h),
+                    Fill = new SolidColorBrush(FromArgb(item.ColorArgb, Math.Clamp(item.Opacity * 0.42, 0.15, 0.65))),
+                    RadiusX = 2,
+                    RadiusY = 2,
+                    IsHitTestVisible = false
+                };
+                Canvas.SetLeft(rect, x);
+                Canvas.SetTop(rect, y);
+                slot.Interactive.Children.Add(rect);
+                break;
+            }
+
+            case AnnotationToolKind.Underline:
+            case AnnotationToolKind.Strikethrough:
+            {
+                var lineY = item.Kind == AnnotationToolKind.Underline ? y + h : y + h * 0.5;
+                var line = new Line
+                {
+                    X1 = x,
+                    Y1 = lineY,
+                    X2 = x + w,
+                    Y2 = lineY,
+                    Stroke = new SolidColorBrush(color),
+                    StrokeThickness = Math.Max(2.0, item.StrokeWidth * 0.8),
+                    StrokeStartLineCap = PenLineCap.Round,
+                    StrokeEndLineCap = PenLineCap.Round,
+                    IsHitTestVisible = false
+                };
+                slot.Interactive.Children.Add(line);
+                break;
+            }
+
+            case AnnotationToolKind.Rectangle:
+            {
+                var rect = new Rectangle
+                {
+                    Width = w,
+                    Height = h,
+                    Stroke = new SolidColorBrush(color),
+                    StrokeThickness = Math.Max(1.2, item.StrokeWidth),
+                    IsHitTestVisible = false
+                };
+                Canvas.SetLeft(rect, x);
+                Canvas.SetTop(rect, y);
+                slot.Interactive.Children.Add(rect);
+                break;
+            }
+
+            case AnnotationToolKind.Ellipse:
+            {
+                var el = new Ellipse
+                {
+                    Width = w,
+                    Height = h,
+                    Stroke = new SolidColorBrush(color),
+                    StrokeThickness = Math.Max(1.2, item.StrokeWidth),
+                    IsHitTestVisible = false
+                };
+                Canvas.SetLeft(el, x);
+                Canvas.SetTop(el, y);
+                slot.Interactive.Children.Add(el);
+                break;
+            }
+
+            case AnnotationToolKind.Line:
+            case AnnotationToolKind.Arrow:
+            {
+                if (item.Strokes.Count == 0 || item.Strokes[0].Count < 2) break;
+                var a = TransformPoint(item.Strokes[0][0], rotationSteps);
+                var b = TransformPoint(item.Strokes[0][^1], rotationSteps);
+                var x1 = a.X * slot.LogicalWidth;
+                var y1 = a.Y * slot.LogicalHeight;
+                var x2 = b.X * slot.LogicalWidth;
+                var y2 = b.Y * slot.LogicalHeight;
+                var brush = new SolidColorBrush(color);
+
+                slot.Interactive.Children.Add(new Line
+                {
+                    X1 = x1, Y1 = y1, X2 = x2, Y2 = y2,
+                    Stroke = brush,
+                    StrokeThickness = Math.Max(1.5, item.StrokeWidth),
+                    StrokeStartLineCap = PenLineCap.Round,
+                    StrokeEndLineCap = PenLineCap.Round,
+                    IsHitTestVisible = false
+                });
+
+                if (item.Kind == AnnotationToolKind.Arrow)
+                {
+                    var angle = Math.Atan2(y2 - y1, x2 - x1);
+                    var headLen = Math.Max(10.0, item.StrokeWidth * 4.0);
+                    const double spread = Math.PI / 6.0;
+                    slot.Interactive.Children.Add(new Line
+                    {
+                        X1 = x2, Y1 = y2,
+                        X2 = x2 - headLen * Math.Cos(angle - spread),
+                        Y2 = y2 - headLen * Math.Sin(angle - spread),
+                        Stroke = brush,
+                        StrokeThickness = Math.Max(1.5, item.StrokeWidth),
+                        StrokeStartLineCap = PenLineCap.Round,
+                        StrokeEndLineCap = PenLineCap.Round,
+                        IsHitTestVisible = false
+                    });
+                    slot.Interactive.Children.Add(new Line
+                    {
+                        X1 = x2, Y1 = y2,
+                        X2 = x2 - headLen * Math.Cos(angle + spread),
+                        Y2 = y2 - headLen * Math.Sin(angle + spread),
+                        Stroke = brush,
+                        StrokeThickness = Math.Max(1.5, item.StrokeWidth),
+                        StrokeStartLineCap = PenLineCap.Round,
+                        StrokeEndLineCap = PenLineCap.Round,
+                        IsHitTestVisible = false
+                    });
                 }
-            };
-            ToolTipService.SetToolTip(pin, $"{comment.Author}: {comment.Contents}");
-            Canvas.SetLeft(pin, r.X * slot.LogicalWidth);
-            Canvas.SetTop(pin, r.Y * slot.LogicalHeight);
-            slot.Interactive.Children.Add(pin);
+                break;
+            }
+
+            case AnnotationToolKind.Ink:
+            case AnnotationToolKind.Signature:
+            {
+                var brush = new SolidColorBrush(color);
+                foreach (var stroke in item.Strokes)
+                {
+                    if (stroke.Count < 2) continue;
+                    var poly = new Polyline
+                    {
+                        Stroke = brush,
+                        StrokeThickness = Math.Max(1.2, item.StrokeWidth),
+                        StrokeStartLineCap = PenLineCap.Round,
+                        StrokeEndLineCap = PenLineCap.Round,
+                        StrokeLineJoin = PenLineJoin.Round,
+                        IsHitTestVisible = false
+                    };
+                    foreach (var p in stroke)
+                    {
+                        var tp = TransformPoint(p, rotationSteps);
+                        poly.Points.Add(new Point(tp.X * slot.LogicalWidth, tp.Y * slot.LogicalHeight));
+                    }
+                    slot.Interactive.Children.Add(poly);
+                }
+                break;
+            }
+
+            case AnnotationToolKind.TextBox:
+            {
+                var tb = new TextBlock
+                {
+                    Text = item.Text,
+                    FontSize = Math.Clamp(item.FontSize * 1.25, 10, 48),
+                    Foreground = new SolidColorBrush(color),
+                    TextWrapping = TextWrapping.Wrap,
+                    MaxWidth = Math.Max(120, w),
+                    IsHitTestVisible = false
+                };
+                Canvas.SetLeft(tb, x);
+                Canvas.SetTop(tb, y);
+                slot.Interactive.Children.Add(tb);
+                break;
+            }
+
+            case AnnotationToolKind.StickyNote:
+            {
+                var pin = new Border
+                {
+                    Width = 24,
+                    Height = 24,
+                    CornerRadius = new CornerRadius(12),
+                    Background = new SolidColorBrush(FromArgb(item.ColorArgb, 0.96)),
+                    BorderBrush = new SolidColorBrush(Color.FromArgb(255, 168, 120, 0)),
+                    BorderThickness = new Thickness(1.5),
+                    Child = new FontIcon
+                    {
+                        Glyph = "\uE90A",
+                        FontSize = 12,
+                        Foreground = new SolidColorBrush(Color.FromArgb(255, 42, 32, 8)),
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center
+                    }
+                };
+                ToolTipService.SetToolTip(pin, $"{item.Author}: {item.Text}");
+                Canvas.SetLeft(pin, x);
+                Canvas.SetTop(pin, y);
+                slot.Interactive.Children.Add(pin);
+                break;
+            }
         }
     }
 
@@ -978,9 +1458,7 @@ public sealed partial class PdfViewportControl : UserControl
 
         var (first, last) = GetVisiblePageRange();
         for (var i = Math.Max(0, first - 1); i <= Math.Min(_slots.Count - 1, last + 1); i++)
-        {
             DrawHighlightsForSlot(_slots[i], vm);
-        }
     }
 
     private static void DrawHighlightsForSlot(PageSlot slot, DocumentTabViewModel vm)
@@ -1050,6 +1528,30 @@ public sealed partial class PdfViewportControl : UserControl
         };
     }
 
+    private static NormalizedPoint TransformPoint(NormalizedPoint p, int rotationSteps)
+    {
+        return (((rotationSteps % 4) + 4) % 4) switch
+        {
+            1 => new NormalizedPoint(1.0 - p.Y, p.X, p.Pressure),
+            2 => new NormalizedPoint(1.0 - p.X, 1.0 - p.Y, p.Pressure),
+            3 => new NormalizedPoint(p.Y, 1.0 - p.X, p.Pressure),
+            _ => p
+        };
+    }
+
+    private static NormalizedPoint ToUnrotatedNormalized(double nx, double ny, int rotationSteps)
+    {
+        var x = Math.Clamp(nx, 0, 1);
+        var y = Math.Clamp(ny, 0, 1);
+        return (((rotationSteps % 4) + 4) % 4) switch
+        {
+            1 => new NormalizedPoint(y, 1.0 - x),
+            2 => new NormalizedPoint(1.0 - x, 1.0 - y),
+            3 => new NormalizedPoint(1.0 - y, x),
+            _ => new NormalizedPoint(x, y)
+        };
+    }
+
     private sealed class PageSlot(
         int pageIndex,
         double leftX,
@@ -1058,9 +1560,11 @@ public sealed partial class PdfViewportControl : UserControl
         double logicalHeight,
         bool isRotatedOdd,
         Border paperBorder,
+        Grid grid,
         Image image,
         Canvas highlights,
-        Canvas interactive)
+        Canvas interactive,
+        Canvas preview)
     {
         public int PageIndex { get; } = pageIndex;
         public double LeftX { get; } = leftX;
@@ -1069,9 +1573,11 @@ public sealed partial class PdfViewportControl : UserControl
         public double LogicalHeight { get; } = logicalHeight;
         public bool IsRotatedOdd { get; } = isRotatedOdd;
         public Border PaperBorder { get; } = paperBorder;
+        public Grid Grid { get; } = grid;
         public Image Image { get; } = image;
         public Canvas Highlights { get; } = highlights;
         public Canvas Interactive { get; } = interactive;
+        public Canvas Preview { get; } = preview;
         public bool InteractivePopulated { get; set; }
         public int LastRenderedWidth { get; set; }
         public long LastEpoch { get; set; }
