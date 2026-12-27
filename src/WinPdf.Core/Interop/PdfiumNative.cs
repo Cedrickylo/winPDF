@@ -1,0 +1,280 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+namespace WinPdf.Core.Interop;
+
+/// <summary>
+/// Source-generated, Native-AOT-compatible P/Invoke bindings for PDFium (pdfium.dll).
+/// All PDFium calls must be synchronized externally via <see cref="SyncRoot"/> because PDFium is not thread-safe.
+/// </summary>
+public static partial class PdfiumNative
+{
+    private const string LibraryName = "pdfium";
+
+    public static readonly Lock SyncRoot = new();
+    private static bool _initialized;
+
+    // Render flags
+    public const int FPDF_ANNOT = 0x01;
+    public const int FPDF_LCD_TEXT = 0x02;
+    public const int FPDF_GRAYSCALE = 0x08;
+    public const int FPDF_REVERSE_BYTE_ORDER = 0x10;
+
+    // Bitmap format
+    public const int FPDFBitmap_BGRA = 4;
+
+    // Search flags
+    public const uint FPDF_MATCHCASE = 0x00000001;
+    public const uint FPDF_MATCHWHOLEWORD = 0x00000002;
+
+    // Error codes
+    public const uint FPDF_ERR_SUCCESS = 0;
+    public const uint FPDF_ERR_UNKNOWN = 1;
+    public const uint FPDF_ERR_FILE = 2;
+    public const uint FPDF_ERR_FORMAT = 3;
+    public const uint FPDF_ERR_PASSWORD = 4;
+    public const uint FPDF_ERR_SECURITY = 5;
+    public const uint FPDF_ERR_PAGE = 6;
+
+    static PdfiumNative()
+    {
+        NativeLibrary.SetDllImportResolver(typeof(PdfiumNative).Assembly, ResolvePdfium);
+    }
+
+    private static IntPtr ResolvePdfium(string libraryName, System.Reflection.Assembly assembly, DllImportSearchPath? searchPath)
+    {
+        if (!string.Equals(libraryName, LibraryName, StringComparison.OrdinalIgnoreCase))
+            return IntPtr.Zero;
+
+        if (NativeLibrary.TryLoad(libraryName, assembly, searchPath, out var handle))
+            return handle;
+
+        var baseDir = AppContext.BaseDirectory;
+        var rid = RuntimeInformation.ProcessArchitecture switch
+        {
+            Architecture.Arm64 => "win-arm64",
+            Architecture.X86 => "win-x86",
+            _ => "win-x64"
+        };
+
+        string[] candidates =
+        [
+            Path.Combine(baseDir, "pdfium.dll"),
+            Path.Combine(baseDir, "runtimes", rid, "native", "pdfium.dll"),
+            Path.Combine(baseDir, rid, "pdfium.dll")
+        ];
+
+        foreach (var path in candidates)
+        {
+            if (File.Exists(path) && NativeLibrary.TryLoad(path, out handle))
+                return handle;
+        }
+
+        return IntPtr.Zero;
+    }
+
+    public static void EnsureInitialized()
+    {
+        lock (SyncRoot)
+        {
+            if (_initialized) return;
+            FPDF_InitLibrary();
+            _initialized = true;
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct FS_SIZEF
+    {
+        public float Width;
+        public float Height;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct FS_RECTF
+    {
+        public float Left;
+        public float Top;
+        public float Right;
+        public float Bottom;
+    }
+
+    // Library lifecycle
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void FPDF_InitLibrary();
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void FPDF_DestroyLibrary();
+
+    // Document lifecycle
+    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial IntPtr FPDF_LoadDocument(string filePath, string? password);
+
+    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe partial IntPtr FPDF_LoadMemDocument(byte* dataBuf, int size, string? password);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void FPDF_CloseDocument(IntPtr document);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial uint FPDF_GetLastError();
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int FPDF_GetPageCount(IntPtr document);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int FPDF_GetPageSizeByIndexF(IntPtr document, int pageIndex, out FS_SIZEF size);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial IntPtr FPDF_LoadPage(IntPtr document, int pageIndex);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void FPDF_ClosePage(IntPtr page);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial float FPDF_GetPageWidthF(IntPtr page);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial float FPDF_GetPageHeightF(IntPtr page);
+
+    // Bitmap rendering
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial IntPtr FPDFBitmap_Create(int width, int height, int alpha);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe partial IntPtr FPDFBitmap_CreateEx(int width, int height, int format, void* firstScan, int stride);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void FPDFBitmap_FillRect(IntPtr bitmap, int left, int top, int width, int height, uint color);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void FPDF_RenderPageBitmap(IntPtr bitmap, IntPtr page, int startX, int startY, int sizeX, int sizeY, int rotate, int flags);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial IntPtr FPDFBitmap_GetBuffer(IntPtr bitmap);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int FPDFBitmap_GetStride(IntPtr bitmap);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void FPDFBitmap_Destroy(IntPtr bitmap);
+
+    // Metadata
+    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe partial uint FPDF_GetMetaText(IntPtr document, string tag, void* buffer, uint buflen);
+
+    // Text extraction & search
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial IntPtr FPDFText_LoadPage(IntPtr page);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void FPDFText_ClosePage(IntPtr textPage);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int FPDFText_CountChars(IntPtr textPage);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe partial int FPDFText_GetText(IntPtr textPage, int startIndex, int count, ushort* result);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int FPDFText_CountRects(IntPtr textPage, int startIndex, int count);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int FPDFText_GetRect(IntPtr textPage, int rectIndex, out double left, out double top, out double right, out double bottom);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe partial IntPtr FPDFText_FindStart(IntPtr textPage, ushort* findWhat, uint flags, int startIndex);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int FPDFText_FindNext(IntPtr handle);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int FPDFText_GetSchResultIndex(IntPtr handle);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int FPDFText_GetSchCount(IntPtr handle);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void FPDFText_FindClose(IntPtr handle);
+
+    // Bookmarks / Outline
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial IntPtr FPDFBookmark_GetFirstChild(IntPtr document, IntPtr bookmark);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial IntPtr FPDFBookmark_GetNextSibling(IntPtr document, IntPtr bookmark);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe partial uint FPDFBookmark_GetTitle(IntPtr bookmark, void* buffer, uint buflen);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial IntPtr FPDFBookmark_GetDest(IntPtr document, IntPtr bookmark);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int FPDFDest_GetDestPageIndex(IntPtr document, IntPtr dest);
+
+    // Annotations (read existing PDF annotations)
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int FPDFPage_GetAnnotCount(IntPtr page);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial IntPtr FPDFPage_GetAnnot(IntPtr page, int index);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void FPDFPage_CloseAnnot(IntPtr annot);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int FPDFAnnot_GetSubtype(IntPtr annot);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int FPDFAnnot_GetRect(IntPtr annot, out FS_RECTF rect);
+
+    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe partial uint FPDFAnnot_GetStringValue(IntPtr annot, string key, void* buffer, uint buflen);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int FPDFAnnot_GetColor(IntPtr annot, int type, out uint r, out uint g, out uint b, out uint a);
+}

@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="WinPdf.App.Controls.SlideshowOverlayControl"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <Grid
+        x:Name="SlideshowRoot"
+        Background="#0B0B0D"
+        PointerMoved="SlideshowRoot_PointerMoved"
+        PointerPressed="SlideshowRoot_PointerPressed">
+
+        <!-- Shrink-to-Fit PDF Page -->
+        <Image
+            x:Name="SlideImage"
+            Stretch="Uniform"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Center"
+            Margin="16" />
+
+        <!-- Auto-Hiding Top Bar (Title, Exit Slideshow, Close) -->
+        <Border
+            x:Name="TopHudBar"
+            Height="44"
+            VerticalAlignment="Top"
+            HorizontalAlignment="Stretch"
+            Background="#CC16161A"
+            BorderBrush="#26FFFFFF"
+            BorderThickness="0,0,0,1"
+            PointerEntered="Hud_PointerEntered"
+            PointerExited="Hud_PointerExited">
+            <Border.OpacityTransition>
+                <ScalarTransition x:Name="TopHudOpacityTrans" Duration="0:0:0.22" />
+            </Border.OpacityTransition>
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <TextBlock
+                    x:Name="SlideTitleText"
+                    Grid.Column="0"
+                    Text="WinPDF"
+                    FontSize="13"
+                    FontWeight="SemiBold"
+                    Foreground="#F3F3F5"
+                    VerticalAlignment="Center"
+                    Margin="16,0"
+                    TextTrimming="CharacterEllipsis" />
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="0">
+                    <Button
+                        Style="{StaticResource CaptionUtilityButtonStyle}"
+                        Height="44"
+                        Foreground="White"
+                        ToolTipService.ToolTip="Exit slideshow (Esc)"
+                        Click="ExitButton_Click">
+                        <FontIcon Glyph="&#xE73F;" FontSize="12" />
+                    </Button>
+
+                    <Button
+                        Style="{StaticResource CaptionCloseButtonStyle}"
+                        Height="44"
+                        Foreground="White"
+                        ToolTipService.ToolTip="Close window"
+                        Click="CloseWindowButton_Click">
+                        <FontIcon Glyph="&#xE8BB;" FontSize="11" />
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Auto-Hiding Bottom-Center Floating Navigation Pill -->
+        <Border
+            x:Name="BottomHudPill"
+            VerticalAlignment="Bottom"
+            HorizontalAlignment="Center"
+            Margin="0,0,0,28"
+            Padding="8,6"
+            CornerRadius="22"
+            Background="#DD1A1A1E"
+            BorderBrush="#2EFFFFFF"
+            BorderThickness="1"
+            PointerEntered="Hud_PointerEntered"
+            PointerExited="Hud_PointerExited">
+            <Border.OpacityTransition>
+                <ScalarTransition x:Name="BottomHudOpacityTrans" Duration="0:0:0.22" />
+            </Border.OpacityTransition>
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Button
+                    x:Name="PrevSlideBtn"
+                    Width="34" Height="32" Padding="0" CornerRadius="16"
+                    Background="Transparent" BorderThickness="0"
+                    ToolTipService.ToolTip="Previous slide (Left)"
+                    Click="PrevSlide_Click">
+                    <FontIcon Glyph="&#xE76B;" FontSize="13" Foreground="White" />
+                </Button>
+
+                <TextBlock
+                    x:Name="SlideCounterText"
+                    Text="1 / 1"
+                    FontFamily="Consolas"
+                    FontSize="13"
+                    Foreground="#F3F3F5"
+                    MinWidth="64"
+                    TextAlignment="Center"
+                    VerticalAlignment="Center" />
+
+                <Button
+                    x:Name="NextSlideBtn"
+                    Width="34" Height="32" Padding="0" CornerRadius="16"
+                    Background="Transparent" BorderThickness="0"
+                    ToolTipService.ToolTip="Next slide (Right / Space)"
+                    Click="NextSlide_Click">
+                    <FontIcon Glyph="&#xE76C;" FontSize="13" Foreground="White" />
+                </Button>
+            </StackPanel>
+        </Border>
+    </Grid>
+</UserControl>

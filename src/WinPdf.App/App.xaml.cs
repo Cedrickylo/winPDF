@@ -1,0 +1,89 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+
+namespace WinPdf.App;
+
+public partial class App : Application
+{
+    private static readonly List<MainWindow> _windows = [];
+    private static readonly Dictionary<string, (MainWindow Source, TabViewItem Tab)> _pendingTransfers = [];
+
+    public App()
+    {
+        InitializeComponent();
+    }
+
+    public static IReadOnlyList<MainWindow> ActiveWindows => _windows;
+    public static MainWindow? CurrentMainWindow => _windows.FirstOrDefault();
+
+    internal static void RegisterWindow(MainWindow window)
+    {
+        if (!_windows.Contains(window))
+            _windows.Add(window);
+    }
+
+    internal static void UnregisterWindow(MainWindow window)
+    {
+        _windows.Remove(window);
+    }
+
+    public static MainWindow? FindWindowForContent(UIElement element)
+    {
+        var root = element.XamlRoot;
+        if (root is not null)
+        {
+            foreach (var w in _windows)
+            {
+                if (w.Content?.XamlRoot == root)
+                    return w;
+            }
+        }
+        return _windows.FirstOrDefault();
+    }
+
+    internal static string RegisterTabTransfer(MainWindow source, TabViewItem tab)
+    {
+        var token = Guid.NewGuid().ToString("N");
+        _pendingTransfers[token] = (source, tab);
+        return token;
+    }
+
+    internal static bool TryConsumeTabTransfer(string token, out MainWindow source, out TabViewItem tab)
+    {
+        if (_pendingTransfers.Remove(token, out var entry))
+        {
+            source = entry.Source;
+            tab = entry.Tab;
+            return true;
+        }
+        source = null!;
+        tab = null!;
+        return false;
+    }
+
+    internal static void ClearTabTransfer(TabViewItem tab)
+    {
+        var key = _pendingTransfers.FirstOrDefault(kv => ReferenceEquals(kv.Value.Tab, tab)).Key;
+        if (key is not null) _pendingTransfers.Remove(key);
+    }
+
+    protected override void OnLaunched(LaunchActivatedEventArgs args)
+    {
+        Services.SystemEffectsService.Initialize();
+        var mainWindow = new MainWindow();
+        mainWindow.Activate();
+
+        var cmdArgs = Environment.GetCommandLineArgs();
+        if (cmdArgs.Length > 1)
+        {
+            var initialFiles = cmdArgs.Skip(1)
+                .Where(p => File.Exists(p) && p.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+
+            if (initialFiles.Length > 0)
+            {
+                _ = mainWindow.OpenFilesAsync(initialFiles);
+            }
+        }
+    }
+}

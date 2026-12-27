@@ -1,0 +1,126 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using WinPdf.App.ViewModels;
+using WinPdf.Core.Services;
+
+namespace WinPdf.App.Views;
+
+public sealed partial class HomeTabView : UserControl
+{
+    private HomeTabViewModel? _viewModel;
+
+    public HomeTabView()
+    {
+        InitializeComponent();
+    }
+
+    public event Action? OpenFileRequested;
+    public event Action? CreatePdfRequested;
+    public event Action? OpenSettingsRequested;
+    public event Action<string>? OpenPathRequested;
+
+    public void Attach(HomeTabViewModel viewModel)
+    {
+        _viewModel = viewModel;
+        RecentListView.ItemsSource = viewModel.RecentFiles;
+        RecentGridView.ItemsSource = viewModel.RecentFiles;
+        viewModel.RecentFiles.CollectionChanged += (_, _) => UpdateHistoryUi();
+        UpdateHistoryUi();
+    }
+
+    private void UpdateHistoryUi()
+    {
+        var count = _viewModel?.RecentFiles.Count ?? 0;
+        var empty = count == 0;
+        var isGrid = _viewModel?.HistoryViewMode == HistoryViewMode.Grid;
+
+        ListViewToggle.IsChecked = !isGrid;
+        GridViewToggle.IsChecked = isGrid;
+        ClearHistoryBtn.IsEnabled = !empty;
+
+        EmptyRecentPanel.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        RecentListView.Visibility = !empty && !isGrid ? Visibility.Visible : Visibility.Collapsed;
+        RecentGridView.Visibility = !empty && isGrid ? Visibility.Visible : Visibility.Collapsed;
+        RecentCountBadge.Text = count == 1 ? "1 file" : $"{count} files";
+    }
+
+    private void OpenPdfButton_Click(object sender, RoutedEventArgs e) => OpenFileRequested?.Invoke();
+
+    private void HomeScroll_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var w = e.NewSize.Width;
+        var narrow = w < 720.0;
+        var compactHero = w < 580.0;
+
+        var padX = compactHero ? 16.0 : 28.0;
+        HomeScroll.Padding = compactHero ? new Thickness(16, 20, 16, 32) : new Thickness(28, 32, 28, 44);
+        HomeContainerGrid.Width = Math.Clamp(w - padX * 2, 280.0, 920.0);
+        HeroEmblemGrid.Visibility = compactHero ? Visibility.Collapsed : Visibility.Visible;
+
+        if (narrow)
+        {
+            RightWorkspaceColumn.Width = new GridLength(0);
+            WorkspaceColumnsGrid.ColumnSpacing = 0;
+            Grid.SetRow(SideWorkspacePanel, 1);
+            Grid.SetColumn(SideWorkspacePanel, 0);
+        }
+        else
+        {
+            RightWorkspaceColumn.Width = new GridLength(1, GridUnitType.Star);
+            WorkspaceColumnsGrid.ColumnSpacing = 20;
+            Grid.SetRow(SideWorkspacePanel, 0);
+            Grid.SetColumn(SideWorkspacePanel, 1);
+        }
+    }
+
+    private void CreatePdfButton_Click(object sender, RoutedEventArgs e) => CreatePdfRequested?.Invoke();
+
+    private void SettingsButton_Click(object sender, RoutedEventArgs e) => OpenSettingsRequested?.Invoke();
+
+    private void RecentListView_ItemClick(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is RecentFileEntry entry)
+        {
+            OpenPathRequested?.Invoke(entry.FilePath);
+        }
+    }
+
+    private void ListViewToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel is null) return;
+        _viewModel.HistoryViewMode = HistoryViewMode.List;
+        UpdateHistoryUi();
+    }
+
+    private void GridViewToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel is null) return;
+        _viewModel.HistoryViewMode = HistoryViewMode.Grid;
+        UpdateHistoryUi();
+    }
+
+    private void RemoveRecentItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel is null || sender is not Button btn || btn.Tag is not string path) return;
+        _viewModel.RemoveRecent(path);
+    }
+
+    private async void ClearHistoryBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_viewModel is null || _viewModel.RecentFiles.Count == 0 || XamlRoot is null) return;
+        var dialog = new ContentDialog
+        {
+            Title = "Clear recent history?",
+            Content = "This clears the list of recent documents in WinPDF. Your PDF files on disk will not be deleted.",
+            PrimaryButtonText = "Clear history",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = XamlRoot
+        };
+
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            _viewModel.ClearRecent();
+        }
+    }
+}

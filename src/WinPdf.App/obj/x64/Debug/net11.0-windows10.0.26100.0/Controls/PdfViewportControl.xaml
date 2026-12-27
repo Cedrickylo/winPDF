@@ -1,0 +1,50 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="WinPdf.App.Controls.PdfViewportControl"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <Grid x:ConnectionId='2' x:Name="RootGrid" Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}">
+        <!-- Standard Paged Canvas (Single / Double / Cover, Vertical or Horizontal scroll) -->
+        <ScrollViewer x:ConnectionId='3'
+            x:Name="ViewportScroll"
+            ZoomMode="Enabled"
+            MinZoomFactor="0.25"
+            MaxZoomFactor="5.0"
+            HorizontalScrollMode="Auto"
+            VerticalScrollMode="Auto"
+            HorizontalScrollBarVisibility="Auto"
+            VerticalScrollBarVisibility="Auto"
+            IsHorizontalRailEnabled="False"
+            IsVerticalRailEnabled="False"
+                                                    
+                                                    
+                                                                    
+                                                          
+                                                      
+                                                            
+                                                            >
+            <StackPanel x:ConnectionId='6'
+                x:Name="PagesHost"
+                Orientation="Vertical"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                Padding="24,18,24,32"
+                Spacing="14" />
+        </ScrollViewer>
+
+        <!-- Reflow Reading View (clean responsive text flow) -->
+        <ScrollViewer x:ConnectionId='4'
+            x:Name="ReflowScroll"
+            Visibility="Collapsed"
+            VerticalScrollBarVisibility="Auto"
+            Padding="32,24">
+            <StackPanel x:ConnectionId='5'
+                x:Name="ReflowHost"
+                MaxWidth="720"
+                HorizontalAlignment="Center"
+                Spacing="24" />
+        </ScrollViewer>
+    </Grid>
+</UserControl>
+

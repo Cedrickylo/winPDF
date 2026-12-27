@@ -1,0 +1,10 @@
+App.xbf
+Controls\CameraCaptureDialog.xbf
+Controls\CreatePdfDialog.xbf
+Controls\PdfViewportControl.xbf
+Controls\SlideshowOverlayControl.xbf
+MainWindow.xbf
+Styles\FluentTokens.xbf
+Views\DocumentTabView.xbf
+Views\HomeTabView.xbf
+Views\SettingsTabView.xbf

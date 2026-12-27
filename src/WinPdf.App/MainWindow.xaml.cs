@@ -1,0 +1,1052 @@
+using System.ComponentModel;
+using System.Numerics;
+using System.Runtime.InteropServices;
+using Microsoft.UI.Input;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Graphics;
+using Windows.Storage;
+using Windows.Storage.Pickers;
+using Windows.System;
+using WinPdf.App.Controls;
+using WinPdf.App.Services;
+using WinPdf.App.ViewModels;
+using WinPdf.App.Views;
+using WinPdf.Core.Models;
+using WinPdf.Core.Rendering;
+using WinPdf.Core.Services;
+using WinRT.Interop;
+
+namespace WinPdf.App;
+
+public sealed partial class MainWindow : Window
+{
+    private const int SW_MINIMIZE = 6;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT
+    {
+        public int X;
+        public int Y;
+    }
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetCursorPos(out POINT lpPoint);
+
+    private readonly HomeTabViewModel _homeVm;
+    private readonly HomeTabView _homeView;
+    private readonly SettingsTabView _settingsView;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _fsHideTimer;
+
+    private bool _isHomeSelected = true;
+    private bool _isSettingsOpen;
+    private TabViewItem? _lastSelectedDocTab;
+    private bool _isCompactWindow;
+    private bool _isSlideshowActive;
+    private bool _wasFullScreenBeforeSlideshow;
+    private bool _allowClose;
+    private bool _closingPromptActive;
+
+    public bool IsFullScreen => AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen;
+
+    public MainWindow(TabViewItem? initialTransferredTab = null)
+    {
+        InitializeComponent();
+        App.RegisterWindow(this);
+
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(TitleBarDragRegion);
+        ApplySystemThemeAndEffects();
+        SystemEffectsService.PreferencesChanged += OnSystemPreferencesChanged;
+
+        AppWindow.Resize(new SizeInt32(1360, 880));
+        if (AppWindow.Presenter is OverlappedPresenter overlapped)
+        {
+            overlapped.PreferredMinimumWidth = 560;
+            overlapped.PreferredMinimumHeight = 440;
+        }
+        AppWindow.Closing += AppWindow_Closing;
+        Closed += MainWindow_Closed;
+
+        _fsHideTimer = DispatcherQueue.CreateTimer();
+        _fsHideTimer.Interval = TimeSpan.FromMilliseconds(380);
+        _fsHideTimer.IsRepeating = false;
+        _fsHideTimer.Tick += (_, _) =>
+        {
+            if (IsFullScreen)
+                SetFullScreenCaptionVisible(false);
+        };
+
+        _homeVm = new HomeTabViewModel();
+        _homeView = new HomeTabView();
+        _homeView.Attach(_homeVm);
+        _homeView.OpenFileRequested += () => _ = PickAndOpenFilesAsync();
+        _homeView.CreatePdfRequested += () => _ = ShowCreatePdfDialogAsync();
+        _homeView.OpenPathRequested += path => _ = OpenFileAsync(path);
+        _homeView.OpenSettingsRequested += ShowSettingsView;
+        HomeViewHost.Children.Add(_homeView);
+
+        _settingsView = new SettingsTabView();
+        _settingsView.HistoryCleared += () => _homeVm.RefreshRecent();
+        SettingsViewHost.Children.Add(_settingsView);
+
+        if (initialTransferredTab is not null)
+        {
+            AttachTransferredTab(initialTransferredTab);
+        }
+        else
+        {
+            SelectHomeTab();
+        }
+    }
+
+    private void OnSystemPreferencesChanged()
+    {
+        DispatcherQueue.TryEnqueue(ApplySystemThemeAndEffects);
+    }
+
+    private void ApplySystemThemeAndEffects()
+    {
+        SystemEffectsService.ApplyToWindow(this, RootLayout);
+        SystemEffectsService.ApplyToFlyout(AddTabFlyout);
+
+        var durFast = SystemEffectsService.TransitionDuration(160);
+        HomeOpacityTrans.Duration = durFast;
+        SettingsOpacityTrans.Duration = durFast;
+        FsOverlayOpacityTrans.Duration = SystemEffectsService.TransitionDuration(180);
+        FsOverlaySlideTrans.Duration = SystemEffectsService.TransitionDuration(200);
+        SlideshowOverlay.RefreshAnimationSettings();
+    }
+
+    private void RootLayout_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var compact = e.NewSize.Width < 740.0;
+        if (compact != _isCompactWindow)
+        {
+            _isCompactWindow = compact;
+            HomeTabText.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+            HomeTabButton.Padding = compact ? new Thickness(10, 0, 10, 0) : new Thickness(12, 0, 12, 0);
+
+            // Narrow document tabs cleanly on small screens so tab strip doesn't collapse to tiny arrows
+            foreach (var tab in MainTabView.TabItems.OfType<TabViewItem>())
+            {
+                tab.MinWidth = compact ? 104 : 176;
+                tab.MaxWidth = compact ? 168 : 240;
+            }
+        }
+    }
+
+    private async void AppWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (_allowClose) return;
+
+        var unsavedTabs = MainTabView.TabItems
+            .OfType<TabViewItem>()
+            .Where(t => t.Tag is DocumentTabViewModel vm && vm.HasUnsavedChanges)
+            .ToList();
+
+        if (unsavedTabs.Count == 0) return;
+
+        args.Cancel = true;
+        if (_closingPromptActive) return;
+        _closingPromptActive = true;
+        try
+        {
+            if (_isSlideshowActive) ExitSlideshow();
+
+            foreach (var tab in unsavedTabs)
+            {
+                MainTabView.SelectedItem = tab;
+                SelectDocumentTabVisual();
+                var canClose = await ConfirmCloseTabIfDirtyAsync(tab);
+                if (!canClose) return;
+            }
+
+            _allowClose = true;
+            Close();
+        }
+        finally
+        {
+            _closingPromptActive = false;
+        }
+    }
+
+    private void MainWindow_Closed(object sender, WindowEventArgs args)
+    {
+        SystemEffectsService.PreferencesChanged -= OnSystemPreferencesChanged;
+        _fsHideTimer.Stop();
+        if (_isSlideshowActive) SlideshowOverlay.Stop();
+
+        foreach (var item in MainTabView.TabItems.OfType<TabViewItem>().ToArray())
+            DisposeTabResources(item);
+
+        App.UnregisterWindow(this);
+    }
+
+    // Permanent Far-Left Home Tab + Inline Settings Overlay (no redundant Settings tab!)
+    private void SelectHomeTab()
+    {
+        _isHomeSelected = true;
+        _isSettingsOpen = false;
+        MainTabView.SelectedIndex = -1;
+        HomeTabButton.IsChecked = true;
+        TitleBarSettingsButton.IsChecked = false;
+
+        _homeVm.RefreshRecent();
+        SettingsViewHost.Opacity = 0.0;
+        SettingsViewHost.Visibility = Visibility.Collapsed;
+        HomeViewHost.Visibility = Visibility.Visible;
+        HomeViewHost.Opacity = 1.0;
+        SetTabContentPresenterVisible(false);
+        Title = "WinPDF";
+    }
+
+    private void SelectDocumentTabVisual()
+    {
+        _isHomeSelected = false;
+        _isSettingsOpen = false;
+        HomeTabButton.IsChecked = false;
+        TitleBarSettingsButton.IsChecked = false;
+
+        HomeViewHost.Opacity = 0.0;
+        HomeViewHost.Visibility = Visibility.Collapsed;
+        SettingsViewHost.Opacity = 0.0;
+        SettingsViewHost.Visibility = Visibility.Collapsed;
+        SetTabContentPresenterVisible(true);
+    }
+
+    public void ShowSettingsView()
+    {
+        if (MainTabView.SelectedItem is TabViewItem currentDoc)
+            _lastSelectedDocTab = currentDoc;
+
+        _isSettingsOpen = true;
+        _isHomeSelected = false;
+        MainTabView.SelectedIndex = -1;
+        HomeTabButton.IsChecked = false;
+        TitleBarSettingsButton.IsChecked = true;
+
+        _settingsView.Refresh();
+        HomeViewHost.Opacity = 0.0;
+        HomeViewHost.Visibility = Visibility.Collapsed;
+        SetTabContentPresenterVisible(false);
+        SettingsViewHost.Visibility = Visibility.Visible;
+        SettingsViewHost.Opacity = 1.0;
+        Title = "Settings — WinPDF";
+    }
+
+    private void CloseSettingsView()
+    {
+        if (!_isSettingsOpen) return;
+        if (_lastSelectedDocTab is not null && MainTabView.TabItems.Contains(_lastSelectedDocTab))
+        {
+            MainTabView.SelectedItem = _lastSelectedDocTab;
+            SelectDocumentTabVisual();
+        }
+        else
+        {
+            SelectHomeTab();
+        }
+    }
+
+    private void SettingsToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isSettingsOpen) CloseSettingsView();
+        else ShowSettingsView();
+    }
+
+    private void HomeTabButton_Click(object sender, RoutedEventArgs e) => SelectHomeTab();
+
+    private void SetTabContentPresenterVisible(bool visible)
+    {
+        var presenter = FindDescendantByName(MainTabView, "TabContentPresenter");
+        if (presenter is not null)
+            presenter.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // Slideshow Mode
+    public void StartSlideshow()
+    {
+        var docVm = !_isHomeSelected && !_isSettingsOpen
+            ? (MainTabView.SelectedItem as TabViewItem)?.Tag as DocumentTabViewModel
+            : null;
+        if (docVm is null) return;
+
+        _wasFullScreenBeforeSlideshow = IsFullScreen;
+        _isSlideshowActive = true;
+
+        FullScreenHoverSensor.Visibility = Visibility.Collapsed;
+        SetFullScreenCaptionVisible(false);
+
+        if (!IsFullScreen)
+            AppWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
+
+        SlideshowOverlay.Visibility = Visibility.Visible;
+        SlideshowOverlay.Start(docVm);
+    }
+
+    public void ExitSlideshow()
+    {
+        if (!_isSlideshowActive) return;
+        _isSlideshowActive = false;
+        SlideshowOverlay.Stop();
+        SlideshowOverlay.Visibility = Visibility.Collapsed;
+
+        if (!_wasFullScreenBeforeSlideshow && IsFullScreen)
+            AppWindow.SetPresenter(AppWindowPresenterKind.Default);
+
+        ApplyFullScreenState();
+    }
+
+    private void SlideshowOverlay_ExitRequested() => ExitSlideshow();
+    private void SlideshowOverlay_CloseWindowRequested() => Close();
+
+    // Normal Full Screen Mode: keeps tabs, toolbar, and nav pane in place; floats only caption buttons on top hover
+    public void ToggleFullScreen()
+    {
+        if (_isSlideshowActive)
+        {
+            ExitSlideshow();
+            return;
+        }
+
+        var enter = !IsFullScreen;
+        AppWindow.SetPresenter(enter ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Default);
+        ApplyFullScreenState();
+    }
+
+    private void SetFullScreenCaptionVisible(bool visible)
+    {
+        FullScreenCaptionOverlay.Opacity = visible ? 1.0 : 0.0;
+        FullScreenCaptionOverlay.Translation = visible ? Vector3.Zero : new Vector3(0, -40, 0);
+        FullScreenCaptionOverlay.IsHitTestVisible = visible;
+    }
+
+    public void ApplyFullScreenState()
+    {
+        if (_isSlideshowActive) return;
+
+        var fs = IsFullScreen;
+        FullScreenHoverSensor.Visibility = fs ? Visibility.Visible : Visibility.Collapsed;
+        if (!fs)
+        {
+            _fsHideTimer.Stop();
+            SetFullScreenCaptionVisible(false);
+        }
+
+        foreach (var tab in MainTabView.TabItems.OfType<TabViewItem>())
+        {
+            if (tab.Content is DocumentTabView docView)
+                docView.UpdateFullScreenIndicator(fs);
+        }
+    }
+
+    private static FrameworkElement? FindDescendantByName(DependencyObject root, string name)
+    {
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is FrameworkElement fe && fe.Name == name)
+                return fe;
+            var found = FindDescendantByName(child, name);
+            if (found is not null) return found;
+        }
+        return null;
+    }
+
+    private void FullScreenHoverSensor_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        if (!IsFullScreen || _isSlideshowActive) return;
+        _fsHideTimer.Stop();
+        SetFullScreenCaptionVisible(true);
+    }
+
+    private void FullScreenCaptionOverlay_PointerEntered(object sender, PointerRoutedEventArgs e) => _fsHideTimer.Stop();
+
+    private void FullScreenCaptionOverlay_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        if (IsFullScreen)
+        {
+            _fsHideTimer.Stop();
+            _fsHideTimer.Start();
+        }
+    }
+
+    private void FsMinimize_Click(object sender, RoutedEventArgs e) => ShowWindow(WindowNative.GetWindowHandle(this), SW_MINIMIZE);
+    private void FsExitFullScreen_Click(object sender, RoutedEventArgs e) => ToggleFullScreen();
+    private void FsCloseWindow_Click(object sender, RoutedEventArgs e) => Close();
+
+    // Open & Create PDF
+    public async Task PickAndOpenFilesAsync()
+    {
+        var picker = new FileOpenPicker
+        {
+            ViewMode = PickerViewMode.List,
+            SuggestedStartLocation = PickerLocationId.DocumentsLibrary
+        };
+        picker.FileTypeFilter.Add(".pdf");
+
+        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+        var files = await picker.PickMultipleFilesAsync();
+        if (files is null || files.Count == 0) return;
+
+        await OpenFilesAsync(files.Select(f => f.Path));
+    }
+
+    public async Task ShowCreatePdfDialogAsync()
+    {
+        if (RootLayout.XamlRoot is null) return;
+
+        string? capturedImagePath = null;
+        string? carriedTitle = null;
+
+        while (true)
+        {
+            var dialog = new CreatePdfDialog(this, capturedImagePath, carriedTitle)
+            {
+                XamlRoot = RootLayout.XamlRoot,
+                RequestedTheme = SystemEffectsService.EffectiveTheme
+            };
+
+            await dialog.ShowAsync();
+
+            if (dialog.TakePhotoRequested)
+            {
+                carriedTitle = dialog.SelectedImageTitle;
+                var camDialog = new CameraCaptureDialog
+                {
+                    XamlRoot = RootLayout.XamlRoot,
+                    RequestedTheme = SystemEffectsService.EffectiveTheme
+                };
+                await camDialog.ShowAsync();
+                if (!string.IsNullOrWhiteSpace(camDialog.CapturedPhotoPath))
+                    capturedImagePath = camDialog.CapturedPhotoPath;
+                continue;
+            }
+
+            if (!dialog.IsConfirmed) return;
+
+            try
+            {
+                CreatedDraftResult draft;
+                if (dialog.CreateFromImage && !string.IsNullOrWhiteSpace(dialog.SelectedImagePath))
+                {
+                    draft = await PdfCreatorService.CreateFromImageDraftAsync(dialog.SelectedImagePath, dialog.SelectedImageTitle);
+                }
+                else
+                {
+                    var opts = dialog.GetBlankOptions();
+                    draft = await Task.Run(() => PdfCreatorService.CreateBlankDraft(opts));
+                }
+
+                await OpenDraftFileAsync(draft.CacheFilePath, draft.DisplayTitle);
+            }
+            catch (Exception ex)
+            {
+                await ShowErrorDialogAsync("Could not create PDF", ex.Message);
+            }
+            return;
+        }
+    }
+
+    public async Task OpenFilesAsync(IEnumerable<string> filePaths)
+    {
+        foreach (var path in filePaths)
+            await OpenFileAsync(path);
+    }
+
+    private async Task OpenDraftFileAsync(string cachePath, string displayTitle)
+    {
+        var session = await PdfiumDocumentSession.OpenAsync(cachePath);
+        var docVm = new DocumentTabViewModel(session, isUnsavedDraft: true, displayTitle: displayTitle);
+        CreateAndSelectDocumentTab(docVm);
+    }
+
+    public async Task OpenFileAsync(string filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return;
+
+        foreach (var existing in MainTabView.TabItems.OfType<TabViewItem>())
+        {
+            if (existing.Tag is DocumentTabViewModel existingDoc &&
+                !existingDoc.IsUnsavedDraft &&
+                string.Equals(existingDoc.ActiveFilePath, filePath, StringComparison.OrdinalIgnoreCase))
+            {
+                MainTabView.SelectedItem = existing;
+                SelectDocumentTabVisual();
+                return;
+            }
+        }
+
+        string? password = null;
+        while (true)
+        {
+            try
+            {
+                var session = await PdfiumDocumentSession.OpenAsync(filePath, password);
+                RecentFilesStore.Record(filePath, session.PageCount);
+                _homeVm.RefreshRecent();
+
+                var docVm = new DocumentTabViewModel(session, isUnsavedDraft: false, displayTitle: session.Info.FileName);
+                CreateAndSelectDocumentTab(docVm);
+                return;
+            }
+            catch (PdfPasswordRequiredException)
+            {
+                password = await PromptForPasswordAsync(Path.GetFileName(filePath));
+                if (password is null) return;
+            }
+            catch (Exception ex)
+            {
+                await ShowErrorDialogAsync("Could not open PDF", ex.Message);
+                return;
+            }
+        }
+    }
+
+    private void CreateAndSelectDocumentTab(DocumentTabViewModel docVm)
+    {
+        var docView = new DocumentTabView();
+        docView.Attach(docVm);
+
+        var tab = new TabViewItem
+        {
+            Header = docVm.Header,
+            IconSource = new FontIconSource { Glyph = docVm.IconGlyph },
+            MinWidth = _isCompactWindow ? 104 : 176,
+            MaxWidth = _isCompactWindow ? 168 : 240,
+            Content = docView,
+            Tag = docVm
+        };
+
+        WireTabEvents(tab, docView, docVm);
+        MainTabView.TabItems.Add(tab);
+        MainTabView.SelectedItem = tab;
+        _lastSelectedDocTab = tab;
+        SelectDocumentTabVisual();
+        ApplyFullScreenState();
+    }
+
+    private void WireTabEvents(TabViewItem tab, DocumentTabView docView, DocumentTabViewModel docVm)
+    {
+        ToolTipService.SetToolTip(tab, docVm.IsUnsavedDraft ? $"{docVm.DisplayTitle} (Unsaved draft)" : docVm.ActiveFilePath);
+
+        docVm.PropertyChanged += OnDocVmHeaderChanged;
+
+        void OnDocVmHeaderChanged(object? s, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(DocumentTabViewModel.Header))
+            {
+                tab.Header = docVm.Header;
+                ToolTipService.SetToolTip(tab, docVm.IsUnsavedDraft ? $"{docVm.DisplayTitle} (Unsaved draft)" : docVm.ActiveFilePath);
+                if (ReferenceEquals(MainTabView.SelectedItem, tab))
+                    Title = $"{docVm.Header} — WinPDF";
+            }
+        }
+
+        tab.PointerPressed -= TabItem_PointerPressed;
+        tab.PointerPressed += TabItem_PointerPressed;
+
+        docView.SaveAsRequested += vm => _ = SaveDocumentAsAsync(vm);
+        docView.DeleteDraftRequested += vm => _ = DeleteDraftTabAsync(vm);
+        docView.ToggleFullScreenRequested += ToggleFullScreen;
+        docView.StartSlideshowRequested += StartSlideshow;
+        docView.OpenSettingsRequested += ShowSettingsView;
+    }
+
+    internal void AttachTransferredTab(TabViewItem tab)
+    {
+        if (tab.Content is DocumentTabView oldView && tab.Tag is DocumentTabViewModel docVm)
+        {
+            var freshView = new DocumentTabView();
+            oldView.Detach();
+            freshView.Attach(docVm);
+            tab.Content = freshView;
+            WireTabEvents(tab, freshView, docVm);
+        }
+
+        tab.MinWidth = _isCompactWindow ? 104 : 176;
+        tab.MaxWidth = _isCompactWindow ? 168 : 240;
+
+        MainTabView.TabItems.Add(tab);
+        MainTabView.SelectedItem = tab;
+        _lastSelectedDocTab = tab;
+        SelectDocumentTabVisual();
+        ApplyFullScreenState();
+    }
+
+    // Save / Save As / Draft Deletion
+    public async Task<bool> SaveDocumentAsync(DocumentTabViewModel docVm)
+    {
+        if (docVm.IsUnsavedDraft || string.IsNullOrWhiteSpace(docVm.SavedFilePath))
+            return await SaveDocumentAsAsync(docVm);
+
+        try
+        {
+            await docVm.SaveToPathAsync(docVm.SavedFilePath);
+            _homeVm.RefreshRecent();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            await ShowErrorDialogAsync("Could not save PDF", ex.Message);
+            return false;
+        }
+    }
+
+    public async Task<bool> SaveDocumentAsAsync(DocumentTabViewModel docVm)
+    {
+        var picker = new FileSavePicker
+        {
+            SuggestedStartLocation = PickerLocationId.DocumentsLibrary,
+            SuggestedFileName = Path.GetFileNameWithoutExtension(docVm.DisplayTitle)
+        };
+        picker.FileTypeChoices.Add("PDF Document", [".pdf"]);
+
+        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+        var file = await picker.PickSaveFileAsync();
+        if (file is null) return false;
+
+        try
+        {
+            await docVm.SaveToPathAsync(file.Path);
+            _homeVm.RefreshRecent();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            await ShowErrorDialogAsync("Could not save PDF", ex.Message);
+            return false;
+        }
+    }
+
+    private async Task DeleteDraftTabAsync(DocumentTabViewModel docVm)
+    {
+        if (RootLayout.XamlRoot is null) return;
+        var dlg = new ContentDialog
+        {
+            Title = $"Delete draft \"{docVm.DisplayTitle}\"?",
+            Content = "This unsaved PDF draft will be permanently removed from cache.",
+            PrimaryButtonText = "Delete draft",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = RootLayout.XamlRoot,
+            RequestedTheme = SystemEffectsService.EffectiveTheme
+        };
+
+        if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
+
+        var tab = MainTabView.TabItems.OfType<TabViewItem>().FirstOrDefault(t => ReferenceEquals(t.Tag, docVm));
+        if (tab is not null)
+            ForceCloseTab(tab);
+    }
+
+    private async Task<bool> ConfirmCloseTabIfDirtyAsync(TabViewItem tab)
+    {
+        if (tab.Tag is not DocumentTabViewModel docVm || !docVm.HasUnsavedChanges)
+            return true;
+
+        if (RootLayout.XamlRoot is null) return true;
+
+        var dlg = new ContentDialog
+        {
+            Title = $"Save changes to \"{docVm.DisplayTitle}\"?",
+            Content = docVm.IsUnsavedDraft
+                ? "This new PDF is only stored in temporary cache. Save it before closing or discard the draft."
+                : "You have unsaved form or comment edits. Save before closing?",
+            PrimaryButtonText = "Save",
+            SecondaryButtonText = "Don't Save",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = RootLayout.XamlRoot,
+            RequestedTheme = SystemEffectsService.EffectiveTheme
+        };
+
+        var result = await dlg.ShowAsync();
+        if (result == ContentDialogResult.Primary)
+            return await SaveDocumentAsync(docVm);
+        return result == ContentDialogResult.Secondary;
+    }
+
+    private async Task RequestCloseTabAsync(TabViewItem tab)
+    {
+        if (!await ConfirmCloseTabIfDirtyAsync(tab)) return;
+        ForceCloseTab(tab);
+    }
+
+    private void ForceCloseTab(TabViewItem tab)
+    {
+        if (ReferenceEquals(tab, _lastSelectedDocTab))
+            _lastSelectedDocTab = null;
+
+        MainTabView.TabItems.Remove(tab);
+        DisposeTabResources(tab);
+
+        if (MainTabView.TabItems.Count == 0 && !_isSettingsOpen)
+            SelectHomeTab();
+    }
+
+    private static void DisposeTabResources(TabViewItem tab)
+    {
+        if (tab.Content is DocumentTabView docView)
+            docView.Detach();
+        if (tab.Tag is IDisposable disposable)
+            disposable.Dispose();
+        tab.Content = null;
+        tab.Tag = null;
+    }
+
+    private void TabItem_PointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is TabViewItem tab &&
+            e.GetCurrentPoint(tab).Properties.IsMiddleButtonPressed)
+        {
+            _ = RequestCloseTabAsync(tab);
+            e.Handled = true;
+        }
+    }
+
+    private void MainTabView_TabCloseRequested(TabView sender, TabViewTabCloseRequestedEventArgs args)
+    {
+        _ = RequestCloseTabAsync(args.Tab);
+    }
+
+    private void MainTabView_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (MainTabView.SelectedItem is TabViewItem tab && tab.Tag is DocumentTabViewModel doc)
+        {
+            _lastSelectedDocTab = tab;
+            SelectDocumentTabVisual();
+            Title = $"{doc.Header} — WinPDF";
+        }
+        else if (MainTabView.TabItems.Count == 0 && !_isSettingsOpen)
+        {
+            SelectHomeTab();
+        }
+    }
+
+    // Explorer-Style Multi-Window Tab Docking + Single-Tab Window Move
+    private void MainTabView_TabDragStarting(TabView sender, TabViewTabDragStartingEventArgs args)
+    {
+        var token = App.RegisterTabTransfer(this, args.Tab);
+        args.Data.Properties["WinPdfTabToken"] = token;
+        args.Data.RequestedOperation = DataPackageOperation.Move;
+    }
+
+    private void MainTabView_TabDroppedOutside(TabView sender, TabViewTabDroppedOutsideEventArgs args)
+    {
+        var tab = args.Tab;
+        App.ClearTabTransfer(tab);
+        if (!MainTabView.TabItems.Contains(tab)) return;
+
+        GetCursorPos(out var cursor);
+
+        var targetWindow = FindOtherWindowAtScreenPoint(cursor.X, cursor.Y);
+        if (targetWindow is not null)
+        {
+            TransferTabToWindow(tab, targetWindow);
+            return;
+        }
+
+        if (MainTabView.TabItems.Count <= 1)
+        {
+            if (IsFullScreen) ToggleFullScreen();
+            AppWindow.Move(new PointInt32(Math.Max(0, cursor.X - 200), Math.Max(0, cursor.Y - 20)));
+            return;
+        }
+
+        MainTabView.TabItems.Remove(tab);
+        if (MainTabView.TabItems.Count == 0)
+            SelectHomeTab();
+
+        var newWindow = new MainWindow(initialTransferredTab: tab);
+        newWindow.AppWindow.Move(new PointInt32(Math.Max(0, cursor.X - 200), Math.Max(0, cursor.Y - 20)));
+        newWindow.Activate();
+    }
+
+    private MainWindow? FindOtherWindowAtScreenPoint(int screenX, int screenY)
+    {
+        foreach (var w in App.ActiveWindows)
+        {
+            if (ReferenceEquals(w, this)) continue;
+            var pos = w.AppWindow.Position;
+            var sz = w.AppWindow.Size;
+            if (screenX >= pos.X && screenX <= pos.X + sz.Width &&
+                screenY >= pos.Y && screenY <= pos.Y + sz.Height)
+            {
+                return w;
+            }
+        }
+        return null;
+    }
+
+    private void TransferTabToWindow(TabViewItem tab, MainWindow targetWindow)
+    {
+        MainTabView.TabItems.Remove(tab);
+        targetWindow.AttachTransferredTab(tab);
+        targetWindow.Activate();
+
+        if (MainTabView.TabItems.Count == 0)
+        {
+            if (App.ActiveWindows.Count > 1)
+            {
+                _allowClose = true;
+                Close();
+            }
+            else
+            {
+                SelectHomeTab();
+            }
+        }
+    }
+
+    private void MainTabView_TabStripDragOver(object sender, DragEventArgs e)
+    {
+        if (e.DataView.Properties.ContainsKey("WinPdfTabToken"))
+            e.AcceptedOperation = DataPackageOperation.Move;
+    }
+
+    private void MainTabView_TabStripDrop(object sender, DragEventArgs e)
+    {
+        if (e.DataView.Properties.TryGetValue("WinPdfTabToken", out var obj) && obj is string token &&
+            App.TryConsumeTabTransfer(token, out var sourceWindow, out var tab))
+        {
+            if (ReferenceEquals(sourceWindow, this)) return;
+            sourceWindow.TransferTabToWindow(tab, this);
+        }
+    }
+
+    // '+' Menu Flyout with live Mica/MicaAlt/Acrylic backdrop
+    private void AddTabFlyout_Opening(object sender, object e)
+    {
+        SystemEffectsService.ApplyToFlyout(AddTabFlyout);
+        RecentFilesSubMenu.Items.Clear();
+        var recent = RecentFilesStore.Load();
+        if (recent.Count == 0)
+        {
+            RecentFilesSubMenu.Items.Add(new MenuFlyoutItem { Text = "No recent files", IsEnabled = false });
+            return;
+        }
+
+        foreach (var entry in recent.Take(8))
+        {
+            var item = new MenuFlyoutItem
+            {
+                Text = entry.FileName,
+                Icon = new FontIcon { Glyph = "\uEA90" }
+            };
+            ToolTipService.SetToolTip(item, entry.FilePath);
+            var targetPath = entry.FilePath;
+            item.Click += (_, _) => _ = OpenFileAsync(targetPath);
+            RecentFilesSubMenu.Items.Add(item);
+        }
+    }
+
+    private void OpenFileMenu_Click(object sender, RoutedEventArgs e) => _ = PickAndOpenFilesAsync();
+    private void CreatePdfMenu_Click(object sender, RoutedEventArgs e) => _ = ShowCreatePdfDialogAsync();
+
+    private void NewWindowMenu_Click(object sender, RoutedEventArgs e)
+    {
+        var w = new MainWindow();
+        w.Activate();
+    }
+
+    // Drag & Drop PDFs onto Window
+    private void RootLayout_DragOver(object sender, DragEventArgs e)
+    {
+        if (e.DataView.Contains(StandardDataFormats.StorageItems))
+            e.AcceptedOperation = DataPackageOperation.Copy;
+    }
+
+    private async void RootLayout_Drop(object sender, DragEventArgs e)
+    {
+        if (!e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        var items = await e.DataView.GetStorageItemsAsync();
+        var pdfs = items
+            .OfType<StorageFile>()
+            .Where(f => string.Equals(f.FileType, ".pdf", StringComparison.OrdinalIgnoreCase))
+            .Select(f => f.Path)
+            .ToArray();
+
+        if (pdfs.Length > 0)
+            await OpenFilesAsync(pdfs);
+    }
+
+    // Keyboard shortcuts: Slideshow nav + Ctrl+Tab skipping Home & Settings
+    private void RootLayout_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (_isSlideshowActive)
+        {
+            if (SlideshowOverlay.HandleKeyDown(e.Key))
+                e.Handled = true;
+            return;
+        }
+
+        if (e.Key != VirtualKey.Tab) return;
+
+        var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
+            .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        if (!ctrl) return;
+
+        var docTabs = MainTabView.TabItems.OfType<TabViewItem>().ToList();
+        if (docTabs.Count == 0)
+        {
+            e.Handled = true;
+            return;
+        }
+
+        var shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
+            .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+
+        var currentIdx = MainTabView.SelectedItem is TabViewItem current ? docTabs.IndexOf(current) : -1;
+        int nextIdx = currentIdx < 0
+            ? (shift ? docTabs.Count - 1 : 0)
+            : (currentIdx + (shift ? -1 : 1) + docTabs.Count) % docTabs.Count;
+
+        MainTabView.SelectedItem = docTabs[nextIdx];
+        SelectDocumentTabVisual();
+        e.Handled = true;
+    }
+
+    private void RootLayout_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (_isSlideshowActive) return;
+
+        if (e.Key == VirtualKey.F5)
+        {
+            StartSlideshow();
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key == VirtualKey.F11)
+        {
+            ToggleFullScreen();
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key == VirtualKey.Escape)
+        {
+            if (IsFullScreen)
+            {
+                ToggleFullScreen();
+                e.Handled = true;
+                return;
+            }
+            if (_isSettingsOpen)
+            {
+                CloseSettingsView();
+                e.Handled = true;
+                return;
+            }
+        }
+
+        var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
+            .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        if (!ctrl) return;
+
+        var activeTab = MainTabView.SelectedItem as TabViewItem;
+        var activeDocView = !_isHomeSelected && !_isSettingsOpen ? activeTab?.Content as DocumentTabView : null;
+        var activeDocVm = !_isHomeSelected && !_isSettingsOpen ? activeTab?.Tag as DocumentTabViewModel : null;
+
+        switch (e.Key)
+        {
+            case (VirtualKey)188: // Ctrl+,
+                if (_isSettingsOpen) CloseSettingsView();
+                else ShowSettingsView();
+                e.Handled = true;
+                break;
+            case VirtualKey.O:
+                _ = PickAndOpenFilesAsync();
+                e.Handled = true;
+                break;
+            case VirtualKey.N:
+                _ = ShowCreatePdfDialogAsync();
+                e.Handled = true;
+                break;
+            case VirtualKey.S:
+                if (activeDocVm is not null)
+                {
+                    _ = SaveDocumentAsync(activeDocVm);
+                    e.Handled = true;
+                }
+                break;
+            case VirtualKey.P:
+                if (activeDocView is not null)
+                {
+                    _ = activeDocView.PrintDocumentAsync(this);
+                    e.Handled = true;
+                }
+                break;
+            case VirtualKey.W:
+                if (!_isHomeSelected && !_isSettingsOpen && activeTab is not null)
+                {
+                    _ = RequestCloseTabAsync(activeTab);
+                    e.Handled = true;
+                }
+                break;
+            case VirtualKey.F:
+                activeDocView?.OpenAndFocusSearch();
+                e.Handled = true;
+                break;
+            case (VirtualKey)187:
+            case VirtualKey.Add:
+                activeDocView?.ZoomIn();
+                e.Handled = true;
+                break;
+            case (VirtualKey)189:
+            case VirtualKey.Subtract:
+                activeDocView?.ZoomOut();
+                e.Handled = true;
+                break;
+            case VirtualKey.Number0:
+            case VirtualKey.NumberPad0:
+                activeDocView?.ResetZoom();
+                e.Handled = true;
+                break;
+        }
+    }
+
+    private async Task<string?> PromptForPasswordAsync(string fileName)
+    {
+        var box = new PasswordBox { PlaceholderText = "Enter document password" };
+        var dialog = new ContentDialog
+        {
+            Title = $"Password required — {fileName}",
+            Content = box,
+            PrimaryButtonText = "Unlock",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = RootLayout.XamlRoot,
+            RequestedTheme = SystemEffectsService.EffectiveTheme
+        };
+
+        var result = await dialog.ShowAsync();
+        return result == ContentDialogResult.Primary ? box.Password : null;
+    }
+
+    private async Task ShowErrorDialogAsync(string title, string message)
+    {
+        if (RootLayout.XamlRoot is null) return;
+        var dialog = new ContentDialog
+        {
+            Title = title,
+            Content = message,
+            CloseButtonText = "OK",
+            XamlRoot = RootLayout.XamlRoot,
+            RequestedTheme = SystemEffectsService.EffectiveTheme
+        };
+        await dialog.ShowAsync();
+    }
+}

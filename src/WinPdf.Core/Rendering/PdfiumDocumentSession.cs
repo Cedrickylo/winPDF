@@ -1,0 +1,672 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using WinPdf.Core.Interop;
+using WinPdf.Core.Models;
+
+namespace WinPdf.Core.Rendering;
+
+/// <summary>
+/// Thread-safe PDFium document session for rendering, text extraction, search, bookmarks, and reading existing annotations.
+/// Releases native handles deterministically on disposal.
+/// </summary>
+public sealed class PdfiumDocumentSession : IDisposable
+{
+    private IntPtr _docHandle;
+    private bool _disposed;
+
+    private PdfiumDocumentSession(IntPtr docHandle, PdfDocumentInfo info, IReadOnlyList<PdfPageInfo> pages)
+    {
+        _docHandle = docHandle;
+        Info = info;
+        Pages = pages;
+    }
+
+    public PdfDocumentInfo Info { get; }
+    public IReadOnlyList<PdfPageInfo> Pages { get; }
+    public int PageCount => Pages.Count;
+
+    public static Task<PdfiumDocumentSession> OpenAsync(string filePath, string? password = null, CancellationToken ct = default)
+    {
+        return Task.Run(() => Open(filePath, password), ct);
+    }
+
+    public static PdfiumDocumentSession Open(string filePath, string? password = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+        if (!File.Exists(filePath))
+            throw new FileNotFoundException("PDF file not found.", filePath);
+
+        PdfiumNative.EnsureInitialized();
+
+        lock (PdfiumNative.SyncRoot)
+        {
+            var doc = PdfiumNative.FPDF_LoadDocument(filePath, password);
+            if (doc == IntPtr.Zero)
+            {
+                var err = PdfiumNative.FPDF_GetLastError();
+                if (err == PdfiumNative.FPDF_ERR_PASSWORD)
+                    throw new PdfPasswordRequiredException(filePath);
+
+                throw new InvalidOperationException($"Failed to open PDF '{Path.GetFileName(filePath)}' (PDFium error {err}).");
+            }
+
+            try
+            {
+                var pageCount = PdfiumNative.FPDF_GetPageCount(doc);
+                var pages = new List<PdfPageInfo>(pageCount);
+                for (var i = 0; i < pageCount; i++)
+                {
+                    if (PdfiumNative.FPDF_GetPageSizeByIndexF(doc, i, out var size) != 0)
+                    {
+                        pages.Add(new PdfPageInfo(i, size.Width, size.Height));
+                    }
+                    else
+                    {
+                        pages.Add(new PdfPageInfo(i, 612f, 792f));
+                    }
+                }
+
+                var title = ReadMetaText(doc, "Title");
+                var author = ReadMetaText(doc, "Author");
+                var fileInfo = new FileInfo(filePath);
+
+                var docInfo = new PdfDocumentInfo(
+                    filePath,
+                    fileInfo.Name,
+                    string.IsNullOrWhiteSpace(title) ? null : title,
+                    string.IsNullOrWhiteSpace(author) ? null : author,
+                    pageCount,
+                    fileInfo.Length);
+
+                return new PdfiumDocumentSession(doc, docInfo, pages);
+            }
+            catch
+            {
+                PdfiumNative.FPDF_CloseDocument(doc);
+                throw;
+            }
+        }
+    }
+
+    public Task<RenderedPageBitmap> RenderPageAsync(
+        int pageIndex,
+        int targetWidthPx,
+        ReadingTheme theme = ReadingTheme.Light,
+        int rotationSteps = 0,
+        CancellationToken ct = default,
+        ReadingColorPalette? customPalette = null,
+        bool cropMargins = false)
+    {
+        return Task.Run(() => RenderPage(pageIndex, targetWidthPx, theme, rotationSteps, ct, customPalette, cropMargins), ct);
+    }
+
+    public unsafe RenderedPageBitmap RenderPage(
+        int pageIndex,
+        int targetWidthPx,
+        ReadingTheme theme = ReadingTheme.Light,
+        int rotationSteps = 0,
+        CancellationToken ct = default,
+        ReadingColorPalette? customPalette = null,
+        bool cropMargins = false)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if ((uint)pageIndex >= (uint)Pages.Count)
+            throw new ArgumentOutOfRangeException(nameof(pageIndex));
+
+        ct.ThrowIfCancellationRequested();
+
+        var palette = customPalette ?? ReadingColorPalette.DefaultCustom;
+        var normRot = ((rotationSteps % 4) + 4) % 4;
+        var pageInfo = Pages[pageIndex];
+        var rotated = (normRot & 1) == 1;
+        var logicalW = rotated ? pageInfo.HeightPoints : pageInfo.WidthPoints;
+        var logicalH = rotated ? pageInfo.WidthPoints : pageInfo.HeightPoints;
+
+        var widthPx = Math.Clamp(targetWidthPx, 32, 4096);
+        var heightPx = Math.Clamp((int)Math.Round(widthPx * (logicalH / Math.Max(1.0, logicalW))), 32, 6144);
+        var stride = widthPx * 4;
+        var byteLength = stride * heightPx;
+
+        var buffer = ArrayPool<byte>.Shared.Rent(byteLength);
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+
+            lock (PdfiumNative.SyncRoot)
+            {
+                ObjectDisposedException.ThrowIf(_disposed || _docHandle == IntPtr.Zero, this);
+
+                var page = PdfiumNative.FPDF_LoadPage(_docHandle, pageIndex);
+                if (page == IntPtr.Zero)
+                    throw new InvalidOperationException($"Failed to load PDF page {pageIndex + 1}.");
+
+                try
+                {
+                    fixed (byte* ptr = buffer)
+                    {
+                        var bmp = PdfiumNative.FPDFBitmap_CreateEx(
+                            widthPx,
+                            heightPx,
+                            PdfiumNative.FPDFBitmap_BGRA,
+                            ptr,
+                            stride);
+
+                        if (bmp == IntPtr.Zero)
+                            throw new OutOfMemoryException($"Failed to allocate PDFium bitmap {widthPx}x{heightPx}.");
+
+                        try
+                        {
+                            PdfiumNative.FPDFBitmap_FillRect(bmp, 0, 0, widthPx, heightPx, 0xFFFFFFFF);
+                            PdfiumNative.FPDF_RenderPageBitmap(
+                                bmp,
+                                page,
+                                0,
+                                0,
+                                widthPx,
+                                heightPx,
+                                normRot,
+                                PdfiumNative.FPDF_ANNOT | PdfiumNative.FPDF_LCD_TEXT);
+                        }
+                        finally
+                        {
+                            PdfiumNative.FPDFBitmap_Destroy(bmp);
+                        }
+                    }
+                }
+                finally
+                {
+                    PdfiumNative.FPDF_ClosePage(page);
+                }
+            }
+
+            ct.ThrowIfCancellationRequested();
+
+            if (cropMargins)
+            {
+                var cropped = CropWhitespaceBgra(buffer, widthPx, heightPx, out var cropW, out var cropH, out var cropByteLen);
+                if (cropped is not null)
+                {
+                    ArrayPool<byte>.Shared.Return(buffer);
+                    buffer = cropped;
+                    widthPx = cropW;
+                    heightPx = cropH;
+                    byteLength = cropByteLen;
+                }
+            }
+
+            if (theme != ReadingTheme.Light)
+            {
+                ApplyReadingTheme(buffer.AsSpan(0, byteLength), theme, palette);
+            }
+
+            return new RenderedPageBitmap(pageIndex, widthPx, heightPx, theme, palette, normRot, cropMargins, buffer, byteLength);
+        }
+        catch
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Detects the tight non-white content bounding box and returns a cropped pooled BGRA buffer with small padding.
+    /// Returns null if the page is blank or already tight.
+    /// </summary>
+    private static byte[]? CropWhitespaceBgra(byte[] src, int w, int h, out int outW, out int outH, out int outByteLen)
+    {
+        outW = w;
+        outH = h;
+        outByteLen = w * h * 4;
+
+        int minX = w, minY = h, maxX = -1, maxY = -1;
+        var stride = w * 4;
+        const int step = 2; // sample every 2px for speed
+
+        for (var y = 0; y < h; y += step)
+        {
+            var row = y * stride;
+            for (var x = 0; x < w; x += step)
+            {
+                var idx = row + x * 4;
+                // Non-white threshold (< 244 on any channel)
+                if (src[idx] < 244 || src[idx + 1] < 244 || src[idx + 2] < 244)
+                {
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
+        }
+
+        if (maxX <= minX || maxY <= minY) return null;
+
+        var padX = Math.Max(8, w / 48);
+        var padY = Math.Max(8, h / 48);
+        minX = Math.Max(0, minX - padX);
+        minY = Math.Max(0, minY - padY);
+        maxX = Math.Min(w - 1, maxX + padX);
+        maxY = Math.Min(h - 1, maxY + padY);
+
+        var cw = maxX - minX + 1;
+        var ch = maxY - minY + 1;
+        if (cw >= w * 0.96 && ch >= h * 0.96) return null;
+        if (cw < 32 || ch < 32) return null;
+
+        var dstStride = cw * 4;
+        var dstLen = dstStride * ch;
+        var dst = ArrayPool<byte>.Shared.Rent(dstLen);
+        for (var row = 0; row < ch; row++)
+        {
+            Buffer.BlockCopy(src, (minY + row) * stride + minX * 4, dst, row * dstStride, dstStride);
+        }
+
+        outW = cw;
+        outH = ch;
+        outByteLen = dstLen;
+        return dst;
+    }
+
+    public Task<IReadOnlyList<PdfBookmarkNode>> GetBookmarksAsync(CancellationToken ct = default)
+    {
+        return Task.Run(() =>
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            lock (PdfiumNative.SyncRoot)
+            {
+                ObjectDisposedException.ThrowIf(_disposed || _docHandle == IntPtr.Zero, this);
+                return ReadBookmarkSiblings(_docHandle, IntPtr.Zero, ct);
+            }
+        }, ct);
+    }
+
+    public Task<IReadOnlyList<PdfAnnotationSummary>> GetAnnotationsAsync(CancellationToken ct = default)
+    {
+        return Task.Run<IReadOnlyList<PdfAnnotationSummary>>(() =>
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var list = new List<PdfAnnotationSummary>();
+
+            for (var pageIndex = 0; pageIndex < Pages.Count; pageIndex++)
+            {
+                ct.ThrowIfCancellationRequested();
+                lock (PdfiumNative.SyncRoot)
+                {
+                    if (_disposed || _docHandle == IntPtr.Zero) return list;
+                    var page = PdfiumNative.FPDF_LoadPage(_docHandle, pageIndex);
+                    if (page == IntPtr.Zero) continue;
+                    try
+                    {
+                        var pageW = Math.Max(1f, PdfiumNative.FPDF_GetPageWidthF(page));
+                        var pageH = Math.Max(1f, PdfiumNative.FPDF_GetPageHeightF(page));
+                        var count = PdfiumNative.FPDFPage_GetAnnotCount(page);
+                        for (var a = 0; a < count; a++)
+                        {
+                            var annot = PdfiumNative.FPDFPage_GetAnnot(page, a);
+                            if (annot == IntPtr.Zero) continue;
+                            try
+                            {
+                                var subtypeId = PdfiumNative.FPDFAnnot_GetSubtype(annot);
+                                // Skip Link (2), Popup (16), Widget (20) boilerplate unless it carries user text
+                                if (subtypeId is 2 or 16 or 20) continue;
+
+                                var subtypeName = MapAnnotSubtype(subtypeId);
+                                var contents = ReadAnnotString(annot, "Contents");
+                                var author = ReadAnnotString(annot, "T");
+
+                                var normRect = new PdfNormalizedRect(0, 0, 0, 0);
+                                if (PdfiumNative.FPDFAnnot_GetRect(annot, out var rf) != 0)
+                                {
+                                    var nx = Math.Clamp(rf.Left / pageW, 0, 1);
+                                    var ny = Math.Clamp((pageH - rf.Top) / pageH, 0, 1);
+                                    var nw = Math.Clamp((rf.Right - rf.Left) / pageW, 0, 1 - nx);
+                                    var nh = Math.Clamp((rf.Top - rf.Bottom) / pageH, 0, 1 - ny);
+                                    normRect = new PdfNormalizedRect(nx, ny, nw, nh);
+                                }
+
+                                uint argb = 0xFFFFD400;
+                                if (PdfiumNative.FPDFAnnot_GetColor(annot, 0, out var r, out var g, out var b, out var alpha) != 0)
+                                {
+                                    argb = ((alpha & 0xFF) << 24) | ((r & 0xFF) << 16) | ((g & 0xFF) << 8) | (b & 0xFF);
+                                }
+
+                                list.Add(new PdfAnnotationSummary(
+                                    pageIndex,
+                                    a,
+                                    subtypeName,
+                                    contents ?? string.Empty,
+                                    string.IsNullOrWhiteSpace(author) ? null : author,
+                                    normRect,
+                                    argb));
+                            }
+                            finally
+                            {
+                                PdfiumNative.FPDFPage_CloseAnnot(annot);
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        PdfiumNative.FPDF_ClosePage(page);
+                    }
+                }
+            }
+
+            return list;
+        }, ct);
+    }
+
+    private static string MapAnnotSubtype(int subtype) => subtype switch
+    {
+        1 => "Note",
+        3 => "Free Text",
+        4 => "Line",
+        5 => "Rectangle",
+        6 => "Ellipse",
+        7 => "Polygon",
+        8 => "Polyline",
+        9 => "Highlight",
+        10 => "Underline",
+        11 => "Squiggly",
+        12 => "Strikethrough",
+        13 => "Stamp",
+        14 => "Caret",
+        15 => "Ink",
+        17 => "Attachment",
+        _ => "Annotation"
+    };
+
+    private static unsafe string? ReadAnnotString(IntPtr annot, string key)
+    {
+        var bytes = PdfiumNative.FPDFAnnot_GetStringValue(annot, key, null, 0);
+        if (bytes <= 2) return null;
+
+        var buf = new byte[bytes];
+        fixed (byte* ptr = buf)
+        {
+            PdfiumNative.FPDFAnnot_GetStringValue(annot, key, ptr, bytes);
+        }
+
+        return System.Text.Encoding.Unicode.GetString(buf, 0, (int)bytes - 2).Trim();
+    }
+
+    public Task<string> ExtractPageTextAsync(int pageIndex, CancellationToken ct = default)
+    {
+        return Task.Run(() =>
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if ((uint)pageIndex >= (uint)Pages.Count)
+                throw new ArgumentOutOfRangeException(nameof(pageIndex));
+
+            lock (PdfiumNative.SyncRoot)
+            {
+                ObjectDisposedException.ThrowIf(_disposed || _docHandle == IntPtr.Zero, this);
+                var page = PdfiumNative.FPDF_LoadPage(_docHandle, pageIndex);
+                if (page == IntPtr.Zero) return string.Empty;
+                try
+                {
+                    var textPage = PdfiumNative.FPDFText_LoadPage(page);
+                    if (textPage == IntPtr.Zero) return string.Empty;
+                    try
+                    {
+                        return ReadTextSlice(textPage, 0, PdfiumNative.FPDFText_CountChars(textPage));
+                    }
+                    finally
+                    {
+                        PdfiumNative.FPDFText_ClosePage(textPage);
+                    }
+                }
+                finally
+                {
+                    PdfiumNative.FPDF_ClosePage(page);
+                }
+            }
+        }, ct);
+    }
+
+    public Task<IReadOnlyList<SearchMatch>> SearchAsync(
+        string query,
+        bool matchCase = false,
+        bool matchWholeWord = false,
+        CancellationToken ct = default)
+    {
+        return Task.Run<IReadOnlyList<SearchMatch>>(() =>
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (string.IsNullOrWhiteSpace(query))
+                return [];
+
+            var results = new List<SearchMatch>();
+            uint flags = 0;
+            if (matchCase) flags |= PdfiumNative.FPDF_MATCHCASE;
+            if (matchWholeWord) flags |= PdfiumNative.FPDF_MATCHWHOLEWORD;
+
+            var utf16 = new ushort[query.Length + 1];
+            for (var i = 0; i < query.Length; i++)
+                utf16[i] = query[i];
+            utf16[query.Length] = 0;
+
+            for (var pageIndex = 0; pageIndex < Pages.Count; pageIndex++)
+            {
+                ct.ThrowIfCancellationRequested();
+
+                lock (PdfiumNative.SyncRoot)
+                {
+                    if (_disposed || _docHandle == IntPtr.Zero)
+                        return results;
+
+                    var page = PdfiumNative.FPDF_LoadPage(_docHandle, pageIndex);
+                    if (page == IntPtr.Zero) continue;
+
+                    try
+                    {
+                        var pageW = Math.Max(1f, PdfiumNative.FPDF_GetPageWidthF(page));
+                        var pageH = Math.Max(1f, PdfiumNative.FPDF_GetPageHeightF(page));
+                        var textPage = PdfiumNative.FPDFText_LoadPage(page);
+                        if (textPage == IntPtr.Zero) continue;
+
+                        try
+                        {
+                            var totalChars = PdfiumNative.FPDFText_CountChars(textPage);
+                            if (totalChars <= 0) continue;
+
+                            SearchPageLocked(textPage, pageIndex, pageW, pageH, totalChars, utf16, flags, results, ct);
+                        }
+                        finally
+                        {
+                            PdfiumNative.FPDFText_ClosePage(textPage);
+                        }
+                    }
+                    finally
+                    {
+                        PdfiumNative.FPDF_ClosePage(page);
+                    }
+                }
+            }
+
+            return results;
+        }, ct);
+    }
+
+    private static unsafe void SearchPageLocked(
+        IntPtr textPage,
+        int pageIndex,
+        float pageW,
+        float pageH,
+        int totalChars,
+        ushort[] queryUtf16,
+        uint flags,
+        List<SearchMatch> results,
+        CancellationToken ct)
+    {
+        fixed (ushort* qPtr = queryUtf16)
+        {
+            var findHandle = PdfiumNative.FPDFText_FindStart(textPage, qPtr, flags, 0);
+            if (findHandle == IntPtr.Zero) return;
+
+            try
+            {
+                while (PdfiumNative.FPDFText_FindNext(findHandle) != 0)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var idx = PdfiumNative.FPDFText_GetSchResultIndex(findHandle);
+                    var count = PdfiumNative.FPDFText_GetSchCount(findHandle);
+                    if (count <= 0) continue;
+
+                    var rectCount = PdfiumNative.FPDFText_CountRects(textPage, idx, count);
+                    var rects = new List<PdfNormalizedRect>(Math.Max(1, rectCount));
+                    for (var r = 0; r < rectCount; r++)
+                    {
+                        if (PdfiumNative.FPDFText_GetRect(textPage, r, out var left, out var top, out var right, out var bottom) != 0)
+                        {
+                            var nx = Math.Clamp(left / pageW, 0, 1);
+                            var ny = Math.Clamp((pageH - top) / pageH, 0, 1);
+                            var nw = Math.Clamp((right - left) / pageW, 0, 1 - nx);
+                            var nh = Math.Clamp((top - bottom) / pageH, 0, 1 - ny);
+                            rects.Add(new PdfNormalizedRect(nx, ny, nw, nh));
+                        }
+                    }
+
+                    var snippetStart = Math.Max(0, idx - 24);
+                    var snippetLen = Math.Min(totalChars - snippetStart, count + 48);
+                    var snippet = ReadTextSlice(textPage, snippetStart, snippetLen)
+                        .Replace('\r', ' ')
+                        .Replace('\n', ' ')
+                        .Trim();
+
+                    results.Add(new SearchMatch(pageIndex, idx, count, snippet, rects));
+                }
+            }
+            finally
+            {
+                PdfiumNative.FPDFText_FindClose(findHandle);
+            }
+        }
+    }
+
+    private static unsafe string ReadTextSlice(IntPtr textPage, int startIndex, int count)
+    {
+        if (count <= 0) return string.Empty;
+        var buf = new ushort[count + 1];
+        fixed (ushort* p = buf)
+        {
+            var written = PdfiumNative.FPDFText_GetText(textPage, startIndex, count, p);
+            if (written <= 1) return string.Empty;
+            return MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<ushort, char>(ref buf[0]), written - 1).ToString();
+        }
+    }
+
+    private static unsafe string? ReadMetaText(IntPtr doc, string tag)
+    {
+        var bytesNeeded = PdfiumNative.FPDF_GetMetaText(doc, tag, null, 0);
+        if (bytesNeeded <= 2) return null;
+
+        var buf = new byte[bytesNeeded];
+        fixed (byte* ptr = buf)
+        {
+            PdfiumNative.FPDF_GetMetaText(doc, tag, ptr, bytesNeeded);
+        }
+
+        return System.Text.Encoding.Unicode.GetString(buf, 0, (int)bytesNeeded - 2);
+    }
+
+    private static unsafe IReadOnlyList<PdfBookmarkNode> ReadBookmarkSiblings(IntPtr doc, IntPtr parent, CancellationToken ct)
+    {
+        var list = new List<PdfBookmarkNode>();
+        var current = PdfiumNative.FPDFBookmark_GetFirstChild(doc, parent);
+        while (current != IntPtr.Zero)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            var bytes = PdfiumNative.FPDFBookmark_GetTitle(current, null, 0);
+            string title = "(Untitled)";
+            if (bytes > 2)
+            {
+                var buf = new byte[bytes];
+                fixed (byte* ptr = buf)
+                {
+                    PdfiumNative.FPDFBookmark_GetTitle(current, ptr, bytes);
+                }
+                title = System.Text.Encoding.Unicode.GetString(buf, 0, (int)bytes - 2).Trim();
+            }
+
+            int? targetPage = null;
+            var dest = PdfiumNative.FPDFBookmark_GetDest(doc, current);
+            if (dest != IntPtr.Zero)
+            {
+                var idx = PdfiumNative.FPDFDest_GetDestPageIndex(doc, dest);
+                if (idx >= 0) targetPage = idx;
+            }
+
+            var children = ReadBookmarkSiblings(doc, current, ct);
+            list.Add(new PdfBookmarkNode(title, targetPage, children));
+
+            current = PdfiumNative.FPDFBookmark_GetNextSibling(doc, current);
+        }
+
+        return list;
+    }
+
+    private static void ApplyReadingTheme(Span<byte> bgra, ReadingTheme theme, ReadingColorPalette custom)
+    {
+        if (theme == ReadingTheme.Dark)
+        {
+            for (var i = 0; i < bgra.Length; i += 4)
+            {
+                byte b = bgra[i];
+                byte g = bgra[i + 1];
+                byte r = bgra[i + 2];
+
+                bgra[i] = (byte)(30 + ((255 - b) * 200) / 255);
+                bgra[i + 1] = (byte)(30 + ((255 - g) * 200) / 255);
+                bgra[i + 2] = (byte)(30 + ((255 - r) * 200) / 255);
+            }
+        }
+        else if (theme == ReadingTheme.Sepia)
+        {
+            for (var i = 0; i < bgra.Length; i += 4)
+            {
+                bgra[i] = (byte)((bgra[i] * 217) >> 8);
+                bgra[i + 1] = (byte)((bgra[i + 1] * 237) >> 8);
+                bgra[i + 2] = (byte)((bgra[i + 2] * 246) >> 8);
+            }
+        }
+        else if (theme == ReadingTheme.Custom)
+        {
+            // Remap luminance linearly between ForegroundArgb (at black) and BackgroundArgb (at white)
+            int bgR = (int)((custom.BackgroundArgb >> 16) & 0xFF);
+            int bgG = (int)((custom.BackgroundArgb >> 8) & 0xFF);
+            int bgB = (int)(custom.BackgroundArgb & 0xFF);
+            int fgR = (int)((custom.ForegroundArgb >> 16) & 0xFF);
+            int fgG = (int)((custom.ForegroundArgb >> 8) & 0xFF);
+            int fgB = (int)(custom.ForegroundArgb & 0xFF);
+
+            for (var i = 0; i < bgra.Length; i += 4)
+            {
+                int b = bgra[i];
+                int g = bgra[i + 1];
+                int r = bgra[i + 2];
+                // Perceptual luminance 0..255 (0=ink, 255=paper)
+                int lum = (r * 77 + g * 150 + b * 29) >> 8;
+                bgra[i] = (byte)(fgB + ((bgB - fgB) * lum) / 255);
+                bgra[i + 1] = (byte)(fgG + ((bgG - fgG) * lum) / 255);
+                bgra[i + 2] = (byte)(fgR + ((bgR - fgR) * lum) / 255);
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (PdfiumNative.SyncRoot)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            if (_docHandle != IntPtr.Zero)
+            {
+                PdfiumNative.FPDF_CloseDocument(_docHandle);
+                _docHandle = IntPtr.Zero;
+            }
+        }
+    }
+}

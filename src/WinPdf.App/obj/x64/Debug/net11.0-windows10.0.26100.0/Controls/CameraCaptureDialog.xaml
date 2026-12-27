@@ -1,0 +1,54 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<ContentDialog x:ConnectionId='1'
+    x:Class="WinPdf.App.Controls.CameraCaptureDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Take Photo"
+    PrimaryButtonText="Capture"
+    CloseButtonText="Cancel"
+    DefaultButton="Primary"
+    Style="{ThemeResource DefaultContentDialogStyle}"
+                                                         >
+
+    <StackPanel Width="460" Spacing="12">
+        <Grid ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <ComboBox x:ConnectionId='6'
+                x:Name="CameraDeviceCombo"
+                Grid.Column="0"
+                Header="Camera"
+                PlaceholderText="Select camera"
+                HorizontalAlignment="Stretch"
+                                                                      />
+            <Button x:ConnectionId='7'
+                Grid.Column="1"
+                VerticalAlignment="Bottom"
+                Height="32"
+                Width="34"
+                Padding="0"
+                ToolTipService.ToolTip="Refresh cameras"
+                                            >
+                <FontIcon Glyph="&#xE72C;" FontSize="13" />
+            </Button>
+        </Grid>
+
+        <Border
+            Height="280"
+            CornerRadius="6"
+            Background="#111114"
+            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            BorderThickness="1">
+            <Grid>
+                <Image x:ConnectionId='2' x:Name="PreviewImage" Stretch="Uniform" />
+                <StackPanel x:ConnectionId='3' x:Name="StatusOverlay" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8" Padding="16">
+                    <ProgressRing x:ConnectionId='4' x:Name="InitRing" IsActive="True" Width="28" Height="28" />
+                    <TextBlock x:ConnectionId='5' x:Name="StatusText" Text="Starting camera..." FontSize="12" TextAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                </StackPanel>
+            </Grid>
+        </Border>
+    </StackPanel>
+</ContentDialog>
+

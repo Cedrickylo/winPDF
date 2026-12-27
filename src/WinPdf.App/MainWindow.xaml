@@ -1,0 +1,205 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="WinPdf.App.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:WinPdf.App.Controls"
+    Title="WinPDF">
+
+    <Grid
+        x:Name="RootLayout"
+        HorizontalAlignment="Stretch"
+        VerticalAlignment="Stretch"
+        Background="Transparent"
+        SizeChanged="RootLayout_SizeChanged"
+        AllowDrop="True"
+        DragOver="RootLayout_DragOver"
+        Drop="RootLayout_Drop"
+        PreviewKeyDown="RootLayout_PreviewKeyDown"
+        KeyDown="RootLayout_KeyDown">
+
+        <!-- Main TabView (Background Transparent so Mica/MicaAlt/Acrylic shines cleanly through tabs & strip) -->
+        <TabView
+            x:Name="MainTabView"
+            HorizontalAlignment="Stretch"
+            VerticalAlignment="Stretch"
+            Background="Transparent"
+            TabWidthMode="SizeToContent"
+            IsAddTabButtonVisible="False"
+            CanDragTabs="True"
+            CanReorderTabs="True"
+            AllowDropTabs="True"
+            TabDragStarting="MainTabView_TabDragStarting"
+            TabDroppedOutside="MainTabView_TabDroppedOutside"
+            TabStripDragOver="MainTabView_TabStripDragOver"
+            TabStripDrop="MainTabView_TabStripDrop"
+            TabCloseRequested="MainTabView_TabCloseRequested"
+            SelectionChanged="MainTabView_SelectionChanged">
+
+            <!-- Far-Left Locked Non-Draggable Flicker-Free Compact Home Tab -->
+            <TabView.TabStripHeader>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom" Padding="2,6,0,0">
+                    <ToggleButton
+                        x:Name="HomeTabButton"
+                        Style="{StaticResource PinnedTabToggleStyle}"
+                        IsChecked="True"
+                        ToolTipService.ToolTip="Home"
+                        Click="HomeTabButton_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <FontIcon Glyph="&#xE80F;" FontSize="13" />
+                            <TextBlock x:Name="HomeTabText" Text="Home" FontSize="12" FontWeight="SemiBold" />
+                        </StackPanel>
+                    </ToggleButton>
+                </StackPanel>
+            </TabView.TabStripHeader>
+
+            <TabView.TabStripFooter>
+                <Grid HorizontalAlignment="Stretch">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Contextual '+' Button -->
+                    <Button
+                        x:Name="AddTabMenuButton"
+                        Grid.Column="0"
+                        Width="32"
+                        Height="28"
+                        Margin="4,6,4,4"
+                        Padding="0"
+                        CornerRadius="4"
+                        VerticalAlignment="Center"
+                        Style="{StaticResource SubtleButtonStyle}"
+                        ToolTipService.ToolTip="New tab options">
+                        <FontIcon Glyph="&#xE710;" FontSize="12" />
+                        <Button.Flyout>
+                            <MenuFlyout x:Name="AddTabFlyout" Placement="BottomEdgeAlignedLeft" Opening="AddTabFlyout_Opening">
+                                <MenuFlyoutItem Text="Open PDF..." Click="OpenFileMenu_Click">
+                                    <MenuFlyoutItem.Icon>
+                                        <FontIcon Glyph="&#xE8E5;" />
+                                    </MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+
+                                <MenuFlyoutItem Text="Create PDF... (Ctrl+N)" Click="CreatePdfMenu_Click">
+                                    <MenuFlyoutItem.Icon>
+                                        <FontIcon Glyph="&#xE8A5;" />
+                                    </MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+
+                                <MenuFlyoutSubItem x:Name="RecentFilesSubMenu" Text="Open recent">
+                                    <MenuFlyoutSubItem.Icon>
+                                        <FontIcon Glyph="&#xE823;" />
+                                    </MenuFlyoutSubItem.Icon>
+                                </MenuFlyoutSubItem>
+
+                                <MenuFlyoutSeparator />
+
+                                <MenuFlyoutItem Text="New window" Click="NewWindowMenu_Click">
+                                    <MenuFlyoutItem.Icon>
+                                        <FontIcon Glyph="&#xE8A7;" />
+                                    </MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                            </MenuFlyout>
+                        </Button.Flyout>
+                    </Button>
+
+                    <!-- Draggable title bar space -->
+                    <Grid
+                        x:Name="TitleBarDragRegion"
+                        Grid.Column="1"
+                        Background="Transparent"
+                        MinWidth="24"
+                        HorizontalAlignment="Stretch" />
+
+                    <!-- Persistent Icon-Only Settings ToggleButton beside Minimize (subtle neutral highlight, no blue fill) -->
+                    <ToggleButton
+                        x:Name="TitleBarSettingsButton"
+                        Grid.Column="2"
+                        Style="{StaticResource SubtleIconToggleButtonStyle}"
+                        Margin="4,4,142,4"
+                        VerticalAlignment="Center"
+                        ToolTipService.ToolTip="Settings (Ctrl+,)"
+                        Click="SettingsToggle_Click">
+                        <FontIcon Glyph="&#xE713;" FontSize="14" />
+                    </ToggleButton>
+                </Grid>
+            </TabView.TabStripFooter>
+        </TabView>
+
+        <!-- Home View Host (Subtly deeper translucent layer over Mica so tab strip & Home surface separate cleanly) -->
+        <Grid
+            x:Name="HomeViewHost"
+            Margin="0,40,0,0"
+            Background="{ThemeResource LayerOnMicaBaseAltFillColorDefaultBrush}"
+            Visibility="Visible">
+            <Grid.OpacityTransition>
+                <ScalarTransition x:Name="HomeOpacityTrans" Duration="0:0:0.16" />
+            </Grid.OpacityTransition>
+        </Grid>
+
+        <!-- Inline Settings View Host -->
+        <Grid
+            x:Name="SettingsViewHost"
+            Margin="0,40,0,0"
+            Background="{ThemeResource LayerOnMicaBaseAltFillColorDefaultBrush}"
+            Visibility="Collapsed"
+            Opacity="0">
+            <Grid.OpacityTransition>
+                <ScalarTransition x:Name="SettingsOpacityTrans" Duration="0:0:0.16" />
+            </Grid.OpacityTransition>
+        </Grid>
+
+        <!-- Fullscreen Top-Edge Invisible Hover Sensor -->
+        <Border
+            x:Name="FullScreenHoverSensor"
+            Height="8"
+            VerticalAlignment="Top"
+            HorizontalAlignment="Stretch"
+            Background="Transparent"
+            Visibility="Collapsed"
+            PointerEntered="FullScreenHoverSensor_PointerEntered" />
+
+        <!-- Fullscreen Floating Top-Right Caption Overlay -->
+        <Border
+            x:Name="FullScreenCaptionOverlay"
+            Height="38"
+            VerticalAlignment="Top"
+            HorizontalAlignment="Right"
+            Opacity="0"
+            Translation="0,-40,0"
+            IsHitTestVisible="False"
+            Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
+            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            BorderThickness="1,0,0,1"
+            CornerRadius="0,0,0,6"
+            PointerEntered="FullScreenCaptionOverlay_PointerEntered"
+            PointerExited="FullScreenCaptionOverlay_PointerExited">
+            <Border.OpacityTransition>
+                <ScalarTransition x:Name="FsOverlayOpacityTrans" Duration="0:0:0.18" />
+            </Border.OpacityTransition>
+            <Border.TranslationTransition>
+                <Vector3Transition x:Name="FsOverlaySlideTrans" Duration="0:0:0.20" />
+            </Border.TranslationTransition>
+            <StackPanel Orientation="Horizontal" Spacing="0" VerticalAlignment="Stretch">
+                <Button Style="{StaticResource CaptionUtilityButtonStyle}" CornerRadius="0,0,0,6" ToolTipService.ToolTip="Minimize" Click="FsMinimize_Click">
+                    <FontIcon Glyph="&#xE921;" FontSize="10" />
+                </Button>
+                <Button Style="{StaticResource CaptionUtilityButtonStyle}" ToolTipService.ToolTip="Exit full screen (F11)" Click="FsExitFullScreen_Click">
+                    <FontIcon Glyph="&#xE73F;" FontSize="11" />
+                </Button>
+                <Button Style="{StaticResource CaptionCloseButtonStyle}" ToolTipService.ToolTip="Close" Click="FsCloseWindow_Click">
+                    <FontIcon Glyph="&#xE8BB;" FontSize="10" />
+                </Button>
+            </StackPanel>
+        </Border>
+
+        <!-- Dedicated Fullscreen Slideshow Presentation Overlay -->
+        <controls:SlideshowOverlayControl
+            x:Name="SlideshowOverlay"
+            Visibility="Collapsed"
+            ExitRequested="SlideshowOverlay_ExitRequested"
+            CloseWindowRequested="SlideshowOverlay_CloseWindowRequested" />
+    </Grid>
+</Window>
