@@ -618,7 +618,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         oldCache.Dispose();
         oldSession.Dispose();
 
-        _ = LoadDocumentMetadataAsync();
+        await LoadDocumentMetadataAsync();
         LayoutOptionsChanged?.Invoke();
     }
 
@@ -763,8 +763,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
             foreach (var f in formsTask.Result)
                 FormFields.Add(f);
 
-            if (FormFields.Count > 0)
-                InteractiveOverlaysChanged?.Invoke();
+            InteractiveOverlaysChanged?.Invoke();
         }
         catch
         {

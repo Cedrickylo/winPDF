@@ -64,6 +64,12 @@ public sealed partial class PdfViewportControl : UserControl
     private Point _linkClickScreenPos;
     private NormalizedPoint _linkClickNorm;
 
+    // Embedded paperclip pin drag-to-move / click tracking (Edit & Annotate modes)
+    private string? _draggingPinFileName;
+    private Point _draggingPinStartLocal;
+    private bool _draggingPinMoved;
+    private Border? _draggingPinPreview;
+
     public PdfViewportControl()
     {
         InitializeComponent();
@@ -86,6 +92,9 @@ public sealed partial class PdfViewportControl : UserControl
     public event Action<AnnotationItem>? AnnotationDoubleClicked;
     public event Action<string?, int?>? LinkActivated;
     public event Action<AnnotationItem?, PdfAnnotationSummary?>? StickyNoteActivated;
+    public event Action<string>? AttachmentPinClicked;
+    public event Action<string, int, double, double>? AttachmentPinMoved;
+    public event Action<string>? AttachmentPinDeleteRequested;
 
     public void Attach(DocumentTabViewModel viewModel)
     {
@@ -669,7 +678,21 @@ public sealed partial class PdfViewportControl : UserControl
                 }
             }
 
-            // 2. Hit-test existing added annotations (topmost first)
+            // 2. Hit-test embedded paperclip pins (click opens full manager; drag moves pin!)
+            var hitPin = HitTestEmbeddedAttachmentPin(vm, slot.PageIndex, normPt.X, normPt.Y);
+            if (hitPin is not null)
+            {
+                _drawingSlot = slot;
+                _draggingPinFileName = ExtractAttachmentFileName(hitPin);
+                _draggingPinStartLocal = pos;
+                _draggingPinMoved = false;
+                _draggingPinPreview = null;
+                slot.Grid.CapturePointer(e.Pointer);
+                e.Handled = true;
+                return;
+            }
+
+            // 3. Hit-test existing added annotations (topmost first)
             var hit = HitTestAnnotationAt(vm, slot.PageIndex, normPt.X, normPt.Y);
             if (hit is not null)
             {
@@ -807,6 +830,29 @@ public sealed partial class PdfViewportControl : UserControl
         var vm = _viewModel;
         if (vm is null || !ReferenceEquals(_drawingSlot, slot)) return;
 
+        // Live drag-to-move for embedded paperclip pin
+        if (!string.IsNullOrEmpty(_draggingPinFileName))
+        {
+            var cur = e.GetCurrentPoint(slot.Grid).Position;
+            cur = new Point(Math.Clamp(cur.X, 0, slot.LogicalWidth), Math.Clamp(cur.Y, 0, slot.LogicalHeight));
+            var dx = cur.X - _draggingPinStartLocal.X;
+            var dy = cur.Y - _draggingPinStartLocal.Y;
+            if (dx * dx + dy * dy >= 25.0)
+            {
+                _draggingPinMoved = true;
+                if (_draggingPinPreview is null)
+                {
+                    _draggingPinPreview = CreatePaperclipPinVisual($"Moving {_draggingPinFileName}");
+                    _draggingPinPreview.Opacity = 0.85;
+                    slot.Preview.Children.Add(_draggingPinPreview);
+                }
+                Canvas.SetLeft(_draggingPinPreview, cur.X - 13);
+                Canvas.SetTop(_draggingPinPreview, cur.Y - 13);
+            }
+            e.Handled = true;
+            return;
+        }
+
         // Live move / corner-resize of selected element
         if (_manipulatingItem is not null)
         {
@@ -917,6 +963,24 @@ public sealed partial class PdfViewportControl : UserControl
         if (vm is null || !ReferenceEquals(_drawingSlot, slot)) return;
 
         slot.Grid.ReleasePointerCapture(e.Pointer);
+
+        if (!string.IsNullOrEmpty(_draggingPinFileName))
+        {
+            var pinName = _draggingPinFileName;
+            var didMove = _draggingPinMoved;
+            var end = e.GetCurrentPoint(slot.Grid).Position;
+            end = new Point(Math.Clamp(end.X, 0, slot.LogicalWidth), Math.Clamp(end.Y, 0, slot.LogicalHeight));
+            var endNorm = ToUnrotatedNormalized(end.X / slot.LogicalWidth, end.Y / slot.LogicalHeight, vm.RotationSteps);
+            ResetDrawingState();
+
+            if (didMove)
+                AttachmentPinMoved?.Invoke(pinName, slot.PageIndex, endNorm.X, endNorm.Y);
+            else
+                AttachmentPinClicked?.Invoke(pinName);
+
+            e.Handled = true;
+            return;
+        }
 
         if (_manipulatingItem is not null)
         {
@@ -1230,6 +1294,14 @@ public sealed partial class PdfViewportControl : UserControl
                 return;
             }
         }
+
+        // Also allow erasing/unpinning embedded paperclip pins with the Eraser tool
+        var hitPin = HitTestEmbeddedAttachmentPin(vm, slot.PageIndex, normX, normY);
+        if (hitPin is not null)
+        {
+            _isErasing = false;
+            AttachmentPinDeleteRequested?.Invoke(ExtractAttachmentFileName(hitPin));
+        }
     }
 
     private void ResetDrawingState()
@@ -1245,6 +1317,66 @@ public sealed partial class PdfViewportControl : UserControl
         _resizeCorner = -1;
         _origStrokes = null;
         _manipulatedMoved = false;
+        _draggingPinFileName = null;
+        _draggingPinMoved = false;
+        _draggingPinPreview = null;
+    }
+
+    private static bool IsEmbeddedAttachment(PdfAnnotationSummary annot) =>
+        annot.AnnotIndex >= 0 &&
+        (string.Equals(annot.Subtype, "Attachment", StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(annot.Subtype, "FileAttachment", StringComparison.OrdinalIgnoreCase) ||
+         annot.Contents.StartsWith("Attached file:", StringComparison.OrdinalIgnoreCase));
+
+    private static string ExtractAttachmentFileName(PdfAnnotationSummary annot)
+    {
+        const string prefix = "Attached file:";
+        var raw = annot.Contents ?? string.Empty;
+        return raw.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+            ? raw[prefix.Length..].Trim()
+            : raw.Trim();
+    }
+
+    private static PdfAnnotationSummary? HitTestEmbeddedAttachmentPin(DocumentTabViewModel vm, int pageIndex, double normX, double normY)
+    {
+        for (var i = vm.Annotations.Count - 1; i >= 0; i--)
+        {
+            var annot = vm.Annotations[i];
+            if (annot.PageIndex != pageIndex || !IsEmbeddedAttachment(annot)) continue;
+            var b = annot.Rect;
+            var w = Math.Max(0.036, b.Width);
+            var h = Math.Max(0.036, b.Height);
+            if (normX >= b.X - 0.015 && normX <= b.X + w + 0.015 &&
+                normY >= b.Y - 0.015 && normY <= b.Y + h + 0.015)
+            {
+                return annot;
+            }
+        }
+        return null;
+    }
+
+    private static Border CreatePaperclipPinVisual(string tooltip)
+    {
+        var clipPin = new Border
+        {
+            Width = 26,
+            Height = 26,
+            CornerRadius = new CornerRadius(13),
+            Background = new SolidColorBrush(Color.FromArgb(245, 232, 243, 255)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(255, 0, 120, 212)),
+            BorderThickness = new Thickness(1.5),
+            IsHitTestVisible = false,
+            Child = new FontIcon
+            {
+                Glyph = "\uE723",
+                FontSize = 13,
+                Foreground = new SolidColorBrush(Color.FromArgb(255, 0, 96, 178)),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+        ToolTipService.SetToolTip(clipPin, tooltip);
+        return clipPin;
     }
 
     private static bool IsMovableKind(AnnotationToolKind kind) =>
@@ -1544,11 +1676,18 @@ public sealed partial class PdfViewportControl : UserControl
             }
         }
 
-        // 2. Check existing embedded PDF sticky notes / comments
+        // 2. Check existing embedded PDF file attachments & sticky notes
+        var hitPin = HitTestEmbeddedAttachmentPin(vm, pageIndex, normX, normY);
+        if (hitPin is not null)
+        {
+            AttachmentPinClicked?.Invoke(ExtractAttachmentFileName(hitPin));
+            return true;
+        }
+
         for (var i = vm.Annotations.Count - 1; i >= 0; i--)
         {
             var annot = vm.Annotations[i];
-            if (annot.PageIndex != pageIndex || annot.AnnotIndex < 0) continue;
+            if (annot.PageIndex != pageIndex || annot.AnnotIndex < 0 || IsEmbeddedAttachment(annot)) continue;
             var isNoteLike = annot.Subtype is "Note" or "Comment" or "Text" or "Popup" || !string.IsNullOrWhiteSpace(annot.Contents);
             if (!isNoteLike) continue;
 
@@ -1725,8 +1864,7 @@ public sealed partial class PdfViewportControl : UserControl
             foreach (var annot in vm.Annotations)
             {
                 if (annot.PageIndex != slot.PageIndex || annot.AnnotIndex < 0) continue;
-                var isAttachment = string.Equals(annot.Subtype, "FileAttachment", StringComparison.OrdinalIgnoreCase) ||
-                    annot.Contents.StartsWith("Attached file:", StringComparison.OrdinalIgnoreCase);
+                var isAttachment = IsEmbeddedAttachment(annot);
                 if (!isAttachment && annot.Subtype is not ("Note" or "Comment" or "Text") && string.IsNullOrWhiteSpace(annot.Contents))
                     continue;
                 if (annot.Rect.Width <= 0 && annot.Rect.Height <= 0) continue;
@@ -1734,24 +1872,11 @@ public sealed partial class PdfViewportControl : UserControl
                 var tr = TransformRect(annot.Rect, vm.RotationSteps);
                 if (isAttachment)
                 {
-                    var clipPin = new Border
-                    {
-                        Width = 26,
-                        Height = 26,
-                        CornerRadius = new CornerRadius(13),
-                        Background = new SolidColorBrush(Color.FromArgb(240, 232, 243, 255)),
-                        BorderBrush = new SolidColorBrush(Color.FromArgb(255, 0, 120, 212)),
-                        BorderThickness = new Thickness(1.5),
-                        Child = new FontIcon
-                        {
-                            Glyph = "\uE723",
-                            FontSize = 13,
-                            Foreground = new SolidColorBrush(Color.FromArgb(255, 0, 96, 178)),
-                            HorizontalAlignment = HorizontalAlignment.Center,
-                            VerticalAlignment = VerticalAlignment.Center
-                        }
-                    };
-                    ToolTipService.SetToolTip(clipPin, $"{annot.SummaryLine} (Click to open or save)");
+                    var tip = showEditorGuides
+                        ? $"{annot.SummaryLine} (Click to manage, drag to move)"
+                        : $"{annot.SummaryLine} (Click to open or save)";
+                    var clipPin = CreatePaperclipPinVisual(tip);
+                    clipPin.IsHitTestVisible = true;
                     Canvas.SetLeft(clipPin, tr.X * slot.LogicalWidth);
                     Canvas.SetTop(clipPin, tr.Y * slot.LogicalHeight);
                     slot.Interactive.Children.Add(clipPin);
@@ -1767,7 +1892,7 @@ public sealed partial class PdfViewportControl : UserControl
                     var preview = string.IsNullOrWhiteSpace(annot.Author)
                         ? annot.SummaryLine
                         : $"{annot.Author}: {annot.SummaryLine}";
-                    ToolTipService.SetToolTip(tipOverlay, $"{preview} (Click to open)");
+                    ToolTipService.SetToolTip(tipOverlay, $"{preview} (Click to view)");
                     Canvas.SetLeft(tipOverlay, tr.X * slot.LogicalWidth);
                     Canvas.SetTop(tipOverlay, tr.Y * slot.LogicalHeight);
                     slot.Interactive.Children.Add(tipOverlay);

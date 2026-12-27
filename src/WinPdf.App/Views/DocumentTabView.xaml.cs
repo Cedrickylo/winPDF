@@ -272,6 +272,12 @@ public sealed partial class DocumentTabView : UserControl
         Viewport.LinkActivated += Viewport_LinkActivated;
         Viewport.StickyNoteActivated -= Viewport_StickyNoteActivated;
         Viewport.StickyNoteActivated += Viewport_StickyNoteActivated;
+        Viewport.AttachmentPinClicked -= Viewport_AttachmentPinClicked;
+        Viewport.AttachmentPinClicked += Viewport_AttachmentPinClicked;
+        Viewport.AttachmentPinMoved -= Viewport_AttachmentPinMoved;
+        Viewport.AttachmentPinMoved += Viewport_AttachmentPinMoved;
+        Viewport.AttachmentPinDeleteRequested -= Viewport_AttachmentPinDeleteRequested;
+        Viewport.AttachmentPinDeleteRequested += Viewport_AttachmentPinDeleteRequested;
         SyncAnnotationToolUi();
         Viewport.Attach(_vm);
     }
@@ -293,6 +299,9 @@ public sealed partial class DocumentTabView : UserControl
         Viewport.AnnotationDoubleClicked -= Viewport_AnnotationDoubleClicked;
         Viewport.LinkActivated -= Viewport_LinkActivated;
         Viewport.StickyNoteActivated -= Viewport_StickyNoteActivated;
+        Viewport.AttachmentPinClicked -= Viewport_AttachmentPinClicked;
+        Viewport.AttachmentPinMoved -= Viewport_AttachmentPinMoved;
+        Viewport.AttachmentPinDeleteRequested -= Viewport_AttachmentPinDeleteRequested;
 
         if (_vm is not null)
         {
@@ -302,9 +311,11 @@ public sealed partial class DocumentTabView : UserControl
         Viewport.Detach();
     }
 
-    public void Undo() => _vm?.UndoAnnotation();
-    public void Redo() => _vm?.RedoAnnotation();
-    public bool TryDeleteSelectedAnnotation() => _vm?.DeleteSelectedAnnotation() == true;
+    public void Undo() { if (_vm?.ActiveMode is AppWorkspaceMode.Annotate or AppWorkspaceMode.Edit) _vm.UndoAnnotation(); }
+    public void Redo() { if (_vm?.ActiveMode is AppWorkspaceMode.Annotate or AppWorkspaceMode.Edit) _vm.RedoAnnotation(); }
+    public bool TryDeleteSelectedAnnotation() =>
+        _vm?.ActiveMode is AppWorkspaceMode.Annotate or AppWorkspaceMode.Edit &&
+        _vm.DeleteSelectedAnnotation();
 
     public bool TryClearActiveTool()
     {
@@ -819,6 +830,7 @@ public sealed partial class DocumentTabView : UserControl
         AnnotationToolbarBorder.Visibility = showSubBar ? Visibility.Visible : Visibility.Collapsed;
         AnnotateToolsRow.Visibility = isAnnotate ? Visibility.Visible : Visibility.Collapsed;
         EditToolsRow.Visibility = isEdit ? Visibility.Visible : Visibility.Collapsed;
+        AddCommentActionBar.Visibility = showSubBar ? Visibility.Visible : Visibility.Collapsed;
 
         AnnotationInspectorSection.Visibility = showSubBar ? Visibility.Visible : Visibility.Collapsed;
         InspectorEditControls.Visibility = isEdit ? Visibility.Visible : Visibility.Collapsed;
@@ -1258,6 +1270,7 @@ public sealed partial class DocumentTabView : UserControl
     private async void Viewport_StickyNoteActivated(AnnotationItem? editableNote, PdfAnnotationSummary? embeddedNote)
     {
         if (_vm is null || XamlRoot is null) return;
+        var isReadOnly = _vm.ActiveMode == AppWorkspaceMode.Read;
 
         if (editableNote is not null)
         {
@@ -1266,9 +1279,9 @@ public sealed partial class DocumentTabView : UserControl
                 var attDlg = new ContentDialog
                 {
                     Title = "Attached file",
-                    Content = $"{editableNote.Text} (Page {editableNote.PageNumber})\nSave the PDF to permanently embed this file.",
+                    Content = $"{editableNote.Text} (Page {editableNote.PageNumber})",
                     PrimaryButtonText = "Open file",
-                    SecondaryButtonText = "Remove",
+                    SecondaryButtonText = isReadOnly ? string.Empty : "Remove",
                     CloseButtonText = "Close",
                     DefaultButton = ContentDialogButton.Primary,
                     XamlRoot = XamlRoot,
@@ -1279,9 +1292,40 @@ public sealed partial class DocumentTabView : UserControl
                 {
                     try { Process.Start(new ProcessStartInfo(editableNote.AttachmentFilePath) { UseShellExecute = true }); } catch { }
                 }
-                else if (attRes == ContentDialogResult.Secondary)
+                else if (!isReadOnly && attRes == ContentDialogResult.Secondary)
                 {
                     _vm.AnnotationsStore.RemoveById(editableNote.Id);
+                }
+                return;
+            }
+
+            if (isReadOnly)
+            {
+                // Strict Read mode: view & copy only — never allow modifying or deleting notes
+                var readBox = new TextBox
+                {
+                    Header = $"{editableNote.Author} · Page {editableNote.PageNumber}",
+                    Text = string.IsNullOrWhiteSpace(editableNote.Text) ? "(Empty note)" : editableNote.Text,
+                    IsReadOnly = true,
+                    TextWrapping = TextWrapping.Wrap,
+                    MinHeight = 96,
+                    MinWidth = 320
+                };
+                var readDlg = new ContentDialog
+                {
+                    Title = "Sticky note",
+                    Content = readBox,
+                    PrimaryButtonText = "Copy text",
+                    CloseButtonText = "Close",
+                    DefaultButton = ContentDialogButton.Close,
+                    XamlRoot = XamlRoot,
+                    RequestedTheme = SystemEffectsService.EffectiveTheme
+                };
+                if (await readDlg.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(editableNote.Text))
+                {
+                    var dp = new Windows.ApplicationModel.DataTransfer.DataPackage();
+                    dp.SetText(editableNote.Text);
+                    Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
                 }
                 return;
             }
@@ -1323,10 +1367,11 @@ public sealed partial class DocumentTabView : UserControl
 
         if (embeddedNote is not null)
         {
-            if (string.Equals(embeddedNote.Subtype, "FileAttachment", StringComparison.OrdinalIgnoreCase) ||
+            if (string.Equals(embeddedNote.Subtype, "Attachment", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(embeddedNote.Subtype, "FileAttachment", StringComparison.OrdinalIgnoreCase) ||
                 embeddedNote.Contents.StartsWith("Attached file:", StringComparison.OrdinalIgnoreCase))
             {
-                await OpenAttachmentsManagerAsync();
+                await OpenAttachmentsManagerAsync(readOnly: isReadOnly);
                 return;
             }
 
@@ -1734,10 +1779,45 @@ public sealed partial class DocumentTabView : UserControl
 
     private async void AttachFile_Click(object sender, RoutedEventArgs e)
     {
-        await OpenAttachmentsManagerAsync();
+        await OpenAttachmentsManagerAsync(readOnly: _vm?.ActiveMode == AppWorkspaceMode.Read);
     }
 
-    private async Task OpenAttachmentsManagerAsync()
+    private async void Viewport_AttachmentPinClicked(string fileName)
+    {
+        if (_vm is null) return;
+        // Read mode -> strictly Open/Save only; Edit & Annotate modes -> full attachment manager!
+        await OpenAttachmentsManagerAsync(readOnly: _vm.ActiveMode == AppWorkspaceMode.Read);
+    }
+
+    private async void Viewport_AttachmentPinMoved(string fileName, int pageIndex, double normX, double normY)
+    {
+        if (_vm is null || _vm.ActiveMode == AppWorkspaceMode.Read) return;
+        try
+        {
+            await _vm.ApplyDocumentTransformAsync((src, dst) =>
+                PdfDocumentEditService.PlaceAttachmentPinAsync(src, dst, new[] { fileName }, pageIndex, normX, normY, password: _vm.DocumentPassword));
+        }
+        catch (Exception ex)
+        {
+            await ShowInfoDialogAsync("Could not move paperclip", ex.Message);
+        }
+    }
+
+    private async void Viewport_AttachmentPinDeleteRequested(string fileName)
+    {
+        if (_vm is null || _vm.ActiveMode == AppWorkspaceMode.Read) return;
+        try
+        {
+            await _vm.ApplyDocumentTransformAsync((src, dst) =>
+                PdfDocumentEditService.RemoveAttachmentPinAsync(src, dst, fileName, _vm.DocumentPassword));
+        }
+        catch (Exception ex)
+        {
+            await ShowInfoDialogAsync("Could not remove paperclip", ex.Message);
+        }
+    }
+
+    private async Task OpenAttachmentsManagerAsync(bool readOnly)
     {
         if (_vm is null || XamlRoot is null) return;
         var window = App.FindWindowForContent(this);
@@ -1756,15 +1836,18 @@ public sealed partial class DocumentTabView : UserControl
             }
 
             string? pinTarget = null;
+            string? unpinTarget = null;
             string? openTarget = null;
             string? saveTarget = null;
             string? removeTarget = null;
             ContentDialog? activeDialog = null;
 
-            var panel = new StackPanel { Spacing = 10, MinWidth = 420, MaxWidth = 480 };
+            var panel = new StackPanel { Spacing = 10, MinWidth = 420, MaxWidth = 500 };
             panel.Children.Add(new TextBlock
             {
-                Text = "Bundle supporting files inside this PDF so everything travels in one file. Use Pin or Place pin to drop a paperclip icon onto a page.",
+                Text = readOnly
+                    ? "Open or save files attached to this PDF."
+                    : "Bundle supporting files inside this PDF. Use Pin to drop a paperclip for any file onto a page, drag a paperclip to move it, or Unpin / Delete.",
                 FontSize = 12,
                 TextWrapping = TextWrapping.Wrap,
                 Opacity = 0.78
@@ -1780,7 +1863,9 @@ public sealed partial class DocumentTabView : UserControl
                     BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(40, 128, 128, 128)),
                     Child = new TextBlock
                     {
-                        Text = "No files attached yet. Click Add files... to select one or more files.",
+                        Text = readOnly
+                            ? "No files are attached to this PDF."
+                            : "No files attached yet. Click Add files... to select one or more files.",
                         FontSize = 12,
                         HorizontalAlignment = HorizontalAlignment.Center,
                         TextAlignment = TextAlignment.Center,
@@ -1798,42 +1883,59 @@ public sealed partial class DocumentTabView : UserControl
                     var row = new Grid { ColumnSpacing = 6, Padding = new Thickness(10, 8, 10, 8) };
                     row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                     row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
                     var icon = new FontIcon { Glyph = "\uE723", FontSize = 14, VerticalAlignment = VerticalAlignment.Center };
                     var infoStack = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
                     infoStack.Children.Add(new TextBlock { Text = fileName, FontSize = 12.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
                     infoStack.Children.Add(new TextBlock { Text = entry.LocationDisplay, FontSize = 11, Opacity = 0.68 });
 
-                    var pinBtn = new Button { Content = "Pin", Padding = new Thickness(8, 4, 8, 4), FontSize = 11 };
-                    ToolTipService.SetToolTip(pinBtn, "Click on a page to place this paperclip icon");
-                    pinBtn.Click += (_, _) => { pinTarget = fileName; activeDialog?.Hide(); };
-
-                    var openBtn = new Button { Content = "Open", Padding = new Thickness(8, 4, 8, 4), FontSize = 11 };
-                    openBtn.Click += (_, _) => { openTarget = fileName; activeDialog?.Hide(); };
-
-                    var saveBtn = new Button { Content = "Save", Padding = new Thickness(8, 4, 8, 4), FontSize = 11 };
-                    saveBtn.Click += (_, _) => { saveTarget = fileName; activeDialog?.Hide(); };
-
-                    var delBtn = new Button { Width = 28, Height = 26, Padding = new Thickness(0), Content = new FontIcon { Glyph = "\uE74D", FontSize = 11 } };
-                    ToolTipService.SetToolTip(delBtn, "Remove attachment");
-                    delBtn.Click += (_, _) => { removeTarget = fileName; activeDialog?.Hide(); };
-
                     Grid.SetColumn(icon, 0);
                     Grid.SetColumn(infoStack, 1);
-                    Grid.SetColumn(pinBtn, 2);
-                    Grid.SetColumn(openBtn, 3);
-                    Grid.SetColumn(saveBtn, 4);
-                    Grid.SetColumn(delBtn, 5);
                     row.Children.Add(icon);
                     row.Children.Add(infoStack);
-                    row.Children.Add(pinBtn);
+
+                    var colIdx = 2;
+                    if (!readOnly)
+                    {
+                        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                        var pinBtn = new Button { Content = entry.PageIndex.HasValue ? "Move pin" : "Pin", Padding = new Thickness(8, 4, 8, 4), FontSize = 11 };
+                        ToolTipService.SetToolTip(pinBtn, "Click on any page to place this paperclip icon");
+                        pinBtn.Click += (_, _) => { pinTarget = fileName; activeDialog?.Hide(); };
+                        Grid.SetColumn(pinBtn, colIdx++);
+                        row.Children.Add(pinBtn);
+
+                        if (entry.PageIndex.HasValue)
+                        {
+                            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                            var unpinBtn = new Button { Content = "Unpin", Padding = new Thickness(8, 4, 8, 4), FontSize = 11 };
+                            ToolTipService.SetToolTip(unpinBtn, "Remove paperclip icon from page (keeps attached file)");
+                            unpinBtn.Click += (_, _) => { unpinTarget = fileName; activeDialog?.Hide(); };
+                            Grid.SetColumn(unpinBtn, colIdx++);
+                            row.Children.Add(unpinBtn);
+                        }
+                    }
+
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    var openBtn = new Button { Content = "Open", Padding = new Thickness(8, 4, 8, 4), FontSize = 11 };
+                    openBtn.Click += (_, _) => { openTarget = fileName; activeDialog?.Hide(); };
+                    Grid.SetColumn(openBtn, colIdx++);
                     row.Children.Add(openBtn);
+
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    var saveBtn = new Button { Content = "Save", Padding = new Thickness(8, 4, 8, 4), FontSize = 11 };
+                    saveBtn.Click += (_, _) => { saveTarget = fileName; activeDialog?.Hide(); };
+                    Grid.SetColumn(saveBtn, colIdx++);
                     row.Children.Add(saveBtn);
-                    row.Children.Add(delBtn);
+
+                    if (!readOnly)
+                    {
+                        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                        var delBtn = new Button { Width = 28, Height = 26, Padding = new Thickness(0), Content = new FontIcon { Glyph = "\uE74D", FontSize = 11 } };
+                        ToolTipService.SetToolTip(delBtn, "Delete attachment");
+                        delBtn.Click += (_, _) => { removeTarget = fileName; activeDialog?.Hide(); };
+                        Grid.SetColumn(delBtn, colIdx++);
+                        row.Children.Add(delBtn);
+                    }
 
                     listPanel.Children.Add(new Border
                     {
@@ -1851,24 +1953,38 @@ public sealed partial class DocumentTabView : UserControl
             {
                 Title = $"File attachments ({attachments.Count})",
                 Content = panel,
-                PrimaryButtonText = "Add files...",
-                SecondaryButtonText = "Place pin",
-                IsSecondaryButtonEnabled = attachments.Count > 0,
+                PrimaryButtonText = readOnly ? string.Empty : "Add files...",
+                SecondaryButtonText = readOnly ? string.Empty : "Place pin",
+                IsSecondaryButtonEnabled = !readOnly && attachments.Count > 0,
                 CloseButtonText = "Close",
-                DefaultButton = ContentDialogButton.Primary,
+                DefaultButton = readOnly ? ContentDialogButton.Close : ContentDialogButton.Primary,
                 XamlRoot = XamlRoot,
                 RequestedTheme = SystemEffectsService.EffectiveTheme
             };
 
             var res = await activeDialog.ShowAsync();
 
-            if (!string.IsNullOrEmpty(pinTarget))
+            if (!readOnly && !string.IsNullOrEmpty(pinTarget))
             {
-                // Let user click directly on any PDF page to place the paperclip (no file picker!)
                 _vm.PendingPinAttachmentNames = [pinTarget];
                 _vm.SelectAnnotationTool(AnnotationToolKind.FileAttachment);
                 SyncAnnotationToolUi();
                 return;
+            }
+
+            if (!readOnly && !string.IsNullOrEmpty(unpinTarget))
+            {
+                try
+                {
+                    var target = unpinTarget;
+                    await _vm.ApplyDocumentTransformAsync((src, dst) =>
+                        PdfDocumentEditService.RemoveAttachmentPinAsync(src, dst, target, _vm.DocumentPassword));
+                }
+                catch (Exception ex)
+                {
+                    await ShowInfoDialogAsync("Could not remove paperclip", ex.Message);
+                }
+                continue;
             }
 
             if (!string.IsNullOrEmpty(openTarget))
@@ -1914,7 +2030,7 @@ public sealed partial class DocumentTabView : UserControl
                 continue;
             }
 
-            if (!string.IsNullOrEmpty(removeTarget))
+            if (!readOnly && !string.IsNullOrEmpty(removeTarget))
             {
                 try
                 {
@@ -1929,9 +2045,8 @@ public sealed partial class DocumentTabView : UserControl
                 continue;
             }
 
-            if (res == ContentDialogResult.Primary)
+            if (!readOnly && res == ContentDialogResult.Primary)
             {
-                // Multi-file selection! Pick one or many files at once and attach them cleanly to the document
                 try
                 {
                     var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.DocumentsLibrary };
@@ -1951,9 +2066,8 @@ public sealed partial class DocumentTabView : UserControl
                 continue;
             }
 
-            if (res == ContentDialogResult.Secondary && attachments.Count > 0)
+            if (!readOnly && res == ContentDialogResult.Secondary && attachments.Count > 0)
             {
-                // Place pin WITHOUT reopening file chooser: pin unpinned attachments (or all attached files) where user clicks!
                 var unpinned = attachments.Where(a => !a.PageIndex.HasValue).Select(a => a.FileName).ToArray();
                 _vm.PendingPinAttachmentNames = unpinned.Length > 0
                     ? unpinned

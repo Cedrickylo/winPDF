@@ -529,6 +529,34 @@ public static class PdfDocumentEditService
         }, ct);
     }
 
+    public static Task RemoveAttachmentPinAsync(
+        string sourceFilePath,
+        string destinationFilePath,
+        string attachmentFileName,
+        string? password = null,
+        CancellationToken ct = default)
+    {
+        return RunModifyAsync(sourceFilePath, destinationFilePath, password, doc =>
+        {
+            for (var p = 0; p < doc.PageCount; p++)
+            {
+                var annots = ResolveArray(doc.Pages[p].Elements["/Annots"]);
+                if (annots is null) continue;
+                for (var i = annots.Elements.Count - 1; i >= 0; i--)
+                {
+                    var dict = ResolveDict(annots.Elements[i]);
+                    if (dict is null || dict.Elements.GetName("/Subtype") != "/FileAttachment") continue;
+                    var fs = ResolveDict(dict.Elements["/FS"]);
+                    if (fs is not null && TryReadFileSpecInfo(fs, out var name, out _) &&
+                        string.Equals(name, attachmentFileName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        annots.Elements.RemoveAt(i);
+                    }
+                }
+            }
+        }, ct);
+    }
+
     public static Task RemoveAttachmentAsync(
         string sourceFilePath,
         string destinationFilePath,

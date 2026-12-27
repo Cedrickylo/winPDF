@@ -672,25 +672,35 @@ public sealed class CoreEngineTests
             Assert.Single(remaining);
             Assert.Equal(Path.GetFileName(fileB), remaining[0].FileName);
 
-            // Also verify batch multi-file AttachFilesToDocumentAsync + PlaceAttachmentPinAsync!
+            // Also verify batch multi-file AttachFilesToDocumentAsync + multiple pins + move + unpin!
             var multiOut = Path.Combine(Path.GetTempPath(), $"winpdf_multi_att_{Guid.NewGuid():N}.pdf");
             var pinnedOut = Path.Combine(Path.GetTempPath(), $"winpdf_pinned_att_{Guid.NewGuid():N}.pdf");
+            var unpinnedOut = Path.Combine(Path.GetTempPath(), $"winpdf_unpinned_att_{Guid.NewGuid():N}.pdf");
             try
             {
                 await PdfDocumentEditService.AttachFilesToDocumentAsync(draft.CacheFilePath, multiOut, [fileA, fileB]);
                 var multiList = await PdfDocumentEditService.ListAttachmentsAsync(multiOut);
                 Assert.Equal(2, multiList.Count);
-                Assert.All(multiList, e => Assert.Null(e.PageIndex)); // Unpinned document-level attachments
+                Assert.All(multiList, e => Assert.Null(e.PageIndex));
 
-                await PdfDocumentEditService.PlaceAttachmentPinAsync(multiOut, pinnedOut, [Path.GetFileName(fileA)], 0, 0.42, 0.55);
+                // Place two separate paperclips for two different files on page 0
+                await PdfDocumentEditService.PlaceAttachmentPinAsync(multiOut, pinnedOut, [Path.GetFileName(fileA), Path.GetFileName(fileB)], 0, 0.30, 0.50);
                 var pinnedList = await PdfDocumentEditService.ListAttachmentsAsync(pinnedOut);
                 Assert.Equal(2, pinnedList.Count);
-                Assert.Contains(pinnedList, e => e.FileName == Path.GetFileName(fileA) && e.PageIndex == 0);
+                Assert.All(pinnedList, e => Assert.Equal(0, e.PageIndex));
+
+                // Unpin fileA -> paperclip removed from page, but attached file stays in document
+                await PdfDocumentEditService.RemoveAttachmentPinAsync(pinnedOut, unpinnedOut, Path.GetFileName(fileA));
+                var afterUnpin = await PdfDocumentEditService.ListAttachmentsAsync(unpinnedOut);
+                Assert.Equal(2, afterUnpin.Count);
+                Assert.Contains(afterUnpin, e => e.FileName == Path.GetFileName(fileA) && e.PageIndex == null);
+                Assert.Contains(afterUnpin, e => e.FileName == Path.GetFileName(fileB) && e.PageIndex == 0);
             }
             finally
             {
                 if (File.Exists(multiOut)) File.Delete(multiOut);
                 if (File.Exists(pinnedOut)) File.Delete(pinnedOut);
+                if (File.Exists(unpinnedOut)) File.Delete(unpinnedOut);
             }
         }
         finally
