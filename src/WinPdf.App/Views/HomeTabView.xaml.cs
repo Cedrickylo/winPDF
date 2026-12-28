@@ -16,6 +16,7 @@ public sealed partial class HomeTabView : UserControl
 
     public event Action? OpenFileRequested;
     public event Action? CreatePdfRequested;
+    public event Action? FillFormRequested;
     public event Action? OrganizePagesRequested;
     public event Action? ConvertOcrRequested;
     public event Action? OpenSettingsRequested;
@@ -92,6 +93,8 @@ public sealed partial class HomeTabView : UserControl
     }
 
     private void CreatePdfButton_Click(object sender, RoutedEventArgs e) => CreatePdfRequested?.Invoke();
+
+    private void FillFormButton_Click(object sender, RoutedEventArgs e) => FillFormRequested?.Invoke();
 
     private void OrganizePagesButton_Click(object sender, RoutedEventArgs e) => OrganizePagesRequested?.Invoke();
 

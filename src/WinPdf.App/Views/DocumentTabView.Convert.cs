@@ -277,6 +277,64 @@ public sealed partial class DocumentTabView
         }
     }
 
+    private async void ConvertToRtf_Click(object sender, RoutedEventArgs e)
+    {
+        await ExportTextFormatDirectAsync(PdfTextExportFormat.Rtf, "Rich Text Format", ".rtf", "Converting to RTF (.rtf)...", "RTF document saved");
+    }
+
+    private async void ConvertToXml_Click(object sender, RoutedEventArgs e)
+    {
+        await ExportTextFormatDirectAsync(PdfTextExportFormat.Xml, "XML Document", ".xml", "Converting to XML (.xml)...", "XML document saved");
+    }
+
+    private async void ConvertToHtml_Click(object sender, RoutedEventArgs e)
+    {
+        await ExportTextFormatDirectAsync(PdfTextExportFormat.Html, "Web Page (HTML)", ".html", "Converting to Web Page (.html)...", "Web page saved");
+    }
+
+    private async Task ExportTextFormatDirectAsync(
+        PdfTextExportFormat format,
+        string fileTypeLabel,
+        string extension,
+        string busyText,
+        string doneTitle)
+    {
+        if (_vm is null || _convertBusy) return;
+        var window = App.FindWindowForContent(this);
+        if (window is null) return;
+
+        var picker = new FileSavePicker
+        {
+            SuggestedStartLocation = PickerLocationId.DocumentsLibrary,
+            SuggestedFileName = Path.GetFileNameWithoutExtension(_vm.DisplayTitle)
+        };
+        picker.FileTypeChoices.Add(fileTypeLabel, [extension]);
+        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(window));
+        var dest = await picker.PickSaveFileAsync();
+        if (dest is null) return;
+
+        SetConvertBusy(true, busyText);
+        try
+        {
+            var effectiveSrc = await _vm.PrepareCurrentPdfForExportAsync();
+            await PdfExportService.ConvertPdfToTextFileAsync(
+                effectiveSrc,
+                dest.Path,
+                format,
+                useOcrFallback: UseOcrFallback,
+                ocrLanguageTag: SelectedOcrLanguageTag,
+                password: _vm.DocumentPassword,
+                progress: CreateConvertProgress($"Exporting {extension}"));
+            SetConvertBusy(false);
+            await ShowFileExportDoneDialogAsync(doneTitle, dest.Path);
+        }
+        catch (Exception ex)
+        {
+            SetConvertBusy(false);
+            await ShowInfoDialogAsync($"Export to {extension} failed", ex.Message);
+        }
+    }
+
     private async void ConvertToText_Click(object sender, RoutedEventArgs e)
     {
         if (_vm is null || XamlRoot is null || _convertBusy) return;
@@ -286,7 +344,9 @@ public sealed partial class DocumentTabView
         var fmtCombo = new ComboBox { Header = "Output format", HorizontalAlignment = HorizontalAlignment.Stretch, SelectedIndex = 0 };
         fmtCombo.Items.Add("Plain Text (.txt)");
         fmtCombo.Items.Add("Markdown (.md)");
-        fmtCombo.Items.Add("HTML (.html)");
+        fmtCombo.Items.Add("Web Page / HTML (.html)");
+        fmtCombo.Items.Add("XML Document (.xml)");
+        fmtCombo.Items.Add("Rich Text Format (.rtf)");
 
         var rangeBox = new TextBox
         {
@@ -300,7 +360,7 @@ public sealed partial class DocumentTabView
 
         var dlg = new ContentDialog
         {
-            Title = "Export PDF to text",
+            Title = "Export PDF to text / markup",
             Content = panel,
             PrimaryButtonText = "Save as...",
             CloseButtonText = "Cancel",
@@ -311,11 +371,13 @@ public sealed partial class DocumentTabView
 
         if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
 
-        var format = (PdfTextExportFormat)Math.Clamp(fmtCombo.SelectedIndex, 0, 2);
+        var format = (PdfTextExportFormat)Math.Clamp(fmtCombo.SelectedIndex, 0, 4);
         var (choiceLabel, ext) = format switch
         {
             PdfTextExportFormat.Markdown => ("Markdown Document", ".md"),
-            PdfTextExportFormat.Html => ("HTML Document", ".html"),
+            PdfTextExportFormat.Html => ("Web Page (HTML)", ".html"),
+            PdfTextExportFormat.Xml => ("XML Document", ".xml"),
+            PdfTextExportFormat.Rtf => ("Rich Text Format", ".rtf"),
             _ => ("Plain Text", ".txt")
         };
 
@@ -606,7 +668,7 @@ public sealed partial class DocumentTabView
             ViewMode = PickerViewMode.List,
             SuggestedStartLocation = PickerLocationId.DocumentsLibrary
         };
-        foreach (var ext in new[] { ".docx", ".xlsx", ".pptx", ".txt", ".md", ".csv", ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp" })
+        foreach (var ext in PdfImportService.SupportedImportExtensions)
             picker.FileTypeFilter.Add(ext);
 
         InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(window));

@@ -237,6 +237,12 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
     [ObservableProperty]
     public partial PdfAnnotationSummary? FocusedAnnotation { get; set; }
 
+    [ObservableProperty]
+    public partial bool HighlightFormFields { get; set; } = true;
+
+    public int ActiveFormFieldIndex { get; private set; } = -1;
+    public bool HasInteractiveFormFields => FormFields.Count > 0;
+
     public string ZoomPercentText => $"{Math.Round(ZoomFactor * 100)}%";
 
     public string SearchStatusText =>
@@ -258,6 +264,8 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
     public event Action<int>? NavigationRequested;
     public event Action<SearchMatch>? SearchMatchFocused;
     public event Action<PdfAnnotationSummary>? AnnotationFocused;
+    public event Action<PdfInteractiveFormField>? FormFieldFocused;
+    public event Action? FormFieldsLoaded;
     public event Action? VisualOptionsChanged;
     public event Action? LayoutOptionsChanged;
     public event Action? InteractiveOverlaysChanged;
@@ -1155,7 +1163,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         {
             if (map.TryGetValue(field.Name, out var saved))
             {
-                if (field.Kind == PdfFormFieldKind.CheckBox)
+                if (field.Kind is PdfFormFieldKind.CheckBox or PdfFormFieldKind.RadioButton)
                     field.BoolValue = saved.BoolValue;
                 else
                     field.TextValue = saved.TextValue;
@@ -1256,12 +1264,63 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
             FormFields.Clear();
             foreach (var f in formsTask.Result)
                 FormFields.Add(f);
+            ActiveFormFieldIndex = -1;
 
             ApplyPendingRecoveredFormValues();
+            OnPropertyChanged(nameof(HasInteractiveFormFields));
+            FormFieldsLoaded?.Invoke();
             InteractiveOverlaysChanged?.Invoke();
         }
         catch
         {
+        }
+    }
+
+    public void ToggleHighlightFormFields()
+    {
+        HighlightFormFields = !HighlightFormFields;
+        InteractiveOverlaysChanged?.Invoke();
+    }
+
+    public PdfInteractiveFormField? FocusNextFormField(int delta = 1)
+    {
+        if (FormFields.Count == 0) return null;
+        if (ActiveFormFieldIndex < 0)
+            ActiveFormFieldIndex = delta >= 0 ? 0 : FormFields.Count - 1;
+        else
+            ActiveFormFieldIndex = (ActiveFormFieldIndex + delta + FormFields.Count) % FormFields.Count;
+
+        var target = FormFields[ActiveFormFieldIndex];
+        CurrentPageNumber = Math.Clamp(target.PageIndex + 1, 1, Math.Max(1, PageCount));
+        FormFieldFocused?.Invoke(target);
+        return target;
+    }
+
+    public void ClearAllFormFields()
+    {
+        if (FormFields.Count == 0) return;
+        var changed = false;
+        foreach (var field in FormFields)
+        {
+            if (field.IsReadOnly) continue;
+            if (field.Kind is PdfFormFieldKind.CheckBox or PdfFormFieldKind.RadioButton)
+            {
+                if (field.BoolValue)
+                {
+                    field.BoolValue = false;
+                    changed = true;
+                }
+            }
+            else if (!string.IsNullOrEmpty(field.TextValue))
+            {
+                field.TextValue = string.Empty;
+                changed = true;
+            }
+        }
+        if (changed)
+        {
+            MarkEdited();
+            InteractiveOverlaysChanged?.Invoke();
         }
     }
 

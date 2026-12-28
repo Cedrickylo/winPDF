@@ -194,8 +194,13 @@ public sealed class PdfiumDocumentSession : IDisposable
         var logicalW = rotated ? pageInfo.HeightPoints : pageInfo.WidthPoints;
         var logicalH = rotated ? pageInfo.WidthPoints : pageInfo.HeightPoints;
 
-        var widthPx = Math.Clamp(targetWidthPx, 32, 4096);
-        var heightPx = Math.Clamp((int)Math.Round(widthPx * (logicalH / Math.Max(1.0, logicalW))), 32, 6144);
+        var (widthPx, heightPx) = DisplayScaleMath.ComputeAspectPreservingBitmapSize(
+            logicalW,
+            logicalH,
+            targetWidthPx,
+            minDimPx: 32,
+            maxWidthPx: 4096,
+            maxHeightPx: 6144);
         var stride = widthPx * 4;
         var byteLength = stride * heightPx;
 

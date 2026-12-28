@@ -7,11 +7,13 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.System;
 using WinPdf.App.Services;
 using WinPdf.App.ViewModels;
 using WinPdf.Core.Models;
+using WinPdf.Core.Rendering;
 
 namespace WinPdf.App.Controls;
 
@@ -83,6 +85,16 @@ public sealed partial class OrganizePagesView : UserControl
     private bool _pendingReorderDispatch;
     private bool _syncingZoomSlider;
     private long _renderEpoch;
+    private long _previewRefreshEpoch;
+    private XamlRoot? _subscribedXamlRoot;
+    private ScrollViewer? _gridScrollViewer;
+    private double _lastRasterizationScale;
+    private bool _isPinchZooming;
+    private bool _resettingScrollZoom;
+    private double _pinchBaseCardWidth = DefaultCardWidth;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _previewRefreshTimer;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _pinchCommitTimer;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _resetZoomGuardTimer;
     private double _cardWidth = 188.0;
     private const double MinCardWidth = 120.0;
     private const double MaxCardWidth = 320.0;
@@ -90,11 +102,230 @@ public sealed partial class OrganizePagesView : UserControl
 
     public OrganizePagesView()
     {
-        InitializeComponent();
+        _previewRefreshTimer = DispatcherQueue.CreateTimer();
+        _previewRefreshTimer.Interval = TimeSpan.FromMilliseconds(150);
+        _previewRefreshTimer.IsRepeating = false;
+        _previewRefreshTimer.Tick += (_, _) => _ = RefreshRealizedCardPreviewsAsync();
+
+        _pinchCommitTimer = DispatcherQueue.CreateTimer();
+        _pinchCommitTimer.Interval = TimeSpan.FromMilliseconds(140);
+        _pinchCommitTimer.IsRepeating = false;
+        _pinchCommitTimer.Tick += (_, _) => CommitPinchZoom();
+
+        _resetZoomGuardTimer = DispatcherQueue.CreateTimer();
+        _resetZoomGuardTimer.Interval = TimeSpan.FromMilliseconds(150);
+        _resetZoomGuardTimer.IsRepeating = false;
+        _resetZoomGuardTimer.Tick += (_, _) => _resettingScrollZoom = false;
+
+        _syncingZoomSlider = true;
+        try
+        {
+            InitializeComponent();
+        }
+        finally
+        {
+            _syncingZoomSlider = false;
+        }
+
         PagesGridView.ItemsSource = _cards;
         _cards.CollectionChanged += Cards_CollectionChanged;
-        OrganizeRootGrid.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(PagesGridView_PointerWheelChanged), handledEventsToo: true);
-        OrganizeRootGrid.AddHandler(UIElement.ManipulationDeltaEvent, new ManipulationDeltaEventHandler(OrganizeRootGrid_ManipulationDelta), handledEventsToo: true);
+        OrganizeRootGrid.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(PagesGridView_PointerWheelChanged), handledEventsToo: false);
+
+        Loaded += OrganizePagesView_Loaded;
+        Unloaded += OrganizePagesView_Unloaded;
+    }
+
+    private void OrganizePagesView_Loaded(object sender, RoutedEventArgs e)
+    {
+        SubscribeToXamlRoot();
+        EnsureGridScrollViewerAttached();
+        var scale = DisplayScaleHelper.GetScaleForElement(this);
+        if (Math.Abs(scale - _lastRasterizationScale) > 0.01)
+        {
+            _lastRasterizationScale = scale;
+            _ = RefreshRealizedCardPreviewsAsync();
+        }
+    }
+
+    private void OrganizePagesView_Unloaded(object sender, RoutedEventArgs e)
+    {
+        UnsubscribeFromXamlRoot();
+        DetachGridScrollViewer();
+        _previewRefreshTimer.Stop();
+        _pinchCommitTimer.Stop();
+        _resetZoomGuardTimer.Stop();
+    }
+
+    private void PagesGridView_Loaded(object sender, RoutedEventArgs e)
+    {
+        EnsureGridScrollViewerAttached();
+    }
+
+    private void PagesGridView_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (_gridScrollViewer is null)
+            EnsureGridScrollViewerAttached();
+    }
+
+    private void EnsureGridScrollViewerAttached()
+    {
+        if (_gridScrollViewer is not null) return;
+        var sv = FindDescendant<ScrollViewer>(PagesGridView);
+        if (sv is null) return;
+
+        _gridScrollViewer = sv;
+        sv.ZoomMode = ZoomMode.Enabled;
+        sv.HorizontalScrollMode = ScrollMode.Auto;
+        sv.HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden;
+        sv.VerticalScrollMode = ScrollMode.Auto;
+        sv.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+        sv.IsZoomInertiaEnabled = false;
+        SyncScrollViewerZoomLimits();
+        sv.ViewChanged += GridScrollViewer_ViewChanged;
+    }
+
+    private void DetachGridScrollViewer()
+    {
+        if (_gridScrollViewer is not null)
+        {
+            _gridScrollViewer.ViewChanged -= GridScrollViewer_ViewChanged;
+            _gridScrollViewer = null;
+        }
+        _isPinchZooming = false;
+        _resettingScrollZoom = false;
+    }
+
+    private void SyncScrollViewerZoomLimits()
+    {
+        if (_gridScrollViewer is null) return;
+        var (minZoom, maxZoom) = DisplayScaleMath.ComputePinchZoomLimits(_cardWidth, MinCardWidth, MaxCardWidth);
+        _gridScrollViewer.MinZoomFactor = minZoom;
+        _gridScrollViewer.MaxZoomFactor = maxZoom;
+    }
+
+    private void GridScrollViewer_ViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
+    {
+        var sv = _gridScrollViewer;
+        if (sv is null) return;
+
+        var zoom = sv.ZoomFactor;
+        if (_resettingScrollZoom)
+        {
+            if (Math.Abs(zoom - 1.0f) < 0.005f || !e.IsIntermediate)
+            {
+                _resettingScrollZoom = false;
+                _resetZoomGuardTimer.Stop();
+            }
+            return;
+        }
+
+        if (!_isPinchZooming && Math.Abs(zoom - 1.0f) <= 0.004f)
+            return;
+
+        if (!_isPinchZooming)
+        {
+            _isPinchZooming = true;
+            _pinchBaseCardWidth = _cardWidth;
+        }
+
+        var liveWidth = DisplayScaleMath.ComputePinchedCardWidth(_pinchBaseCardWidth, zoom, MinCardWidth, MaxCardWidth);
+        _syncingZoomSlider = true;
+        try
+        {
+            CardSizeSlider.Value = liveWidth;
+        }
+        finally
+        {
+            _syncingZoomSlider = false;
+        }
+
+        if (e.IsIntermediate)
+        {
+            _pinchCommitTimer.Stop();
+            _pinchCommitTimer.Start();
+        }
+        else
+        {
+            CommitPinchZoom();
+        }
+    }
+
+    private void CommitPinchZoom()
+    {
+        _pinchCommitTimer.Stop();
+        if (!_isPinchZooming || _gridScrollViewer is not { } sv) return;
+
+        _isPinchZooming = false;
+        var finalWidth = DisplayScaleMath.ComputePinchedCardWidth(_pinchBaseCardWidth, sv.ZoomFactor, MinCardWidth, MaxCardWidth);
+        var verticalRatio = sv.ScrollableHeight > 1.0
+            ? Math.Clamp(sv.VerticalOffset / sv.ScrollableHeight, 0.0, 1.0)
+            : 0.0;
+
+        if (Math.Abs(sv.ZoomFactor - 1.0f) > 0.003f)
+        {
+            _resettingScrollZoom = true;
+            _resetZoomGuardTimer.Stop();
+            _resetZoomGuardTimer.Start();
+            sv.ChangeView(0.0, null, 1.0f, disableAnimation: true);
+        }
+
+        ApplyCardWidth(finalWidth);
+
+        if (verticalRatio > 0.01)
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_gridScrollViewer is { } curSv && curSv.ScrollableHeight > 1.0)
+                {
+                    curSv.ChangeView(0.0, verticalRatio * curSv.ScrollableHeight, null, disableAnimation: true);
+                }
+            });
+        }
+    }
+
+    private static T? FindDescendant<T>(DependencyObject root) where T : DependencyObject
+    {
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match)
+                return match;
+            var nested = FindDescendant<T>(child);
+            if (nested is not null)
+                return nested;
+        }
+        return null;
+    }
+
+    private void SubscribeToXamlRoot()
+    {
+        if (ReferenceEquals(_subscribedXamlRoot, XamlRoot)) return;
+        UnsubscribeFromXamlRoot();
+        if (XamlRoot is not null)
+        {
+            _subscribedXamlRoot = XamlRoot;
+            _subscribedXamlRoot.Changed += XamlRoot_Changed;
+        }
+    }
+
+    private void UnsubscribeFromXamlRoot()
+    {
+        if (_subscribedXamlRoot is not null)
+        {
+            _subscribedXamlRoot.Changed -= XamlRoot_Changed;
+            _subscribedXamlRoot = null;
+        }
+    }
+
+    private void XamlRoot_Changed(XamlRoot sender, XamlRootChangedEventArgs args)
+    {
+        var newScale = DisplayScaleMath.NormalizeScale(sender.RasterizationScale);
+        if (Math.Abs(newScale - _lastRasterizationScale) > 0.01)
+        {
+            _lastRasterizationScale = newScale;
+            _ = RefreshRealizedCardPreviewsAsync();
+        }
     }
 
     public void StepZoom(double deltaPixels) => ApplyCardWidth(_cardWidth + deltaPixels);
@@ -106,22 +337,32 @@ public sealed partial class OrganizePagesView : UserControl
         if (Math.Abs(clamped - _cardWidth) < 0.5) return;
 
         _cardWidth = clamped;
-        _syncingZoomSlider = true;
-        try
+        if (CardSizeSlider is not null)
         {
-            CardSizeSlider.Value = clamped;
-        }
-        finally
-        {
-            _syncingZoomSlider = false;
+            _syncingZoomSlider = true;
+            try
+            {
+                CardSizeSlider.Value = clamped;
+            }
+            finally
+            {
+                _syncingZoomSlider = false;
+            }
         }
 
         foreach (var card in _cards)
             card.UpdateScale(_cardWidth);
+
+        SyncScrollViewerZoomLimits();
+
+        _previewRefreshTimer?.Stop();
+        _previewRefreshTimer?.Start();
     }
 
     private void PagesGridView_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
     {
+        if (e.Handled) return;
+
         var isCtrlDown = e.KeyModifiers.HasFlag(VirtualKeyModifiers.Control) ||
             InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
                 .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
@@ -130,19 +371,10 @@ public sealed partial class OrganizePagesView : UserControl
         var delta = e.GetCurrentPoint(PagesGridView).Properties.MouseWheelDelta;
         if (delta == 0) return;
 
-        // Works smoothly for both discrete mouse wheel notches (+/-120) and precision trackpad pinch deltas
+        // Smoothly handles discrete mouse wheel notches (+/-120) and Ctrl+Wheel touchpad deltas
         var step = (delta / 120.0) * 24.0;
         if (Math.Abs(step) < 1.0) step = delta > 0 ? 1.0 : -1.0;
         ApplyCardWidth(_cardWidth + step);
-        e.Handled = true;
-    }
-
-    private void OrganizeRootGrid_ManipulationDelta(object sender, ManipulationDeltaRoutedEventArgs e)
-    {
-        var scale = e.Delta.Scale;
-        if (Math.Abs(scale - 1.0f) < 0.001f) return;
-
-        ApplyCardWidth(_cardWidth * scale);
         e.Handled = true;
     }
 
@@ -177,6 +409,11 @@ public sealed partial class OrganizePagesView : UserControl
 
     public void Detach()
     {
+        UnsubscribeFromXamlRoot();
+        DetachGridScrollViewer();
+        _previewRefreshTimer.Stop();
+        _pinchCommitTimer.Stop();
+        _resetZoomGuardTimer.Stop();
         if (_vm is not null)
         {
             _vm.DocumentPagesChanged -= OnDocumentPagesChanged;
@@ -197,6 +434,7 @@ public sealed partial class OrganizePagesView : UserControl
     public void RefreshCards(IReadOnlyCollection<int>? restoreSelection = null)
     {
         if (_vm is null) return;
+        EnsureGridScrollViewerAttached();
         _renderEpoch++;
         _isRebuilding = true;
         try
@@ -338,7 +576,8 @@ public sealed partial class OrganizePagesView : UserControl
 
             try
             {
-                var renderW = Math.Clamp((int)Math.Round(card.PaperWidth * 1.8), 220, 520);
+                var scale = DisplayScaleHelper.GetScaleForElement(this);
+                var renderW = DisplayScaleMath.ComputeThumbnailRenderWidthPx(card.PaperWidth, scale, minWidthPx: 200, maxWidthPx: 1024);
                 using var bmp = await vm.Session.RenderPageAsync(card.OriginalPageIndex, renderW, ReadingTheme.Light, 0);
                 if (e.InRecycleQueue || _vm != vm || epoch != _renderEpoch) return;
 
@@ -349,6 +588,51 @@ public sealed partial class OrganizePagesView : UserControl
                 }
                 wb.Invalidate();
                 img.Source = wb;
+                img.Tag = bmp.PixelWidth;
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private async Task RefreshRealizedCardPreviewsAsync()
+    {
+        var vm = _vm;
+        if (vm is null || Visibility != Visibility.Visible || _cards.Count == 0)
+            return;
+
+        var epoch = Interlocked.Increment(ref _previewRefreshEpoch);
+        var renderEpoch = _renderEpoch;
+        var scale = DisplayScaleHelper.GetScaleForElement(this);
+
+        for (var i = 0; i < _cards.Count; i++)
+        {
+            if (_vm != vm || epoch != _previewRefreshEpoch || renderEpoch != _renderEpoch) return;
+            if (PagesGridView.ContainerFromIndex(i) is not GridViewItem container) continue;
+            if (container.ContentTemplateRoot is not FrameworkElement root) continue;
+            if (root.FindName("CardPreviewImage") is not Image img) continue;
+
+            var card = _cards[i];
+            if (card.OriginalPageIndex >= vm.Session.PageCount) continue;
+
+            var targetW = DisplayScaleMath.ComputeThumbnailRenderWidthPx(card.PaperWidth, scale, minWidthPx: 200, maxWidthPx: 1024);
+            if (img.Tag is int prevW && Math.Abs(prevW - targetW) <= 36 && img.Source is not null)
+                continue;
+
+            try
+            {
+                using var bmp = await vm.Session.RenderPageAsync(card.OriginalPageIndex, targetW, ReadingTheme.Light, 0);
+                if (_vm != vm || epoch != _previewRefreshEpoch || renderEpoch != _renderEpoch) return;
+
+                var wb = new WriteableBitmap(bmp.PixelWidth, bmp.PixelHeight);
+                using (var stream = wb.PixelBuffer.AsStream())
+                {
+                    stream.Write(bmp.Pixels);
+                }
+                wb.Invalidate();
+                img.Source = wb;
+                img.Tag = bmp.PixelWidth;
             }
             catch
             {
@@ -375,6 +659,8 @@ public sealed partial class OrganizePagesView : UserControl
     private void CardSizeSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
         if (_syncingZoomSlider) return;
+        _isPinchZooming = false;
+        _pinchCommitTimer?.Stop();
         ApplyCardWidth(e.NewValue);
     }
 

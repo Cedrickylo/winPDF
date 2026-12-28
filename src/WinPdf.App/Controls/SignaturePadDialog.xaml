@@ -68,6 +68,7 @@
                         IsHitTestVisible="False" />
                     <canvas:CanvasControl
                         x:Name="SignatureCanvas"
+                        ManipulationMode="None"
                         Draw="SignatureCanvas_Draw"
                         PointerPressed="SignatureCanvas_PointerPressed"
                         PointerMoved="SignatureCanvas_PointerMoved"

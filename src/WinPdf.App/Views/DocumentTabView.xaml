@@ -552,15 +552,23 @@
                         </StackPanel>
                     </ToggleButton>
 
-                    <!-- Fill & Sign: Form Marks (shows active accent highlight + checked glyph!) + Signature -->
-                    <Button x:Name="ToolFormMarksBtn" Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Fill marks (Check, Cross, Dot, Box)">
+                    <!-- Fill & Sign: Form Marks + Interactive AcroForm Tools + Signature -->
+                    <Button x:Name="ToolFormMarksBtn" Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Fill interactive forms or place checkmarks &amp; symbols">
                         <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                             <TextBlock x:Name="FormMarksGlyphText" Text="✓" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
-                            <TextBlock x:Name="FormMarksLabel" Text="Fill" FontSize="12" VerticalAlignment="Center" />
+                            <TextBlock x:Name="FormMarksLabel" Text="Fill Form" FontSize="12" VerticalAlignment="Center" />
                             <FontIcon x:Name="FormMarksChevron" Glyph="&#xE70D;" FontSize="9" />
                         </StackPanel>
                         <Button.Flyout>
                             <MenuFlyout x:Name="FormMarksFlyout" Placement="Bottom" ShouldConstrainToRootBounds="False" Opening="GenericMenuFlyout_Opening">
+                                <MenuFlyoutItem x:Name="FormNextFieldMenuItem" Text="Jump to next form field" Click="FormNextField_Click">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE72A;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                                <ToggleMenuFlyoutItem x:Name="FormHighlightFieldsMenuItem" Text="Highlight fillable fields" IsChecked="True" Click="FormHighlightToggle_Click" />
+                                <MenuFlyoutItem x:Name="FormClearAllMenuItem" Text="Clear all form fields..." Click="FormClearAll_Click">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE74D;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                                <MenuFlyoutSeparator />
                                 <ToggleMenuFlyoutItem x:Name="MarkCheckItem" Text="✓  Checkmark" Tag="check" Click="FormMarkMenu_Click" />
                                 <ToggleMenuFlyoutItem x:Name="MarkCrossItem" Text="✕  Cross" Tag="cross" Click="FormMarkMenu_Click" />
                                 <ToggleMenuFlyoutItem x:Name="MarkDotItem" Text="●  Dot" Tag="dot" Click="FormMarkMenu_Click" />
@@ -843,10 +851,10 @@
                             <TextBlock x:Name="ConvImagesLabel" Text="Images" FontSize="12" />
                         </StackPanel>
                     </Button>
-                    <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Export PDF as Plain Text, Markdown, or HTML" Click="ConvertToText_Click">
+                    <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Export PDF as Plain Text, RTF, HTML (Web Page), XML, or Markdown" Click="ConvertToText_Click">
                         <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                             <FontIcon Glyph="&#xE8D2;" FontSize="13" />
-                            <TextBlock x:Name="ConvTextLabel" Text="Text" FontSize="12" />
+                            <TextBlock x:Name="ConvTextLabel" Text="Text / RTF / XML" FontSize="12" />
                         </StackPanel>
                     </Button>
 
@@ -869,7 +877,7 @@
 
                         <Border Width="1" Height="18" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="2,0" />
 
-                        <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Convert Office docs, Markdown, text, or images into a new PDF" Click="ConvertFilesToPdf_Click">
+                        <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Convert Office docs, RTF, Markdown, text, or images into a new PDF" Click="ConvertFilesToPdf_Click">
                             <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                                 <FontIcon Glyph="&#xE8AB;" FontSize="13" />
                                 <TextBlock Text="Files to PDF" FontSize="12" />
@@ -1172,6 +1180,33 @@
                 <controls:PdfViewportControl x:Name="Viewport" />
                 <controls:OrganizePagesView x:Name="OrganizePagesGrid" Visibility="Collapsed" />
 
+                <!-- Floating Interactive Form Banner docked top-center when AcroForm fields are detected -->
+                <Border
+                    x:Name="FormDetectedBanner"
+                    Visibility="Collapsed"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Top"
+                    Margin="12,10,12,0"
+                    Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="10,5">
+                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <FontIcon Glyph="&#xE9D5;" FontSize="13" Foreground="{ThemeResource AccentFillColorDefaultBrush}" />
+                        <TextBlock x:Name="FormDetectedBannerText" Text="Fillable form detected" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <Button Height="26" Padding="8,0" CornerRadius="4" Style="{StaticResource AccentButtonStyle}" Click="FormNextField_Click" ToolTipService.ToolTip="Jump to next fillable field">
+                            <TextBlock Text="Fill fields" FontSize="11.5" FontWeight="SemiBold" />
+                        </Button>
+                        <Button Height="26" Padding="7,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" Click="FormClearAll_Click" ToolTipService.ToolTip="Clear all form fields">
+                            <TextBlock Text="Clear" FontSize="11.5" />
+                        </Button>
+                        <Button Width="24" Height="24" Padding="0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Dismiss banner" Click="DismissFormBanner_Click">
+                            <FontIcon Glyph="&#xE711;" FontSize="10" />
+                        </Button>
+                    </StackPanel>
+                </Border>
+
                 <!-- Floating Animated Search Card docked top-right inside viewport -->
                 <Border
                     x:Name="SearchBarBorder"
@@ -1251,6 +1286,35 @@
                             <StackPanel Spacing="4">
                                 <TextBlock x:Name="ModeContextTitle" Text="Read mode" FontWeight="SemiBold" FontSize="13" />
                                 <TextBlock x:Name="ModeContextDescription" Text="Pinch or Ctrl+Scroll to zoom, drag to pan, Ctrl+F to search." FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Interactive AcroForm Inspector Card (visible whenever PDF has fillable form fields) -->
+                        <Border x:Name="InteractiveFormInspectorCard" Visibility="Collapsed" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}" BorderThickness="1" CornerRadius="6" Padding="10">
+                            <StackPanel Spacing="8">
+                                <Grid>
+                                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <FontIcon Glyph="&#xE9D5;" FontSize="12" Foreground="{ThemeResource AccentFillColorDefaultBrush}" />
+                                        <TextBlock Text="Interactive form" FontSize="12" FontWeight="SemiBold" />
+                                    </StackPanel>
+                                    <TextBlock x:Name="InspectorFormCountBadge" Text="0 fields" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="{ThemeResource AccentFillColorDefaultBrush}" FontWeight="SemiBold" />
+                                </Grid>
+                                <Grid ColumnSpacing="6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Button Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,5" FontSize="11" Content="Prev field" Click="FormPrevField_Click" />
+                                    <Button Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,5" FontSize="11" Content="Next field" Click="FormNextField_Click" />
+                                </Grid>
+                                <ToggleSwitch
+                                    x:Name="InspectorHighlightFieldsToggle"
+                                    Header="Highlight fields"
+                                    IsOn="True"
+                                    OnContent="On"
+                                    OffContent="Off"
+                                    Toggled="InspectorHighlightFieldsToggle_Toggled" />
+                                <Button HorizontalAlignment="Stretch" Padding="6,5" FontSize="11" Content="Clear all form fields" Click="FormClearAll_Click" />
                             </StackPanel>
                         </Border>
 
@@ -1567,12 +1631,16 @@
                                             <RowDefinition Height="Auto" />
                                             <RowDefinition Height="Auto" />
                                             <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
                                         </Grid.RowDefinitions>
                                         <Button Grid.Row="0" Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Word (.docx)" Click="ConvertToWord_Click" />
                                         <Button Grid.Row="0" Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Excel (.xlsx)" Click="ConvertToExcel_Click" />
                                         <Button Grid.Row="1" Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="PowerPoint" Click="ConvertToPowerPoint_Click" />
                                         <Button Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Images..." Click="ConvertToImages_Click" />
-                                        <Button Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Text / Markdown / HTML..." Click="ConvertToText_Click" />
+                                        <Button Grid.Row="2" Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="RTF (.rtf)" Click="ConvertToRtf_Click" />
+                                        <Button Grid.Row="2" Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="XML (.xml)" Click="ConvertToXml_Click" />
+                                        <Button Grid.Row="3" Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="HTML (Web)" Click="ConvertToHtml_Click" />
+                                        <Button Grid.Row="3" Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="TXT / More..." Click="ConvertToText_Click" />
                                     </Grid>
                                 </StackPanel>
                             </Border>
@@ -1582,7 +1650,7 @@
                                     <TextBlock Text="OCR &amp; import" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                     <Button HorizontalAlignment="Stretch" Padding="8,6" FontSize="11.5" Content="Recognize text (OCR)..." Click="ConvertOcrExtract_Click" />
                                     <Button HorizontalAlignment="Stretch" Padding="8,6" FontSize="11.5" Content="Make PDF searchable (OCR)..." Click="ConvertMakeSearchable_Click" />
-                                    <Button HorizontalAlignment="Stretch" Padding="8,6" FontSize="11.5" Content="Convert Office / Images to PDF..." Click="ConvertFilesToPdf_Click" />
+                                    <Button HorizontalAlignment="Stretch" Padding="8,6" FontSize="11.5" Content="Convert Office / RTF / Images to PDF..." Click="ConvertFilesToPdf_Click" />
                                 </StackPanel>
                             </Border>
 

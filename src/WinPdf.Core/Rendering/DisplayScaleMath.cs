@@ -1,0 +1,264 @@
+namespace WinPdf.Core.Rendering;
+
+/// <summary>
+/// Pure, platform-agnostic DPI and display auto-scaling calculations for Per-Monitor V2 HiDPI support.
+/// Converts between device-independent pixels (DIPs, 1/96 in) and physical screen pixels, clamps window
+/// sizes/positions to display work areas (including negative multi-monitor coordinates), and computes
+/// crisp native-resolution render targets for PDF pages, slides, and thumbnails.
+/// </summary>
+public static class DisplayScaleMath
+{
+    public const double MinScaleFactor = 0.5;
+    public const double MaxScaleFactor = 5.0;
+
+    public static double NormalizeScale(double scaleFactor)
+    {
+        if (double.IsNaN(scaleFactor) || double.IsInfinity(scaleFactor) || scaleFactor <= 0.0)
+            return 1.0;
+
+        return Math.Clamp(scaleFactor, MinScaleFactor, MaxScaleFactor);
+    }
+
+    public static int DipToPhysicalPixels(double dip, double scaleFactor)
+    {
+        var scale = NormalizeScale(scaleFactor);
+        return (int)Math.Round(dip * scale, MidpointRounding.AwayFromZero);
+    }
+
+    public static double PhysicalPixelsToDip(double physicalPx, double scaleFactor)
+    {
+        var scale = NormalizeScale(scaleFactor);
+        return physicalPx / scale;
+    }
+
+    /// <summary>
+    /// Converts logical minimum window dimensions (DIPs) into physical pixels for OverlappedPresenter,
+    /// clamped so the minimum never exceeds the target monitor's usable work area.
+    /// </summary>
+    public static (int MinWidthPx, int MinHeightPx) ComputeMinimumWindowSizePx(
+        double minWidthDip,
+        double minHeightDip,
+        int workAreaWidthPx,
+        int workAreaHeightPx,
+        double scaleFactor)
+    {
+        var scale = NormalizeScale(scaleFactor);
+        var minW = Math.Max(200, DipToPhysicalPixels(minWidthDip, scale));
+        var minH = Math.Max(160, DipToPhysicalPixels(minHeightDip, scale));
+
+        if (workAreaWidthPx > 0)
+            minW = Math.Min(minW, Math.Max(200, workAreaWidthPx));
+        if (workAreaHeightPx > 0)
+            minH = Math.Min(minH, Math.Max(160, workAreaHeightPx));
+
+        return (minW, minH);
+    }
+
+    /// <summary>
+    /// Computes an initial physical-pixel window rectangle scaled for the monitor's DPI,
+    /// auto-clamped to fit comfortably within the monitor's work area (up to 92% when the desired
+    /// logical size would overflow high-scaled screens like 1080p @ 150%/175%), and centered inside
+    /// the work area (preserving negative multi-monitor coordinates).
+    /// </summary>
+    public static (int X, int Y, int WidthPx, int HeightPx) ComputeInitialWindowBounds(
+        double desiredWidthDip,
+        double desiredHeightDip,
+        double minWidthDip,
+        double minHeightDip,
+        int workAreaX,
+        int workAreaY,
+        int workAreaWidthPx,
+        int workAreaHeightPx,
+        double scaleFactor)
+    {
+        var scale = NormalizeScale(scaleFactor);
+        var desiredW = Math.Max(200, DipToPhysicalPixels(desiredWidthDip, scale));
+        var desiredH = Math.Max(160, DipToPhysicalPixels(desiredHeightDip, scale));
+        var (minW, minH) = ComputeMinimumWindowSizePx(minWidthDip, minHeightDip, workAreaWidthPx, workAreaHeightPx, scale);
+
+        var widthPx = Math.Max(minW, desiredW);
+        var heightPx = Math.Max(minH, desiredH);
+
+        if (workAreaWidthPx > 0)
+        {
+            var maxComfortableW = Math.Max(minW, (int)Math.Round(workAreaWidthPx * 0.92));
+            widthPx = Math.Min(widthPx, Math.Min(workAreaWidthPx, maxComfortableW));
+        }
+
+        if (workAreaHeightPx > 0)
+        {
+            var maxComfortableH = Math.Max(minH, (int)Math.Round(workAreaHeightPx * 0.92));
+            heightPx = Math.Min(heightPx, Math.Min(workAreaHeightPx, maxComfortableH));
+        }
+
+        var x = workAreaWidthPx > 0
+            ? workAreaX + Math.Max(0, (workAreaWidthPx - widthPx) / 2)
+            : workAreaX;
+        var y = workAreaHeightPx > 0
+            ? workAreaY + Math.Max(0, (workAreaHeightPx - heightPx) / 2)
+            : workAreaY;
+
+        return (x, y, widthPx, heightPx);
+    }
+
+    /// <summary>
+    /// Clamps a physical window position within the target display's work area without assuming
+    /// coordinates are non-negative (supports monitors positioned to the left or above the primary display).
+    /// </summary>
+    public static (int X, int Y) ClampWindowPositionToWorkArea(
+        int desiredX,
+        int desiredY,
+        int windowWidthPx,
+        int windowHeightPx,
+        int workAreaX,
+        int workAreaY,
+        int workAreaWidthPx,
+        int workAreaHeightPx)
+    {
+        if (workAreaWidthPx <= 0 || workAreaHeightPx <= 0)
+            return (desiredX, desiredY);
+
+        var maxX = workAreaX + Math.Max(0, workAreaWidthPx - Math.Max(0, windowWidthPx));
+        var maxY = workAreaY + Math.Max(0, workAreaHeightPx - Math.Max(0, windowHeightPx));
+
+        var clampedX = Math.Clamp(desiredX, workAreaX, maxX);
+        var clampedY = Math.Clamp(desiredY, workAreaY, maxY);
+        return (clampedX, clampedY);
+    }
+
+    /// <summary>
+    /// Computes the native physical pixel width to rasterize a PDF page in the main viewport
+    /// given its logical DIP width, current zoom factor, and display rasterization scale.
+    /// </summary>
+    public static int ComputePdfRenderWidthPx(
+        double logicalWidthDip,
+        double zoomFactor,
+        double rasterizationScale,
+        int minWidthPx = 240,
+        int maxWidthPx = 4096)
+    {
+        var scale = NormalizeScale(rasterizationScale);
+        var zoom = Math.Clamp(zoomFactor, 0.1, 10.0);
+        var target = (int)Math.Round(Math.Max(1.0, logicalWidthDip) * zoom * scale);
+        return Math.Clamp(target, minWidthPx, maxWidthPx);
+    }
+
+    /// <summary>
+    /// Computes the native physical pixel width for page thumbnails and Organize grid cards.
+    /// Applies a light 1.25x supersampling floor on 100% displays and scales natively on HiDPI displays.
+    /// </summary>
+    public static int ComputeThumbnailRenderWidthPx(
+        double logicalWidthDip,
+        double rasterizationScale,
+        int minWidthPx = 160,
+        int maxWidthPx = 1024)
+    {
+        var effectiveScale = Math.Max(NormalizeScale(rasterizationScale), 1.25);
+        var target = (int)Math.Round(Math.Max(1.0, logicalWidthDip) * effectiveScale);
+        return Math.Clamp(target, minWidthPx, maxWidthPx);
+    }
+
+    /// <summary>
+    /// Computes the exact physical pixel width for a Stretch="Uniform" fullscreen slideshow page
+    /// so both landscape and portrait slides render crisp at native 4K/HiDPI without wasting memory.
+    /// </summary>
+    public static int ComputeSlideRenderWidthPx(
+        double viewportWidthDip,
+        double viewportHeightDip,
+        double pageWidthPts,
+        double pageHeightPts,
+        double rasterizationScale,
+        int minWidthPx = 640,
+        int maxWidthPx = 4096,
+        int maxHeightPx = 4096)
+    {
+        var scale = NormalizeScale(rasterizationScale);
+        var vpW = viewportWidthDip > 32 ? viewportWidthDip : 1280.0;
+        var vpH = viewportHeightDip > 32 ? viewportHeightDip : 720.0;
+
+        var safePageW = Math.Max(1.0, pageWidthPts);
+        var safePageH = Math.Max(1.0, pageHeightPts);
+        var pageAspect = safePageW / safePageH;
+
+        var physVpW = vpW * scale;
+        var physVpH = vpH * scale;
+
+        double fittedWidthPx;
+        if (physVpW / physVpH > pageAspect)
+        {
+            // Height-constrained (e.g. portrait slide on landscape display)
+            fittedWidthPx = physVpH * pageAspect;
+        }
+        else
+        {
+            // Width-constrained (e.g. widescreen slide)
+            fittedWidthPx = physVpW;
+        }
+
+        // Also ensure resulting height stays within maxHeightPx
+        var maxWidthForHeight = maxHeightPx * pageAspect;
+        var effectiveMaxW = Math.Max(minWidthPx, Math.Min(maxWidthPx, (int)Math.Floor(maxWidthForHeight)));
+
+        return Math.Clamp((int)Math.Round(fittedWidthPx), minWidthPx, effectiveMaxW);
+    }
+
+    /// <summary>
+    /// Computes exact pixel dimensions for PDFium bitmap allocation while preserving aspect ratio
+    /// even when a very tall page reaches the maximum allowed height.
+    /// </summary>
+    public static (int WidthPx, int HeightPx) ComputeAspectPreservingBitmapSize(
+        double pageWidthPts,
+        double pageHeightPts,
+        int targetWidthPx,
+        int minDimPx = 32,
+        int maxWidthPx = 4096,
+        int maxHeightPx = 6144)
+    {
+        var safeW = Math.Max(1.0, pageWidthPts);
+        var safeH = Math.Max(1.0, pageHeightPts);
+        var aspectHOverW = safeH / safeW;
+
+        var widthPx = Math.Clamp(targetWidthPx, minDimPx, maxWidthPx);
+        var rawHeight = (int)Math.Round(widthPx * aspectHOverW);
+
+        if (rawHeight > maxHeightPx)
+        {
+            var heightPx = maxHeightPx;
+            var scaledWidth = Math.Clamp((int)Math.Round(heightPx / aspectHOverW), minDimPx, maxWidthPx);
+            return (scaledWidth, heightPx);
+        }
+
+        return (widthPx, Math.Max(minDimPx, rawHeight));
+    }
+
+    /// <summary>
+    /// Computes safe ScrollViewer MinZoomFactor / MaxZoomFactor bounds around 1.0 for live pinch-to-zoom
+    /// card resizing so DirectManipulation always spans the full [minCardWidth, maxCardWidth] range
+    /// while strictly satisfying MinZoomFactor &lt; 1.0f &lt; MaxZoomFactor.
+    /// </summary>
+    public static (float MinZoomFactor, float MaxZoomFactor) ComputePinchZoomLimits(
+        double currentCardWidth,
+        double minCardWidth,
+        double maxCardWidth)
+    {
+        var cur = Math.Clamp(currentCardWidth, minCardWidth, maxCardWidth);
+        var minZoom = Math.Clamp((float)(minCardWidth / cur), 0.2f, 0.95f);
+        var maxZoom = Math.Clamp((float)(maxCardWidth / cur), 1.05f, 4.0f);
+        return (minZoom, maxZoom);
+    }
+
+    /// <summary>
+    /// Computes the resulting clamped card width from a pinch base width and ScrollViewer ZoomFactor.
+    /// </summary>
+    public static double ComputePinchedCardWidth(
+        double baseCardWidth,
+        double zoomFactor,
+        double minCardWidth,
+        double maxCardWidth)
+    {
+        if (double.IsNaN(zoomFactor) || double.IsInfinity(zoomFactor) || zoomFactor <= 0.0)
+            return Math.Clamp(Math.Round(baseCardWidth), minCardWidth, maxCardWidth);
+
+        return Math.Clamp(Math.Round(baseCardWidth * zoomFactor), minCardWidth, maxCardWidth);
+    }
+}

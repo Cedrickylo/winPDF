@@ -80,7 +80,9 @@ public sealed class PdfPrintService : IDisposable
         var pageIndex = Math.Clamp(e.PageNumber - 1, 0, Math.Max(0, _session.PageCount - 1));
         var pageSize = _printTaskOptions?.GetPageDescription((uint)e.PageNumber).PageSize
             ?? new Windows.Foundation.Size(816, 1056);
-        var visual = BuildPrintablePageVisual(pageIndex, pageSize.Width, pageSize.Height, targetWidthPx: 720);
+        var scale = DisplayScaleHelper.GetScaleForWindow(_window);
+        var previewWidthPx = Math.Clamp((int)Math.Round(720.0 * scale), 720, 1440);
+        var visual = BuildPrintablePageVisual(pageIndex, pageSize.Width, pageSize.Height, targetWidthPx: previewWidthPx);
         _printDocument?.SetPreviewPage(e.PageNumber, visual);
     }
 
@@ -90,7 +92,9 @@ public sealed class PdfPrintService : IDisposable
         for (var i = 0; i < _session.PageCount; i++)
         {
             var desc = e.PrintTaskOptions.GetPageDescription((uint)(i + 1));
-            var visual = BuildPrintablePageVisual(i, desc.PageSize.Width, desc.PageSize.Height, targetWidthPx: 1500);
+            var printDpi = desc.DpiX > 0 ? Math.Clamp((double)desc.DpiX, 150.0, 300.0) : 220.0;
+            var printWidthPx = Math.Clamp((int)Math.Round((desc.PageSize.Width / 96.0) * printDpi), 1500, 3200);
+            var visual = BuildPrintablePageVisual(i, desc.PageSize.Width, desc.PageSize.Height, targetWidthPx: printWidthPx);
             _printPages.Add(visual);
             _printDocument?.AddPage(visual);
         }

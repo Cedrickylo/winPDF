@@ -17,10 +17,15 @@ namespace WinPdf.Core.Services;
 
 /// <summary>
 /// 100% offline conversion TO PDF: supports Word (.docx), Excel (.xlsx), PowerPoint (.pptx),
-/// Markdown (.md), Plain Text (.txt), CSV (.csv), and batch Images (.png, .jpg, .bmp, .tif, .webp).
+/// Rich Text (.rtf), Markdown (.md), Plain Text (.txt), CSV (.csv), and batch Images (.png, .jpg, .bmp, .tif, .webp).
 /// </summary>
 public static class PdfImportService
 {
+    public static readonly string[] SupportedImportExtensions =
+    [
+        ".docx", ".xlsx", ".pptx", ".rtf", ".txt", ".md", ".csv",
+        ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".gif", ".webp"
+    ];
     private static readonly HashSet<string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".gif", ".webp"
@@ -55,6 +60,9 @@ public static class PdfImportService
             case ".pptx":
                 await ConvertPptxToPdfAsync(sourceFilePath, destinationPdfPath, ct);
                 break;
+            case ".rtf":
+                await ConvertRtfToPdfAsync(sourceFilePath, destinationPdfPath, paperSize, ct);
+                break;
             case ".txt":
             case ".md":
             case ".csv":
@@ -64,7 +72,7 @@ public static class PdfImportService
                 if (IsImageExtension(ext))
                     await ConvertImagesToPdfAsync([sourceFilePath], destinationPdfPath, fitToPaperSize: null, ct);
                 else
-                    throw new NotSupportedException($"Unsupported file format '{ext}'. Supported formats: .docx, .xlsx, .pptx, .txt, .md, .csv, and images.");
+                    throw new NotSupportedException($"Unsupported file format '{ext}'. Supported formats: .docx, .xlsx, .pptx, .rtf, .txt, .md, .csv, and images.");
                 break;
         }
 
@@ -450,6 +458,406 @@ public static class PdfImportService
             }
         }, ct);
     }
+
+    public static Task ConvertRtfToPdfAsync(
+        string sourceRtfPath,
+        string destinationPdfPath,
+        PdfPaperSizePreset paperSize = PdfPaperSizePreset.Letter,
+        CancellationToken ct = default)
+    {
+        return RunAtomicPdfSaveAsync(destinationPdfPath, doc =>
+        {
+            doc.Info.Title = Path.GetFileNameWithoutExtension(sourceRtfPath);
+            var (pageW, pageH) = PdfPageOrganizeService.GetPaperSizePoints(paperSize);
+            const double marginX = 54.0;
+            const double marginY = 54.0;
+            var contentW = pageW - marginX * 2;
+
+            var rawRtf = File.ReadAllText(sourceRtfPath, Encoding.Latin1);
+            var blocks = ParseRtfBlocks(rawRtf);
+
+            var page = CreateSizedPage(doc, pageW, pageH);
+            var gfx = XGraphics.FromPdfPage(page);
+            var curY = marginY;
+
+            void NewPage()
+            {
+                gfx.Dispose();
+                page = CreateSizedPage(doc, pageW, pageH);
+                gfx = XGraphics.FromPdfPage(page);
+                curY = marginY;
+            }
+
+            try
+            {
+                foreach (var block in blocks)
+                {
+                    ct.ThrowIfCancellationRequested();
+
+                    if (block.IsPageBreak)
+                    {
+                        if (curY > marginY + 10)
+                            NewPage();
+                        continue;
+                    }
+
+                    if (string.IsNullOrWhiteSpace(block.Text))
+                    {
+                        curY += 8.0;
+                        if (curY > pageH - marginY) NewPage();
+                        continue;
+                    }
+
+                    var fontSize = Math.Clamp(block.FontSizePt, 8.0, 36.0);
+                    var style = XFontStyleEx.Regular;
+                    if (block.IsBold && block.IsItalic) style = XFontStyleEx.BoldItalic;
+                    else if (block.IsBold) style = XFontStyleEx.Bold;
+                    else if (block.IsItalic) style = XFontStyleEx.Italic;
+                    if (block.IsUnderline) style |= XFontStyleEx.Underline;
+
+                    var font = new XFont("Arial", fontSize, style);
+                    var lineH = fontSize * 1.38;
+
+                    if (block.IsBold && fontSize >= 13.0 && curY > marginY)
+                        curY += 6.0;
+
+                    foreach (var line in WrapText(gfx, block.Text, font, contentW))
+                    {
+                        if (curY + lineH > pageH - marginY)
+                            NewPage();
+                        gfx.DrawString(line, font, XBrushes.Black, new XPoint(marginX, curY + fontSize));
+                        curY += lineH;
+                    }
+
+                    curY += 4.5;
+                }
+            }
+            finally
+            {
+                gfx.Dispose();
+            }
+        }, ct);
+    }
+
+    private sealed record RtfBlock(string Text, double FontSizePt, bool IsBold, bool IsItalic, bool IsUnderline, bool IsPageBreak = false);
+
+    private struct RtfState
+    {
+        public bool Bold;
+        public bool Italic;
+        public bool Underline;
+        public double FontSizePt;
+        public int UnicodeSkipCount;
+        public bool SkipGroup;
+    }
+
+    private static readonly HashSet<string> RtfIgnoredDestinations = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "fonttbl", "colortbl", "stylesheet", "info", "pict", "object",
+        "header", "headerl", "headerr", "headerf", "footer", "footerl", "footerr", "footerf",
+        "listtable", "listoverridetable", "revtbl", "rsidtbl", "generator",
+        "mmathPr", "themedata", "colorschememapping", "latentstyles", "datastore",
+        "fldinst", "bkmkstart", "bkmkend", "xe", "tc", "rxe", "xmlnstbl", "pnseclvl",
+        "pgdsctbl", "aftncn", "aftnsep", "aftnsepc", "annotation", "atnauthor", "atndate",
+        "atnicn", "atnid", "atnparent", "atnref", "atntime", "atrfend", "atrfstart",
+        "author", "background", "bkmkend", "bkmkstart", "blipuid", "buptim", "category",
+        "company", "creatim", "datafield", "do", "doccomm", "docvar", "dptxbxtext",
+        "ebcend", "ebcstart", "factoidname", "file", "filetbl", "fname", "fontemb",
+        "fontfile", "ftncn", "ftnsep", "ftnsepc", "g", "htmltag", "hlinkbase",
+        "keywords", "manager", "nextfile", "nonesttables", "objalias", "objclass",
+        "objdata", "objname", "objsect", "objtime", "oldcprops", "oldpprops", "oldsprops",
+        "oldtprops", "oleclsid", "operator", "panose", "password", "passwordhash",
+        "pgp", "pgptbl", "picprop", "pn", "pnseclvl", "pntext", "pntxta", "pntxtb",
+        "printim", "private", "propname", "protend", "protstart", "protusertbl",
+        "pxe", "result", "revtim", "rxe", "shp", "shpgrp", "shpinst", "shppict",
+        "sn", "sp", "staticval", "subject", "sv", "svb", "tc", "template", "title",
+        "txe", "ud", "upr", "userprops", "wgrffmtfilter", "windowcaption", "writereservation",
+        "writereservhash", "xe", "xform", "xmlattrname", "xmlattrvalue", "xmlclose", "xmlname", "xmlnstbl", "xmlopen"
+    };
+
+    private static List<RtfBlock> ParseRtfBlocks(string rtf)
+    {
+        var blocks = new List<RtfBlock>();
+        if (string.IsNullOrEmpty(rtf)) return blocks;
+
+        var stack = new Stack<RtfState>();
+        var state = new RtfState
+        {
+            Bold = false,
+            Italic = false,
+            Underline = false,
+            FontSizePt = 10.5,
+            UnicodeSkipCount = 1,
+            SkipGroup = false
+        };
+
+        var currentPara = new StringBuilder();
+        var paraBold = false;
+        var paraItalic = false;
+        var paraUnderline = false;
+        var paraFontSize = 10.5;
+        var paraStyleCaptured = false;
+
+        void CaptureStyleIfNeeded()
+        {
+            if (paraStyleCaptured) return;
+            paraBold = state.Bold;
+            paraItalic = state.Italic;
+            paraUnderline = state.Underline;
+            paraFontSize = state.FontSizePt;
+            paraStyleCaptured = true;
+        }
+
+        void FlushParagraph()
+        {
+            var text = currentPara.ToString().TrimEnd();
+            blocks.Add(new RtfBlock(text, paraFontSize, paraBold, paraItalic, paraUnderline));
+            currentPara.Clear();
+            paraStyleCaptured = false;
+            paraFontSize = state.FontSizePt;
+            paraBold = state.Bold;
+            paraItalic = state.Italic;
+            paraUnderline = state.Underline;
+        }
+
+        int i = 0;
+        int len = rtf.Length;
+        while (i < len)
+        {
+            var ch = rtf[i];
+
+            if (ch == '{')
+            {
+                stack.Push(state);
+                i++;
+                continue;
+            }
+
+            if (ch == '}')
+            {
+                if (stack.Count > 0)
+                    state = stack.Pop();
+                i++;
+                continue;
+            }
+
+            if (ch == '\r' || ch == '\n')
+            {
+                i++;
+                continue;
+            }
+
+            if (ch == '\\')
+            {
+                i++;
+                if (i >= len) break;
+                var next = rtf[i];
+
+                // Control symbols (non-ASCII-letter after backslash)
+                if (!char.IsAsciiLetter(next))
+                {
+                    i++;
+                    if (next == '*')
+                    {
+                        state.SkipGroup = true;
+                    }
+                    else if (next == '\'')
+                    {
+                        if (i + 1 < len &&
+                            int.TryParse(rtf.AsSpan(i, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var byteVal))
+                        {
+                            i += 2;
+                            if (!state.SkipGroup)
+                            {
+                                CaptureStyleIfNeeded();
+                                currentPara.Append(DecodeWindows1252Byte((byte)byteVal));
+                            }
+                        }
+                    }
+                    else if (!state.SkipGroup)
+                    {
+                        switch (next)
+                        {
+                            case '\\':
+                            case '{':
+                            case '}':
+                                CaptureStyleIfNeeded();
+                                currentPara.Append(next);
+                                break;
+                            case '~':
+                                CaptureStyleIfNeeded();
+                                currentPara.Append(' ');
+                                break;
+                            case '_':
+                                CaptureStyleIfNeeded();
+                                currentPara.Append('-');
+                                break;
+                            case '\r':
+                            case '\n':
+                                FlushParagraph();
+                                break;
+                        }
+                    }
+                    continue;
+                }
+
+                // Read control word
+                int wordStart = i;
+                while (i < len && char.IsAsciiLetter(rtf[i])) i++;
+                var word = rtf[wordStart..i];
+
+                // Optional signed numeric parameter
+                int? param = null;
+                if (i < len && (rtf[i] == '-' || char.IsAsciiDigit(rtf[i])))
+                {
+                    int numStart = i;
+                    if (rtf[i] == '-') i++;
+                    while (i < len && char.IsAsciiDigit(rtf[i])) i++;
+                    if (int.TryParse(rtf.AsSpan(numStart, i - numStart), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
+                        param = parsed;
+                }
+
+                // A single space delimiter after a control word is consumed by RTF syntax
+                if (i < len && rtf[i] == ' ')
+                    i++;
+
+                if (RtfIgnoredDestinations.Contains(word))
+                {
+                    state.SkipGroup = true;
+                    continue;
+                }
+
+                if (state.SkipGroup)
+                    continue;
+
+                switch (word)
+                {
+                    case "par":
+                    case "line":
+                        FlushParagraph();
+                        break;
+                    case "page":
+                        if (currentPara.Length > 0) FlushParagraph();
+                        blocks.Add(new RtfBlock(string.Empty, state.FontSizePt, false, false, false, IsPageBreak: true));
+                        break;
+                    case "tab":
+                        CaptureStyleIfNeeded();
+                        currentPara.Append("    ");
+                        break;
+                    case "b":
+                        state.Bold = param != 0;
+                        break;
+                    case "i":
+                        state.Italic = param != 0;
+                        break;
+                    case "ul":
+                        state.Underline = param != 0;
+                        break;
+                    case "ulnone":
+                        state.Underline = false;
+                        break;
+                    case "plain":
+                        state.Bold = false;
+                        state.Italic = false;
+                        state.Underline = false;
+                        state.FontSizePt = 10.5;
+                        break;
+                    case "fs":
+                        if (param is > 0)
+                            state.FontSizePt = Math.Clamp(param.Value / 2.0, 8.0, 36.0);
+                        break;
+                    case "uc":
+                        if (param is >= 0)
+                            state.UnicodeSkipCount = param.Value;
+                        break;
+                    case "u":
+                        if (param.HasValue)
+                        {
+                            var code = param.Value < 0 ? param.Value + 65536 : param.Value;
+                            if (code >= 0 && code <= 0xFFFF)
+                            {
+                                CaptureStyleIfNeeded();
+                                currentPara.Append((char)code);
+                            }
+                            // Skip fallback ANSI characters following \uN
+                            var skipRemaining = state.UnicodeSkipCount;
+                            while (skipRemaining > 0 && i < len)
+                            {
+                                if (rtf[i] == '\\' && i + 3 < len && rtf[i + 1] == '\'')
+                                {
+                                    i += 4;
+                                    skipRemaining--;
+                                }
+                                else if (rtf[i] == '{' || rtf[i] == '}')
+                                {
+                                    break;
+                                }
+                                else
+                                {
+                                    i++;
+                                    skipRemaining--;
+                                }
+                            }
+                        }
+                        break;
+                    case "emdash":
+                        CaptureStyleIfNeeded();
+                        currentPara.Append('\u2014');
+                        break;
+                    case "endash":
+                        CaptureStyleIfNeeded();
+                        currentPara.Append('\u2013');
+                        break;
+                    case "lquote":
+                        CaptureStyleIfNeeded();
+                        currentPara.Append('\u2018');
+                        break;
+                    case "rquote":
+                        CaptureStyleIfNeeded();
+                        currentPara.Append('\u2019');
+                        break;
+                    case "ldblquote":
+                        CaptureStyleIfNeeded();
+                        currentPara.Append('\u201C');
+                        break;
+                    case "rdblquote":
+                        CaptureStyleIfNeeded();
+                        currentPara.Append('\u201D');
+                        break;
+                    case "bullet":
+                        CaptureStyleIfNeeded();
+                        currentPara.Append('\u2022');
+                        break;
+                }
+            }
+            else
+            {
+                if (!state.SkipGroup)
+                {
+                    CaptureStyleIfNeeded();
+                    currentPara.Append(ch);
+                }
+                i++;
+            }
+        }
+
+        if (currentPara.Length > 0)
+            FlushParagraph();
+
+        return blocks;
+    }
+
+    private static char DecodeWindows1252Byte(byte b) => b switch
+    {
+        0x80 => '\u20AC', 0x82 => '\u201A', 0x83 => '\u0192', 0x84 => '\u201E',
+        0x85 => '\u2026', 0x86 => '\u2020', 0x87 => '\u2021', 0x88 => '\u02C6',
+        0x89 => '\u2030', 0x8A => '\u0160', 0x8B => '\u2039', 0x8C => '\u0152',
+        0x8E => '\u017D', 0x91 => '\u2018', 0x92 => '\u2019', 0x93 => '\u201C',
+        0x94 => '\u201D', 0x95 => '\u2022', 0x96 => '\u2013', 0x97 => '\u2014',
+        0x98 => '\u02DC', 0x99 => '\u2122', 0x9A => '\u0161', 0x9B => '\u203A',
+        0x9C => '\u0153', 0x9E => '\u017E', 0x9F => '\u0178',
+        _ => (char)b
+    };
 
     public static Task ConvertTextFileToPdfAsync(
         string sourceTextPath,

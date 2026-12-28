@@ -1,6 +1,8 @@
+using System.Xml.Linq;
 using PdfSharp.Drawing;
 using PdfSharp.Fonts;
 using PdfSharp.Pdf;
+using PdfSharp.Pdf.Advanced;
 using PdfSharp.Pdf.Annotations;
 using WinPdf.Core.Annotations;
 using WinPdf.Core.Models;
@@ -1158,13 +1160,49 @@ public sealed class CoreEngineTests
                 Assert.Equal(2, s.PageCount);
             }
 
-            // 5. PDF -> TXT / MD / HTML + MD/CSV -> PDF
+            // 5. PDF -> TXT / MD / HTML / XML / RTF + MD/CSV/RTF -> PDF
+            var xmlPath = Path.Combine(tmpDir, "export.xml");
+            var rtfPath = Path.Combine(tmpDir, "export.rtf");
+            var rtfBackPdf = Path.Combine(tmpDir, "from_rtf.pdf");
+            var richRtfPath = Path.Combine(tmpDir, "rich_input.rtf");
+            var richRtfPdf = Path.Combine(tmpDir, "from_rich_rtf.pdf");
+
             await PdfExportService.ConvertPdfToTextFileAsync(samplePdf, txtPath, PdfTextExportFormat.PlainText, useOcrFallback: false);
             await PdfExportService.ConvertPdfToTextFileAsync(samplePdf, mdPath, PdfTextExportFormat.Markdown, useOcrFallback: false);
             await PdfExportService.ConvertPdfToTextFileAsync(samplePdf, htmlPath, PdfTextExportFormat.Html, useOcrFallback: false);
+            await PdfExportService.ConvertPdfToXmlAsync(samplePdf, xmlPath, useOcrFallback: false);
+            await PdfExportService.ConvertPdfToRtfAsync(samplePdf, rtfPath, useOcrFallback: false);
+
             Assert.Contains("QUANTUM-PDF-42", File.ReadAllText(txtPath));
             Assert.Contains("QUANTUM-PDF-42", File.ReadAllText(mdPath));
             Assert.Contains("QUANTUM-PDF-42", File.ReadAllText(htmlPath));
+
+            var xmlDoc = XDocument.Load(xmlPath);
+            Assert.Equal("document", xmlDoc.Root?.Name.LocalName);
+            Assert.Equal("3", xmlDoc.Root?.Attribute("pageCount")?.Value);
+            Assert.Contains("QUANTUM-PDF-42", xmlDoc.ToString());
+
+            var rtfRaw = File.ReadAllText(rtfPath);
+            Assert.StartsWith(@"{\rtf1", rtfRaw);
+            Assert.Contains("QUANTUM-PDF-42", rtfRaw);
+
+            await PdfImportService.ConvertFileToPdfAsync(rtfPath, rtfBackPdf);
+            using (var s = await PdfiumDocumentSession.OpenAsync(rtfBackPdf))
+            {
+                Assert.Equal(3, s.PageCount);
+                Assert.NotEmpty(await s.SearchAsync("QUANTUM-PDF-42"));
+            }
+
+            // Rich RTF with font table, ignored destination, hex escapes, Unicode escape, and page break
+            File.WriteAllText(richRtfPath,
+                @"{\rtf1\ansi\ansicpg1252{\fonttbl{\f0 Arial;}}{\*\generator WinPDF Test}\fs28\b Caf\'e9 Report \u8212? Q4\b0\par\fs20 Line two content.\page\fs22 Second page text.\par}");
+            await PdfImportService.ConvertFileToPdfAsync(richRtfPath, richRtfPdf);
+            using (var s = await PdfiumDocumentSession.OpenAsync(richRtfPdf))
+            {
+                Assert.Equal(2, s.PageCount);
+                Assert.NotEmpty(await s.SearchAsync("Report"));
+                Assert.NotEmpty(await s.SearchAsync("Second page text"));
+            }
 
             await PdfImportService.ConvertFileToPdfAsync(mdPath, mdBackPdf);
             using (var s = await PdfiumDocumentSession.OpenAsync(mdBackPdf))
@@ -1234,5 +1272,252 @@ public sealed class CoreEngineTests
         {
             if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task PdfFormAndCommentService_LoadsEditsSavesAndFlattensAllAcroFormFieldTypes()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"winpdf_forms_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        var formPdf = Path.Combine(tmpDir, "form_src.pdf");
+        var filledPdf = Path.Combine(tmpDir, "form_filled.pdf");
+        var flatPdf = Path.Combine(tmpDir, "form_flat.pdf");
+
+        try
+        {
+            // Build a multi-type AcroForm PDF: Text, CheckBox, ComboBox, ListBox, and a 2-option RadioButton group
+            using (var doc = new PdfDocument())
+            {
+                var page = doc.AddPage();
+                var annots = new PdfArray(doc);
+                page.Elements["/Annots"] = annots;
+
+                var fieldsArr = new PdfArray(doc);
+
+                PdfDictionary MakeWidget(string name, string ft, int ff, double x1, double y1, double x2, double y2)
+                {
+                    var d = new PdfDictionary(doc);
+                    d.Elements["/Type"] = new PdfName("/Annot");
+                    d.Elements["/Subtype"] = new PdfName("/Widget");
+                    d.Elements["/FT"] = new PdfName(ft);
+                    d.Elements["/T"] = new PdfString(name);
+                    d.Elements["/Ff"] = new PdfInteger(ff);
+                    d.Elements["/Rect"] = new PdfRectangle(new XPoint(x1, y1), new XPoint(x2, y2));
+                    d.Elements["/P"] = page.Reference!;
+                    doc.Internals.AddObject(d);
+                    annots.Elements.Add(d.Reference!);
+                    fieldsArr.Elements.Add(d.Reference!);
+                    return d;
+                }
+
+                // 1. Text field
+                var txtField = MakeWidget("FullName", "/Tx", 0, 72, 700, 280, 724);
+                txtField.Elements["/V"] = new PdfString("Initial Name");
+
+                // 2. CheckBox
+                var cbField = MakeWidget("AcceptTerms", "/Btn", 0, 72, 650, 92, 670);
+                cbField.Elements["/V"] = new PdfName("/Off");
+                cbField.Elements["/AS"] = new PdfName("/Off");
+
+                // 3. ComboBox (/Ch with FlagCombo = 1 << 17 = 131072)
+                var comboField = MakeWidget("Country", "/Ch", 131072, 72, 600, 220, 624);
+                var comboOpt = new PdfArray(doc);
+                comboOpt.Elements.Add(new PdfString("USA"));
+                comboOpt.Elements.Add(new PdfString("Canada"));
+                comboOpt.Elements.Add(new PdfString("Japan"));
+                comboField.Elements["/Opt"] = comboOpt;
+                comboField.Elements["/V"] = new PdfString("USA");
+
+                // 4. ListBox (/Ch without FlagCombo)
+                var listField = MakeWidget("Role", "/Ch", 0, 72, 510, 220, 580);
+                var listOpt = new PdfArray(doc);
+                listOpt.Elements.Add(new PdfString("Engineer"));
+                listOpt.Elements.Add(new PdfString("Designer"));
+                listOpt.Elements.Add(new PdfString("Manager"));
+                listField.Elements["/Opt"] = listOpt;
+                listField.Elements["/V"] = new PdfString("Engineer");
+
+                // 5. RadioButton group (/Btn with FlagRadio = 1 << 15 = 32768) + 2 kids widgets
+                var radioGroup = new PdfDictionary(doc);
+                radioGroup.Elements["/FT"] = new PdfName("/Btn");
+                radioGroup.Elements["/T"] = new PdfString("Plan");
+                radioGroup.Elements["/Ff"] = new PdfInteger(32768);
+                radioGroup.Elements["/V"] = new PdfName("/Basic");
+                var radioKids = new PdfArray(doc);
+                var radioOpt = new PdfArray(doc);
+                radioOpt.Elements.Add(new PdfString("Basic"));
+                radioOpt.Elements.Add(new PdfString("Pro"));
+                radioGroup.Elements["/Opt"] = radioOpt;
+                radioGroup.Elements["/Kids"] = radioKids;
+                doc.Internals.AddObject(radioGroup);
+                fieldsArr.Elements.Add(radioGroup.Reference!);
+
+                PdfDictionary MakeRadioKid(string onState, double x1, double y1, bool active)
+                {
+                    var kid = new PdfDictionary(doc);
+                    kid.Elements["/Type"] = new PdfName("/Annot");
+                    kid.Elements["/Subtype"] = new PdfName("/Widget");
+                    kid.Elements["/Parent"] = radioGroup.Reference!;
+                    kid.Elements["/Rect"] = new PdfRectangle(new XPoint(x1, y1), new XPoint(x1 + 18, y1 + 18));
+                    kid.Elements["/P"] = page.Reference!;
+                    kid.Elements["/AS"] = new PdfName(active ? "/" + onState : "/Off");
+                    var nDict = new PdfDictionary(doc);
+                    nDict.Elements["/" + onState] = new PdfDictionary(doc);
+                    nDict.Elements["/Off"] = new PdfDictionary(doc);
+                    var apDict = new PdfDictionary(doc);
+                    apDict.Elements["/N"] = nDict;
+                    kid.Elements["/AP"] = apDict;
+                    doc.Internals.AddObject(kid);
+                    annots.Elements.Add(kid.Reference!);
+                    radioKids.Elements.Add(kid.Reference!);
+                    return kid;
+                }
+
+                MakeRadioKid("Basic", 72, 460, active: true);
+                MakeRadioKid("Pro", 140, 460, active: false);
+
+                var acroForm = new PdfDictionary(doc);
+                acroForm.Elements["/Fields"] = fieldsArr;
+                acroForm.Elements["/NeedAppearances"] = new PdfBoolean(true);
+                doc.Internals.AddObject(acroForm);
+                doc.Internals.Catalog.Elements["/AcroForm"] = acroForm.Reference!;
+
+                doc.Save(formPdf);
+            }
+
+            // 1. Load & verify all 6 interactive widgets are discovered
+            var loaded = await PdfFormAndCommentService.LoadFormFieldsAsync(formPdf);
+            Assert.Equal(6, loaded.Count);
+
+            var fText = Assert.Single(loaded, f => f.Kind == PdfFormFieldKind.Text && f.EffectiveFieldName == "FullName");
+            var fCheck = Assert.Single(loaded, f => f.Kind == PdfFormFieldKind.CheckBox && f.EffectiveFieldName == "AcceptTerms");
+            var fCombo = Assert.Single(loaded, f => f.Kind == PdfFormFieldKind.Choice && f.EffectiveFieldName == "Country");
+            var fList = Assert.Single(loaded, f => f.Kind == PdfFormFieldKind.ListBox && f.EffectiveFieldName == "Role");
+            var fRadioBasic = Assert.Single(loaded, f => f.Kind == PdfFormFieldKind.RadioButton && f.OptionValue == "Basic");
+            var fRadioPro = Assert.Single(loaded, f => f.Kind == PdfFormFieldKind.RadioButton && f.OptionValue == "Pro");
+
+            Assert.Equal("Initial Name", fText.TextValue);
+            Assert.False(fCheck.BoolValue);
+            Assert.Equal("USA", fCombo.TextValue);
+            Assert.Equal("Engineer", fList.TextValue);
+            Assert.True(fRadioBasic.BoolValue);
+            Assert.False(fRadioPro.BoolValue);
+
+            // 2. Edit every field type and save interactively
+            fText.TextValue = "Grace Hopper";
+            fCheck.BoolValue = true;
+            fCombo.TextValue = "Japan";
+            fList.TextValue = "Manager";
+            fRadioBasic.BoolValue = false;
+            fRadioPro.BoolValue = true;
+
+            await PdfAnnotationSaver.SaveAsync(formPdf, filledPdf, [], loaded, [], flatten: false);
+
+            // 3. Reload saved PDF and verify all values persisted
+            var reloaded = await PdfFormAndCommentService.LoadFormFieldsAsync(filledPdf);
+            Assert.Equal("Grace Hopper", reloaded.Single(f => f.EffectiveFieldName == "FullName").TextValue);
+            Assert.True(reloaded.Single(f => f.EffectiveFieldName == "AcceptTerms").BoolValue);
+            Assert.Equal("Japan", reloaded.Single(f => f.EffectiveFieldName == "Country").TextValue);
+            Assert.Equal("Manager", reloaded.Single(f => f.EffectiveFieldName == "Role").TextValue);
+            Assert.False(reloaded.Single(f => f.Kind == PdfFormFieldKind.RadioButton && f.OptionValue == "Basic").BoolValue);
+            Assert.True(reloaded.Single(f => f.Kind == PdfFormFieldKind.RadioButton && f.OptionValue == "Pro").BoolValue);
+
+            // 4. Flatten form -> AcroForm removed & filled text burned into page content
+            await PdfAnnotationSaver.SaveAsync(filledPdf, flatPdf, [], reloaded, [], flatten: true);
+            Assert.Empty(await PdfFormAndCommentService.LoadFormFieldsAsync(flatPdf));
+            using (var flatSession = await PdfiumDocumentSession.OpenAsync(flatPdf))
+            {
+                Assert.NotEmpty(await flatSession.SearchAsync("Grace Hopper"));
+                Assert.NotEmpty(await flatSession.SearchAsync("Japan"));
+                Assert.NotEmpty(await flatSession.SearchAsync("Manager"));
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void DisplayScaleMath_AutoScalesInitialAndMinimumWindowBoundsAcrossDpiScalesAndMonitors()
+    {
+        // 1. 4K display (3840x2112 work area) at 200% scaling -> exact 2x physical pixels, centered
+        var bounds4k = DisplayScaleMath.ComputeInitialWindowBounds(
+            desiredWidthDip: 1360, desiredHeightDip: 880,
+            minWidthDip: 560, minHeightDip: 440,
+            workAreaX: 0, workAreaY: 0, workAreaWidthPx: 3840, workAreaHeightPx: 2112,
+            scaleFactor: 2.0);
+        Assert.Equal(2720, bounds4k.WidthPx);
+        Assert.Equal(1760, bounds4k.HeightPx);
+        Assert.Equal((3840 - 2720) / 2, bounds4k.X);
+        Assert.Equal((2112 - 1760) / 2, bounds4k.Y);
+
+        // 2. 1080p laptop (1920x1032 work area) at 150% scaling -> desired 2040x1320 would overflow,
+        //    so it auto-clamps comfortably within 92% of the work area and stays fully on-screen
+        var bounds1080p150 = DisplayScaleMath.ComputeInitialWindowBounds(
+            desiredWidthDip: 1360, desiredHeightDip: 880,
+            minWidthDip: 560, minHeightDip: 440,
+            workAreaX: 0, workAreaY: 0, workAreaWidthPx: 1920, workAreaHeightPx: 1032,
+            scaleFactor: 1.5);
+        Assert.InRange(bounds1080p150.WidthPx, 840, 1920);
+        Assert.InRange(bounds1080p150.HeightPx, 660, 1032);
+        Assert.True(bounds1080p150.WidthPx <= (int)Math.Round(1920 * 0.92));
+        Assert.True(bounds1080p150.HeightPx <= (int)Math.Round(1032 * 0.92));
+
+        // 3. Minimum window size scales to physical pixels and never exceeds small monitor work area
+        var min200 = DisplayScaleMath.ComputeMinimumWindowSizePx(560, 440, 3840, 2112, 2.0);
+        Assert.Equal(1120, min200.MinWidthPx);
+        Assert.Equal(880, min200.MinHeightPx);
+
+        var minTiny = DisplayScaleMath.ComputeMinimumWindowSizePx(800, 600, 1024, 700, 2.0);
+        Assert.Equal(1024, minTiny.MinWidthPx);
+        Assert.Equal(700, minTiny.MinHeightPx);
+
+        // 4. Negative multi-monitor coordinates (monitor positioned to the left of primary) are preserved
+        var (clampedX, clampedY) = DisplayScaleMath.ClampWindowPositionToWorkArea(
+            desiredX: -1950, desiredY: -50,
+            windowWidthPx: 1200, windowHeightPx: 800,
+            workAreaX: -1920, workAreaY: 0, workAreaWidthPx: 1920, workAreaHeightPx: 1040);
+        Assert.Equal(-1920, clampedX);
+        Assert.Equal(0, clampedY);
+    }
+
+    [Fact]
+    public void DisplayScaleMath_ComputesCrispHiDpiRenderTargetsAndPreservesTallPageAspectRatio()
+    {
+        // Viewport PDF render width scales natively with zoom and RasterizationScale up to 4096px
+        Assert.Equal(820, DisplayScaleMath.ComputePdfRenderWidthPx(820, 1.0, 1.0));
+        Assert.Equal(1230, DisplayScaleMath.ComputePdfRenderWidthPx(820, 1.0, 1.5));
+        Assert.Equal(1640, DisplayScaleMath.ComputePdfRenderWidthPx(820, 1.0, 2.0));
+        Assert.Equal(4096, DisplayScaleMath.ComputePdfRenderWidthPx(820, 3.0, 2.0));
+
+        // Thumbnails use >= 1.25x floor on 100% and full native scale on HiDPI
+        Assert.Equal(250, DisplayScaleMath.ComputeThumbnailRenderWidthPx(200, 1.0));
+        Assert.Equal(400, DisplayScaleMath.ComputeThumbnailRenderWidthPx(200, 2.0));
+        Assert.Equal(500, DisplayScaleMath.ComputeThumbnailRenderWidthPx(200, 2.5));
+
+        // 4K 200% fullscreen slideshow renders widescreen slides at native 3840px and portrait slides height-fitted
+        var slide4kWide = DisplayScaleMath.ComputeSlideRenderWidthPx(1920, 1080, 1600, 900, 2.0);
+        Assert.Equal(3840, slide4kWide);
+
+        var slide4kPortrait = DisplayScaleMath.ComputeSlideRenderWidthPx(1920, 1080, 612, 792, 2.0);
+        Assert.Equal((int)Math.Round(2160.0 * (612.0 / 792.0)), slide4kPortrait);
+
+        // Tall page hitting 6144px max height scales width proportionally to preserve aspect ratio
+        var (w, h) = DisplayScaleMath.ComputeAspectPreservingBitmapSize(400, 1200, targetWidthPx: 3000, maxWidthPx: 4096, maxHeightPx: 6144);
+        Assert.Equal(6144, h);
+        Assert.Equal(2048, w);
+
+        // Organize pinch-to-zoom bounds always preserve MinZoomFactor < 1.0 < MaxZoomFactor
+        var (minDefault, maxDefault) = DisplayScaleMath.ComputePinchZoomLimits(188, 120, 320);
+        Assert.True(minDefault < 1.0f && maxDefault > 1.0f);
+        Assert.Equal(120.0, DisplayScaleMath.ComputePinchedCardWidth(188, minDefault, 120, 320));
+        Assert.Equal(320.0, DisplayScaleMath.ComputePinchedCardWidth(188, maxDefault, 120, 320));
+
+        var (minAtFloor, maxAtFloor) = DisplayScaleMath.ComputePinchZoomLimits(120, 120, 320);
+        Assert.True(minAtFloor < 1.0f && maxAtFloor > 1.0f);
+
+        var (minAtCeil, maxAtCeil) = DisplayScaleMath.ComputePinchZoomLimits(320, 120, 320);
+        Assert.True(minAtCeil < 1.0f && maxAtCeil > 1.0f);
     }
 }

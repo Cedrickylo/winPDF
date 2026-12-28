@@ -26,6 +26,10 @@ namespace WinPdf.App;
 public sealed partial class MainWindow : Window
 {
     private const int SW_MINIMIZE = 6;
+    private const double DefaultWindowWidthDip = 1360.0;
+    private const double DefaultWindowHeightDip = 880.0;
+    private const double DefaultMinWindowWidthDip = 560.0;
+    private const double DefaultMinWindowHeightDip = 440.0;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct POINT
@@ -57,6 +61,8 @@ public sealed partial class MainWindow : Window
     private bool _wasFullScreenBeforeSlideshow;
     private bool _allowClose;
     private bool _closingPromptActive;
+    private XamlRoot? _subscribedXamlRoot;
+    private double _lastDpiScale = 1.0;
 
     public bool IsFullScreen => AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen;
 
@@ -70,12 +76,10 @@ public sealed partial class MainWindow : Window
         ApplySystemThemeAndEffects();
         SystemEffectsService.PreferencesChanged += OnSystemPreferencesChanged;
 
-        AppWindow.Resize(new SizeInt32(1360, 880));
-        if (AppWindow.Presenter is OverlappedPresenter overlapped)
-        {
-            overlapped.PreferredMinimumWidth = 560;
-            overlapped.PreferredMinimumHeight = 440;
-        }
+        _lastDpiScale = DisplayScaleHelper.GetScaleForWindow(this);
+        ApplyInitialWindowSize(centerOnDisplay: initialTransferredTab is null);
+        UpdateMinimumWindowSize();
+        AppWindow.Changed += AppWindow_Changed;
         AppWindow.Closing += AppWindow_Closing;
         Closed += MainWindow_Closed;
 
@@ -93,6 +97,7 @@ public sealed partial class MainWindow : Window
         _homeView.Attach(_homeVm);
         _homeView.OpenFileRequested += () => _ = PickAndOpenFilesAsync();
         _homeView.CreatePdfRequested += () => _ = ShowCreatePdfDialogAsync();
+        _homeView.FillFormRequested += () => _ = PickAndFillFormAsync();
         _homeView.OrganizePagesRequested += () => _ = ShowHomeOrganizeLauncherAsync();
         _homeView.ConvertOcrRequested += () => _ = ShowHomeConvertLauncherAsync();
         _homeView.OpenPathRequested += path => _ = OpenFileAsync(path);
@@ -122,12 +127,91 @@ public sealed partial class MainWindow : Window
     private void RootLayout_Loaded(object sender, RoutedEventArgs e)
     {
         RootLayout.Loaded -= RootLayout_Loaded;
+        if (RootLayout.XamlRoot is not null)
+        {
+            _subscribedXamlRoot = RootLayout.XamlRoot;
+            _subscribedXamlRoot.Changed += XamlRoot_Changed;
+            _lastDpiScale = DisplayScaleMath.NormalizeScale(_subscribedXamlRoot.RasterizationScale);
+        }
+
+        UpdateTitleBarLayout();
+        UpdateMinimumWindowSize();
+
         RefreshHomeRecoveryList();
         if (!App.HasCheckedStartupRecovery)
         {
             App.HasCheckedStartupRecovery = true;
             _ = CheckStartupRecoveryAsync();
         }
+    }
+
+    private void ApplyInitialWindowSize(bool centerOnDisplay)
+    {
+        var scale = DisplayScaleHelper.GetScaleForWindow(this);
+        var workArea = DisplayScaleHelper.GetWorkAreaForWindow(this);
+        var (x, y, widthPx, heightPx) = DisplayScaleMath.ComputeInitialWindowBounds(
+            DefaultWindowWidthDip,
+            DefaultWindowHeightDip,
+            DefaultMinWindowWidthDip,
+            DefaultMinWindowHeightDip,
+            workArea.X,
+            workArea.Y,
+            workArea.Width,
+            workArea.Height,
+            scale);
+
+        if (centerOnDisplay && workArea.Width > 0 && workArea.Height > 0)
+            AppWindow.MoveAndResize(new RectInt32(x, y, widthPx, heightPx));
+        else
+            AppWindow.Resize(new SizeInt32(widthPx, heightPx));
+    }
+
+    private void XamlRoot_Changed(XamlRoot sender, XamlRootChangedEventArgs args)
+    {
+        var newScale = DisplayScaleMath.NormalizeScale(sender.RasterizationScale);
+        if (Math.Abs(newScale - _lastDpiScale) > 0.005)
+        {
+            _lastDpiScale = newScale;
+            UpdateMinimumWindowSize();
+            UpdateTitleBarLayout();
+        }
+    }
+
+    private void AppWindow_Changed(AppWindow sender, AppWindowChangedEventArgs args)
+    {
+        if (args.DidPresenterChange || args.DidPositionChange || args.DidSizeChange)
+        {
+            var currentScale = DisplayScaleHelper.GetScaleForWindow(this);
+            if (args.DidPresenterChange || Math.Abs(currentScale - _lastDpiScale) > 0.005)
+            {
+                _lastDpiScale = currentScale;
+                UpdateMinimumWindowSize();
+                UpdateTitleBarLayout();
+            }
+        }
+    }
+
+    private void UpdateTitleBarLayout()
+    {
+        if (TitleBarSettingsButton is null) return;
+
+        if (IsFullScreen)
+        {
+            TitleBarSettingsButton.Margin = new Thickness(4, 4, 6, 4);
+            return;
+        }
+
+        var scale = DisplayScaleHelper.GetScaleForWindow(this);
+        var titleBar = AppWindow.TitleBar;
+        var captionInsetPx = RootLayout.FlowDirection == FlowDirection.RightToLeft
+            ? (titleBar?.LeftInset ?? 0)
+            : (titleBar?.RightInset ?? 0);
+
+        var captionInsetDip = captionInsetPx > 0
+            ? DisplayScaleMath.PhysicalPixelsToDip(captionInsetPx, scale)
+            : 138.0;
+
+        TitleBarSettingsButton.Margin = new Thickness(4, 4, Math.Ceiling(captionInsetDip) + 4.0, 4);
     }
 
     internal IEnumerable<string> GetActiveRecoveryIds()
@@ -242,6 +326,13 @@ public sealed partial class MainWindow : Window
     private void MainWindow_Closed(object sender, WindowEventArgs args)
     {
         SystemEffectsService.PreferencesChanged -= OnSystemPreferencesChanged;
+        AppWindow.Changed -= AppWindow_Changed;
+        if (_subscribedXamlRoot is not null)
+        {
+            _subscribedXamlRoot.Changed -= XamlRoot_Changed;
+            _subscribedXamlRoot = null;
+        }
+
         _fsHideTimer.Stop();
         if (_isSlideshowActive) SlideshowOverlay.Stop();
 
@@ -286,19 +377,28 @@ public sealed partial class MainWindow : Window
         UpdateMinimumWindowSize();
     }
 
-    private void UpdateMinimumWindowSize()
+    internal void UpdateMinimumWindowSize()
     {
         if (AppWindow.Presenter is not OverlappedPresenter overlapped) return;
 
-        var minW = 560;
+        var minWidthDip = DefaultMinWindowWidthDip;
         if (!_isHomeSelected && !_isSettingsOpen &&
             (MainTabView.SelectedItem as TabViewItem)?.Content is DocumentTabView activeDoc)
         {
-            minW = activeDoc.GetRequiredMinimumWindowWidth();
+            minWidthDip = activeDoc.GetRequiredMinimumWindowWidth();
         }
 
-        overlapped.PreferredMinimumWidth = minW;
-        overlapped.PreferredMinimumHeight = 440;
+        var scale = DisplayScaleHelper.GetScaleForWindow(this);
+        var workArea = DisplayScaleHelper.GetWorkAreaForWindow(this);
+        var (minWidthPx, minHeightPx) = DisplayScaleMath.ComputeMinimumWindowSizePx(
+            minWidthDip,
+            DefaultMinWindowHeightDip,
+            workArea.Width,
+            workArea.Height,
+            scale);
+
+        overlapped.PreferredMinimumWidth = minWidthPx;
+        overlapped.PreferredMinimumHeight = minHeightPx;
     }
 
     public void ShowSettingsView()
@@ -420,6 +520,9 @@ public sealed partial class MainWindow : Window
             _fsHideTimer.Stop();
             SetFullScreenCaptionVisible(false);
         }
+
+        UpdateTitleBarLayout();
+        UpdateMinimumWindowSize();
 
         foreach (var tab in MainTabView.TabItems.OfType<TabViewItem>())
         {
@@ -946,10 +1049,26 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        var targetWorkArea = DisplayScaleHelper.GetWorkAreaForScreenPoint(cursor.X, cursor.Y);
+        var targetScale = DisplayScaleHelper.GetScaleForScreenPoint(cursor.X, cursor.Y);
+        var grabOffsetX = DisplayScaleMath.DipToPhysicalPixels(200.0, targetScale);
+        var grabOffsetY = DisplayScaleMath.DipToPhysicalPixels(20.0, targetScale);
+
         if (MainTabView.TabItems.Count <= 1)
         {
             if (IsFullScreen) ToggleFullScreen();
-            AppWindow.Move(new PointInt32(Math.Max(0, cursor.X - 200), Math.Max(0, cursor.Y - 20)));
+            var sz = AppWindow.Size;
+            var (clampedX, clampedY) = DisplayScaleMath.ClampWindowPositionToWorkArea(
+                cursor.X - grabOffsetX,
+                cursor.Y - grabOffsetY,
+                sz.Width,
+                sz.Height,
+                targetWorkArea.X,
+                targetWorkArea.Y,
+                targetWorkArea.Width,
+                targetWorkArea.Height);
+            AppWindow.Move(new PointInt32(clampedX, clampedY));
+            UpdateMinimumWindowSize();
             return;
         }
 
@@ -958,7 +1077,27 @@ public sealed partial class MainWindow : Window
             SelectHomeTab();
 
         var newWindow = new MainWindow(initialTransferredTab: tab);
-        newWindow.AppWindow.Move(new PointInt32(Math.Max(0, cursor.X - 200), Math.Max(0, cursor.Y - 20)));
+        var (_, _, targetW, targetH) = DisplayScaleMath.ComputeInitialWindowBounds(
+            DefaultWindowWidthDip,
+            DefaultWindowHeightDip,
+            DefaultMinWindowWidthDip,
+            DefaultMinWindowHeightDip,
+            targetWorkArea.X,
+            targetWorkArea.Y,
+            targetWorkArea.Width,
+            targetWorkArea.Height,
+            targetScale);
+        var (newX, newY) = DisplayScaleMath.ClampWindowPositionToWorkArea(
+            cursor.X - grabOffsetX,
+            cursor.Y - grabOffsetY,
+            targetW,
+            targetH,
+            targetWorkArea.X,
+            targetWorkArea.Y,
+            targetWorkArea.Width,
+            targetWorkArea.Height);
+        newWindow.AppWindow.MoveAndResize(new RectInt32(newX, newY, targetW, targetH));
+        newWindow.UpdateMinimumWindowSize();
         newWindow.Activate();
     }
 
@@ -1048,6 +1187,21 @@ public sealed partial class MainWindow : Window
     private void NewWindowMenu_Click(object sender, RoutedEventArgs e)
     {
         var w = new MainWindow();
+        var scale = DisplayScaleHelper.GetScaleForWindow(this);
+        var workArea = DisplayScaleHelper.GetWorkAreaForWindow(this);
+        var offset = DisplayScaleMath.DipToPhysicalPixels(28.0, scale);
+        var curPos = AppWindow.Position;
+        var newSz = w.AppWindow.Size;
+        var (nx, ny) = DisplayScaleMath.ClampWindowPositionToWorkArea(
+            curPos.X + offset,
+            curPos.Y + offset,
+            newSz.Width,
+            newSz.Height,
+            workArea.X,
+            workArea.Y,
+            workArea.Width,
+            workArea.Height);
+        w.AppWindow.Move(new PointInt32(nx, ny));
         w.Activate();
     }
 
@@ -1572,6 +1726,23 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private async Task PickAndFillFormAsync()
+    {
+        var picker = new FileOpenPicker
+        {
+            ViewMode = PickerViewMode.List,
+            SuggestedStartLocation = PickerLocationId.DocumentsLibrary
+        };
+        picker.FileTypeFilter.Add(".pdf");
+        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+        var file = await picker.PickSingleFileAsync();
+        if (file is null) return;
+
+        await OpenFileAsync(file.Path);
+        if ((MainTabView.SelectedItem as TabViewItem)?.Content is DocumentTabView docView)
+            docView.EnterFillFormMode();
+    }
+
     private async Task ShowHomeOrganizeLauncherAsync()
     {
         if (RootLayout.XamlRoot is null) return;
@@ -1658,7 +1829,7 @@ public sealed partial class MainWindow : Window
             var dlg = new ContentDialog
             {
                 Title = "Convert & OCR",
-                Content = "Convert Office documents, Markdown, text, or images into a PDF offline, or open a PDF to export to Word/Excel/PowerPoint/images or run Windows OCR.",
+                Content = "Convert Office documents, RTF, Markdown, text, or images into a PDF offline, or open a PDF to export to Word, Excel, PowerPoint, RTF, XML, HTML, images, or run Windows OCR.",
                 PrimaryButtonText = "Convert files to PDF...",
                 SecondaryButtonText = "Open PDF to convert / OCR...",
                 CloseButtonText = "Cancel",
@@ -1680,7 +1851,7 @@ public sealed partial class MainWindow : Window
                 ViewMode = PickerViewMode.List,
                 SuggestedStartLocation = PickerLocationId.DocumentsLibrary
             };
-            foreach (var ext in new[] { ".docx", ".xlsx", ".pptx", ".txt", ".md", ".csv", ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp" })
+            foreach (var ext in PdfImportService.SupportedImportExtensions)
                 picker.FileTypeFilter.Add(ext);
             InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
             var files = await picker.PickMultipleFilesAsync();

@@ -7,8 +7,7 @@
 
     <Grid
         x:Name="OrganizeRootGrid"
-        Background="Transparent"
-        ManipulationMode="System, Scale">
+        Background="Transparent">
         <Grid.RowDefinitions>
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
@@ -23,7 +22,13 @@
             CanReorderItems="True"
             AllowDrop="True"
             IsItemClickEnabled="False"
-            ManipulationMode="System, Scale"
+            ScrollViewer.ZoomMode="Enabled"
+            ScrollViewer.HorizontalScrollMode="Auto"
+            ScrollViewer.HorizontalScrollBarVisibility="Hidden"
+            ScrollViewer.VerticalScrollMode="Auto"
+            ScrollViewer.VerticalScrollBarVisibility="Auto"
+            Loaded="PagesGridView_Loaded"
+            SizeChanged="PagesGridView_SizeChanged"
             ContainerContentChanging="PagesGridView_ContainerContentChanging"
             SelectionChanged="PagesGridView_SelectionChanged">
             <GridView.ItemsPanel>

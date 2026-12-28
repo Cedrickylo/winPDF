@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Net;
 using System.Text;
+using System.Xml;
+using System.Xml.Linq;
 using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
 using Windows.Graphics.Imaging;
@@ -28,13 +30,15 @@ public enum PdfTextExportFormat
 {
     PlainText = 0,
     Markdown = 1,
-    Html = 2
+    Html = 2,
+    Xml = 3,
+    Rtf = 4
 }
 
 /// <summary>
 /// 100% offline PDF export engine: converts PDF documents to Word (.docx), Excel (.xlsx),
-/// PowerPoint (.pptx), high-DPI Images (PNG/JPEG/BMP/TIFF), Plain Text (.txt), Markdown (.md), and HTML (.html),
-/// with automatic Windows OCR fallback for scanned pages.
+/// PowerPoint (.pptx), high-DPI Images (PNG/JPEG/BMP/TIFF), Plain Text (.txt), Markdown (.md),
+/// HTML (.html), XML (.xml), and Rich Text (.rtf), with automatic Windows OCR fallback for scanned pages.
 /// </summary>
 public static class PdfExportService
 {
@@ -424,6 +428,28 @@ public static class PdfExportService
         return created;
     }
 
+    public static Task ConvertPdfToXmlAsync(
+        string sourcePdfPath,
+        string destinationXmlPath,
+        IReadOnlyList<int>? pageIndices = null,
+        bool useOcrFallback = true,
+        string? ocrLanguageTag = null,
+        string? password = null,
+        IProgress<(int Current, int Total)>? progress = null,
+        CancellationToken ct = default) =>
+        ConvertPdfToTextFileAsync(sourcePdfPath, destinationXmlPath, PdfTextExportFormat.Xml, pageIndices, useOcrFallback, ocrLanguageTag, password, progress, ct);
+
+    public static Task ConvertPdfToRtfAsync(
+        string sourcePdfPath,
+        string destinationRtfPath,
+        IReadOnlyList<int>? pageIndices = null,
+        bool useOcrFallback = true,
+        string? ocrLanguageTag = null,
+        string? password = null,
+        IProgress<(int Current, int Total)>? progress = null,
+        CancellationToken ct = default) =>
+        ConvertPdfToTextFileAsync(sourcePdfPath, destinationRtfPath, PdfTextExportFormat.Rtf, pageIndices, useOcrFallback, ocrLanguageTag, password, progress, ct);
+
     public static async Task ConvertPdfToTextFileAsync(
         string sourcePdfPath,
         string destinationFilePath,
@@ -436,8 +462,77 @@ public static class PdfExportService
         CancellationToken ct = default)
     {
         var pages = await ExtractStructuredPagesAsync(sourcePdfPath, pageIndices, useOcrFallback, ocrLanguageTag, password, progress, ct);
-        var sb = new StringBuilder();
         var title = Path.GetFileNameWithoutExtension(sourcePdfPath);
+        var fullDst = Path.GetFullPath(destinationFilePath);
+        EnsureParentDirectory(fullDst);
+
+        if (format == PdfTextExportFormat.Xml)
+        {
+            var root = new XElement("document",
+                new XAttribute("title", SanitizeXmlString(title)),
+                new XAttribute("pageCount", pages.Count));
+
+            foreach (var p in pages)
+            {
+                var medianFont = ComputeMedianFontSize(p.Lines);
+                var pageEl = new XElement("page", new XAttribute("number", p.PageNumber));
+                foreach (var line in p.Lines)
+                {
+                    var isHeading = line.AvgFontSize >= medianFont * 1.28 && line.Text.Length <= 140;
+                    var tag = isHeading ? "heading" : "line";
+                    pageEl.Add(new XElement(tag,
+                        new XAttribute("fontSize", line.AvgFontSize.ToString("F1", CultureInfo.InvariantCulture)),
+                        new XAttribute("left", line.Left.ToString("F1", CultureInfo.InvariantCulture)),
+                        new XAttribute("top", line.Top.ToString("F1", CultureInfo.InvariantCulture)),
+                        SanitizeXmlString(line.Text)));
+                }
+                root.Add(pageEl);
+            }
+
+            var xdoc = new XDocument(new XDeclaration("1.0", "utf-8", "yes"), root);
+            var settings = new XmlWriterSettings
+            {
+                Encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+                Indent = true,
+                IndentChars = "  ",
+                Async = true
+            };
+            var tempOut = CreateTempPath(fullDst);
+            try
+            {
+                await using (var fs = new FileStream(tempOut, FileMode.Create, FileAccess.Write, FileShare.None))
+                await using (var writer = XmlWriter.Create(fs, settings))
+                {
+                    await xdoc.SaveAsync(writer, ct);
+                }
+                File.Move(tempOut, fullDst, overwrite: true);
+            }
+            catch
+            {
+                TryDelete(tempOut);
+                throw;
+            }
+            return;
+        }
+
+        if (format == PdfTextExportFormat.Rtf)
+        {
+            var rtf = BuildRtfDocument(title, pages);
+            var tempOut = CreateTempPath(fullDst);
+            try
+            {
+                await File.WriteAllTextAsync(tempOut, rtf, Encoding.ASCII, ct);
+                File.Move(tempOut, fullDst, overwrite: true);
+            }
+            catch
+            {
+                TryDelete(tempOut);
+                throw;
+            }
+            return;
+        }
+
+        var sb = new StringBuilder();
 
         if (format == PdfTextExportFormat.Html)
         {
@@ -493,9 +588,99 @@ public static class PdfExportService
         if (format == PdfTextExportFormat.Html)
             sb.AppendLine("</body></html>");
 
-        var fullDst = Path.GetFullPath(destinationFilePath);
-        EnsureParentDirectory(fullDst);
         await File.WriteAllTextAsync(fullDst, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), ct);
+    }
+
+    private static string BuildRtfDocument(string title, List<ExtractedPage> pages)
+    {
+        var sb = new StringBuilder();
+        sb.Append(@"{\rtf1\ansi\ansicpg1252\deff0\nouicompat");
+        sb.Append(@"{\fonttbl{\f0\fswiss\fcharset0 Calibri;}}");
+        sb.Append(@"{\info{\title ");
+        AppendRtfEscapedText(sb, title);
+        sb.Append("}}");
+        sb.AppendLine(@"\viewkind4\uc1");
+
+        for (var i = 0; i < pages.Count; i++)
+        {
+            var page = pages[i];
+            if (i > 0)
+                sb.AppendLine(@"\page");
+
+            if (page.Lines.Count == 0)
+            {
+                sb.AppendLine(@"\pard\sa120\sl260\slmult1\f0\fs22\par");
+                continue;
+            }
+
+            var medianFont = ComputeMedianFontSize(page.Lines);
+            foreach (var line in page.Lines)
+            {
+                var isHeading = line.AvgFontSize >= medianFont * 1.28 && line.Text.Length <= 140;
+                var halfPts = Math.Clamp((int)Math.Round(line.AvgFontSize * 2.0), 16, 56);
+                sb.Append(isHeading
+                    ? $@"\pard\sb160\sa80\sl260\slmult1\f0\fs{halfPts}\b "
+                    : $@"\pard\sa90\sl260\slmult1\f0\fs{halfPts} ");
+                AppendRtfEscapedText(sb, line.Text);
+                if (isHeading)
+                    sb.Append(@"\b0");
+                sb.AppendLine(@"\par");
+            }
+        }
+
+        sb.Append('}');
+        return sb.ToString();
+    }
+
+    private static void AppendRtfEscapedText(StringBuilder sb, string text)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        foreach (var ch in text)
+        {
+            switch (ch)
+            {
+                case '\\': sb.Append(@"\\"); break;
+                case '{': sb.Append(@"\{"); break;
+                case '}': sb.Append(@"\}"); break;
+                case '\t': sb.Append(@"\tab "); break;
+                case '\r':
+                case '\n':
+                    break;
+                default:
+                    if (ch >= 0x20 && ch <= 0x7E)
+                    {
+                        sb.Append(ch);
+                    }
+                    else
+                    {
+                        var signedCode = unchecked((short)ch);
+                        sb.Append(@"\u");
+                        sb.Append(signedCode.ToString(CultureInfo.InvariantCulture));
+                        sb.Append('?');
+                    }
+                    break;
+            }
+        }
+    }
+
+    private static string SanitizeXmlString(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return string.Empty;
+        var sb = new StringBuilder(text.Length);
+        for (var i = 0; i < text.Length; i++)
+        {
+            var ch = text[i];
+            if (char.IsHighSurrogate(ch) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
+            {
+                sb.Append(ch);
+                sb.Append(text[++i]);
+            }
+            else if (XmlConvert.IsXmlChar(ch))
+            {
+                sb.Append(ch);
+            }
+        }
+        return sb.ToString();
     }
 
     private sealed record ExtractedPage(int PageNumber, List<ExtractedLine> Lines);

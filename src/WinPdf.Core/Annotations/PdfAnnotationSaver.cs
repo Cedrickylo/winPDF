@@ -181,24 +181,7 @@ public static class PdfAnnotationSaver
 
     private static void ApplyFormFieldValues(PdfDocument doc, IReadOnlyList<PdfInteractiveFormField> formFields)
     {
-        if (doc.AcroForm is not { } form) return;
-        if (!form.Elements.ContainsKey("/NeedAppearances"))
-            form.Elements.Add("/NeedAppearances", new PdfBoolean(true));
-        else
-            form.Elements["/NeedAppearances"] = new PdfBoolean(true);
-
-        foreach (var edited in formFields)
-        {
-            var field = form.Fields[edited.Name];
-            if (field is null) continue;
-
-            if (field is PdfCheckBoxField cb && edited.Kind == PdfFormFieldKind.CheckBox)
-                cb.Checked = edited.BoolValue;
-            else if (field is PdfComboBoxField combo && edited.Kind == PdfFormFieldKind.Choice)
-                combo.Value = new PdfString(edited.TextValue ?? string.Empty);
-            else if (field is PdfTextField tf && edited.Kind == PdfFormFieldKind.Text)
-                tf.Value = new PdfString(edited.TextValue ?? string.Empty);
-        }
+        PdfFormAndCommentService.ApplyFormFieldValues(doc, formFields);
     }
 
     private static void FlattenFormFields(PdfDocument doc, IReadOnlyList<PdfInteractiveFormField> formFields)
@@ -229,6 +212,16 @@ public static class PdfAnnotationSaver
                             rect.Left + rect.Width * 0.42, rect.Bottom - rect.Height * 0.22);
                         gfx.DrawLine(pen, rect.Left + rect.Width * 0.42, rect.Bottom - rect.Height * 0.22,
                             rect.Right - rect.Width * 0.18, rect.Top + rect.Height * 0.22);
+                    }
+                }
+                else if (field.Kind == PdfFormFieldKind.RadioButton)
+                {
+                    if (field.BoolValue)
+                    {
+                        var diameter = Math.Max(4.0, Math.Min(rect.Width, rect.Height) * 0.54);
+                        var cx = rect.X + (rect.Width - diameter) * 0.5;
+                        var cy = rect.Y + (rect.Height - diameter) * 0.5;
+                        gfx.DrawEllipse(XBrushes.Black, new XRect(cx, cy, diameter, diameter));
                     }
                 }
                 else if (!string.IsNullOrWhiteSpace(field.TextValue))

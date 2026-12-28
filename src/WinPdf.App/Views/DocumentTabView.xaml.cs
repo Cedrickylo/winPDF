@@ -16,6 +16,7 @@ using WinPdf.App.Services;
 using WinPdf.App.ViewModels;
 using WinPdf.Core.Annotations;
 using WinPdf.Core.Models;
+using WinPdf.Core.Rendering;
 using WinPdf.Core.Services;
 using WinRT.Interop;
 
@@ -24,6 +25,8 @@ namespace WinPdf.App.Views;
 public sealed partial class DocumentTabView : UserControl
 {
     private DocumentTabViewModel? _vm;
+    private bool _formBannerDismissed;
+    private bool _pendingFocusFormOnLoad;
     private bool _syncingSelection;
     private bool _syncingControls;
     private double _leftPaneWidth = 244.0;
@@ -31,12 +34,17 @@ public sealed partial class DocumentTabView : UserControl
     private bool _isFullScreenChrome;
     private bool _appliedInitialZoom;
     private bool _isSmallToolbar;
+    private XamlRoot? _subscribedXamlRoot;
+    private double _lastRasterizationScale;
+    private long _thumbRefreshEpoch;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _saveFeedbackTimer;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _thumbRefreshTimer;
 
     public DocumentTabView()
     {
         InitializeComponent();
         Loaded += DocumentTabView_Loaded;
+        Unloaded += DocumentTabView_Unloaded;
         SystemEffectsService.PreferencesChanged += OnSystemPreferencesChanged;
         SystemEffectsService.AttachComboBox(ModeDropdownCombo);
         SystemEffectsService.AttachComboBox(NavSectionCombo);
@@ -46,6 +54,11 @@ public sealed partial class DocumentTabView : UserControl
         _saveFeedbackTimer.Interval = TimeSpan.FromMilliseconds(1800);
         _saveFeedbackTimer.IsRepeating = false;
         _saveFeedbackTimer.Tick += (_, _) => ResetSaveFeedbackUi();
+
+        _thumbRefreshTimer = DispatcherQueue.CreateTimer();
+        _thumbRefreshTimer.Interval = TimeSpan.FromMilliseconds(140);
+        _thumbRefreshTimer.IsRepeating = false;
+        _thumbRefreshTimer.Tick += (_, _) => _ = RefreshRealizedThumbnailsAsync();
     }
 
     public DocumentTabViewModel? ViewModel => _vm;
@@ -237,6 +250,15 @@ public sealed partial class DocumentTabView : UserControl
 
     private void DocumentTabView_Loaded(object sender, RoutedEventArgs e)
     {
+        SubscribeToXamlRoot();
+        var scale = DisplayScaleHelper.GetScaleForElement(this);
+        if (Math.Abs(scale - _lastRasterizationScale) > 0.01)
+        {
+            _lastRasterizationScale = scale;
+            _ = RefreshRealizedThumbnailsAsync();
+            LayoutConstraintsChanged?.Invoke();
+        }
+
         ApplySystemAnimationAndTheme();
         if (_vm is not null)
         {
@@ -252,13 +274,53 @@ public sealed partial class DocumentTabView : UserControl
         }
     }
 
+    private void DocumentTabView_Unloaded(object sender, RoutedEventArgs e)
+    {
+        UnsubscribeFromXamlRoot();
+        _thumbRefreshTimer.Stop();
+    }
+
+    private void SubscribeToXamlRoot()
+    {
+        if (ReferenceEquals(_subscribedXamlRoot, XamlRoot)) return;
+        UnsubscribeFromXamlRoot();
+        if (XamlRoot is not null)
+        {
+            _subscribedXamlRoot = XamlRoot;
+            _subscribedXamlRoot.Changed += XamlRoot_Changed;
+        }
+    }
+
+    private void UnsubscribeFromXamlRoot()
+    {
+        if (_subscribedXamlRoot is not null)
+        {
+            _subscribedXamlRoot.Changed -= XamlRoot_Changed;
+            _subscribedXamlRoot = null;
+        }
+    }
+
+    private void XamlRoot_Changed(XamlRoot sender, XamlRootChangedEventArgs args)
+    {
+        var newScale = DisplayScaleMath.NormalizeScale(sender.RasterizationScale);
+        if (Math.Abs(newScale - _lastRasterizationScale) > 0.01)
+        {
+            _lastRasterizationScale = newScale;
+            LayoutConstraintsChanged?.Invoke();
+            _ = RefreshRealizedThumbnailsAsync();
+        }
+    }
+
     public void Attach(DocumentTabViewModel viewModel)
     {
         Detach();
         SystemEffectsService.PreferencesChanged += OnSystemPreferencesChanged;
         _vm = viewModel;
+        _formBannerDismissed = false;
+        _pendingFocusFormOnLoad = false;
         _vm.PropertyChanged += OnViewModelPropertyChanged;
         _vm.SavedSuccessfully += OnViewModelSavedSuccessfully;
+        _vm.FormFieldsLoaded += OnViewModelFormFieldsLoaded;
 
         ThumbnailsList.ItemsSource = _vm.Thumbnails;
         OutlineTree.ItemsSource = _vm.Bookmarks;
@@ -283,6 +345,7 @@ public sealed partial class DocumentTabView : UserControl
         UpdateUserBookmarksEmptyState();
         UpdateAnnotationsEmptyState();
         UpdateSearchUi();
+        UpdateFormUiState();
 
         Viewport.CommentSpotClicked -= Viewport_CommentSpotClicked;
         Viewport.CommentSpotClicked += Viewport_CommentSpotClicked;
@@ -322,6 +385,8 @@ public sealed partial class DocumentTabView : UserControl
 
     public void Detach()
     {
+        UnsubscribeFromXamlRoot();
+        _thumbRefreshTimer.Stop();
         SystemEffectsService.PreferencesChanged -= OnSystemPreferencesChanged;
         UnwireOrganizeEvents();
         OrganizePagesGrid.Detach();
@@ -349,6 +414,7 @@ public sealed partial class DocumentTabView : UserControl
         {
             _vm.PropertyChanged -= OnViewModelPropertyChanged;
             _vm.SavedSuccessfully -= OnViewModelSavedSuccessfully;
+            _vm.FormFieldsLoaded -= OnViewModelFormFieldsLoaded;
             _vm = null;
         }
         Viewport.Detach();
@@ -607,9 +673,19 @@ public sealed partial class DocumentTabView : UserControl
         // Auto-scale thumbnails smoothly so they never clip or leave wasted side margins
         if (_vm is not null && w >= 120)
         {
+            var resized = false;
             foreach (var thumb in _vm.Thumbnails)
             {
+                var prevW = thumb.ThumbnailWidth;
                 thumb.UpdateForPaneWidth(w);
+                if (Math.Abs(thumb.ThumbnailWidth - prevW) >= 1.0)
+                    resized = true;
+            }
+
+            if (resized)
+            {
+                _thumbRefreshTimer.Stop();
+                _thumbRefreshTimer.Start();
             }
         }
     }
@@ -775,8 +851,9 @@ public sealed partial class DocumentTabView : UserControl
 
             try
             {
-                // Render crisp thumbnail sized cleanly for current pane width
-                var renderW = Math.Clamp((int)Math.Round(item.ThumbnailWidth * 1.5), 180, 480);
+                // Render crisp thumbnail sized cleanly for current pane width & display DPI
+                var scale = DisplayScaleHelper.GetScaleForElement(this);
+                var renderW = DisplayScaleMath.ComputeThumbnailRenderWidthPx(item.ThumbnailWidth, scale, minWidthPx: 160, maxWidthPx: 1024);
                 using var bmp = await vm.Session.RenderPageAsync(item.PageIndex, renderW, ReadingTheme.Light, 0);
                 if (e.InRecycleQueue || _vm != vm) return;
 
@@ -787,6 +864,48 @@ public sealed partial class DocumentTabView : UserControl
                 }
                 wb.Invalidate();
                 img.Source = wb;
+                img.Tag = bmp.PixelWidth;
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private async Task RefreshRealizedThumbnailsAsync()
+    {
+        var vm = _vm;
+        if (vm is null || ThumbnailsList.Visibility != Visibility.Visible || vm.Thumbnails.Count == 0)
+            return;
+
+        var epoch = Interlocked.Increment(ref _thumbRefreshEpoch);
+        var scale = DisplayScaleHelper.GetScaleForElement(this);
+
+        for (var i = 0; i < vm.Thumbnails.Count; i++)
+        {
+            if (_vm != vm || epoch != _thumbRefreshEpoch) return;
+            if (ThumbnailsList.ContainerFromIndex(i) is not ListViewItem container) continue;
+            if (container.ContentTemplateRoot is not FrameworkElement root) continue;
+            if (root.FindName("ThumbImage") is not Image img) continue;
+
+            var item = vm.Thumbnails[i];
+            var targetW = DisplayScaleMath.ComputeThumbnailRenderWidthPx(item.ThumbnailWidth, scale, minWidthPx: 160, maxWidthPx: 1024);
+            if (img.Tag is int prevW && Math.Abs(prevW - targetW) <= 32 && img.Source is not null)
+                continue;
+
+            try
+            {
+                using var bmp = await vm.Session.RenderPageAsync(item.PageIndex, targetW, ReadingTheme.Light, 0);
+                if (_vm != vm || epoch != _thumbRefreshEpoch) return;
+
+                var wb = new WriteableBitmap(bmp.PixelWidth, bmp.PixelHeight);
+                using (var stream = wb.PixelBuffer.AsStream())
+                {
+                    stream.Write(bmp.Pixels);
+                }
+                wb.Invalidate();
+                img.Source = wb;
+                img.Tag = bmp.PixelWidth;
             }
             catch
             {
@@ -984,6 +1103,7 @@ public sealed partial class DocumentTabView : UserControl
 
         UpdateModeContextCopy(mode);
         SyncAnnotationToolUi();
+        UpdateFormUiState();
 
         if (isOrganize)
         {
@@ -2985,6 +3105,129 @@ public sealed partial class DocumentTabView : UserControl
         _vm.SearchQuery = SearchQueryBox.Text;
         if (!string.IsNullOrWhiteSpace(_vm.SearchQuery))
             _ = _vm.ExecuteSearchAsync();
+    }
+
+    public void EnterFillFormMode()
+    {
+        if (_vm is null) return;
+        _formBannerDismissed = false;
+        ApplyWorkspaceMode(AppWorkspaceMode.Edit);
+        UpdateFormUiState();
+
+        if (_vm.FormFields.Count > 0)
+        {
+            _pendingFocusFormOnLoad = false;
+            _vm.HighlightFormFields = true;
+            _vm.RefreshInteractiveOverlays();
+            _vm.FocusNextFormField(+1);
+        }
+        else
+        {
+            // Wait in case async metadata is still loading; also ready for flat-form Add Text
+            _pendingFocusFormOnLoad = true;
+            _vm.SelectAnnotationTool(AnnotationToolKind.AddText);
+            SyncAnnotationToolUi();
+        }
+    }
+
+    private void OnViewModelFormFieldsLoaded()
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            UpdateFormUiState();
+            if (_pendingFocusFormOnLoad && _vm is not null && _vm.FormFields.Count > 0)
+            {
+                _pendingFocusFormOnLoad = false;
+                _vm.SelectAnnotationTool(AnnotationToolKind.None);
+                SyncAnnotationToolUi();
+                _vm.HighlightFormFields = true;
+                _vm.RefreshInteractiveOverlays();
+                _vm.FocusNextFormField(+1);
+            }
+        });
+    }
+
+    private void UpdateFormUiState()
+    {
+        if (_vm is null) return;
+        var count = _vm.FormFields.Count;
+        var hasForms = count > 0;
+        var inOrganize = _vm.ActiveMode == AppWorkspaceMode.Organize;
+
+        FormNextFieldMenuItem.IsEnabled = hasForms;
+        FormClearAllMenuItem.IsEnabled = hasForms;
+        FormHighlightFieldsMenuItem.IsEnabled = hasForms;
+        FormHighlightFieldsMenuItem.IsChecked = _vm.HighlightFormFields;
+
+        InteractiveFormInspectorCard.Visibility = hasForms && !inOrganize ? Visibility.Visible : Visibility.Collapsed;
+        InspectorFormCountBadge.Text = count == 1 ? "1 field" : $"{count} fields";
+
+        _syncingControls = true;
+        InspectorHighlightFieldsToggle.IsOn = _vm.HighlightFormFields;
+        _syncingControls = false;
+
+        FormDetectedBanner.Visibility = hasForms && !inOrganize && !_formBannerDismissed
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        FormDetectedBannerText.Text = count == 1
+            ? "Fillable form detected (1 field)"
+            : $"Fillable form detected ({count} fields)";
+    }
+
+    private void FormNextField_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null || _vm.FormFields.Count == 0) return;
+        if (_vm.ActiveMode == AppWorkspaceMode.Organize)
+            ApplyWorkspaceMode(AppWorkspaceMode.Edit);
+        _vm.FocusNextFormField(+1);
+    }
+
+    private void FormPrevField_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null || _vm.FormFields.Count == 0) return;
+        if (_vm.ActiveMode == AppWorkspaceMode.Organize)
+            ApplyWorkspaceMode(AppWorkspaceMode.Edit);
+        _vm.FocusNextFormField(-1);
+    }
+
+    private void FormHighlightToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        _vm.ToggleHighlightFormFields();
+        UpdateFormUiState();
+    }
+
+    private void InspectorHighlightFieldsToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_syncingControls || _vm is null) return;
+        _vm.HighlightFormFields = InspectorHighlightFieldsToggle.IsOn;
+        _vm.RefreshInteractiveOverlays();
+        FormHighlightFieldsMenuItem.IsChecked = _vm.HighlightFormFields;
+    }
+
+    private async void FormClearAll_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null || _vm.FormFields.Count == 0 || XamlRoot is null) return;
+        var dlg = new ContentDialog
+        {
+            Title = "Clear all form fields?",
+            Content = "This clears every editable field in this form. Save the PDF afterwards to keep the cleared form.",
+            PrimaryButtonText = "Clear form",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = XamlRoot,
+            RequestedTheme = SystemEffectsService.EffectiveTheme
+        };
+        if (await dlg.ShowAsync() == ContentDialogResult.Primary)
+        {
+            _vm.ClearAllFormFields();
+        }
+    }
+
+    private void DismissFormBanner_Click(object sender, RoutedEventArgs e)
+    {
+        _formBannerDismissed = true;
+        FormDetectedBanner.Visibility = Visibility.Collapsed;
     }
 
     private void PrevMatch_Click(object sender, RoutedEventArgs e) => _vm?.PreviousSearchMatch();

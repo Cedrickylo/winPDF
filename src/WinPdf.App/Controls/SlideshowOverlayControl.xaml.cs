@@ -7,6 +7,7 @@ using Windows.System;
 using WinPdf.App.Services;
 using WinPdf.App.ViewModels;
 using WinPdf.Core.Models;
+using WinPdf.Core.Rendering;
 
 namespace WinPdf.App.Controls;
 
@@ -17,6 +18,9 @@ public sealed partial class SlideshowOverlayControl : UserControl
     private int _currentPageIndex;
     private bool _pointerOverHud;
     private CancellationTokenSource? _renderCts;
+    private XamlRoot? _subscribedXamlRoot;
+    private double _lastRenderedScale;
+    private int _lastRenderedTargetWidth;
 
     public SlideshowOverlayControl()
     {
@@ -32,6 +36,82 @@ public sealed partial class SlideshowOverlayControl : UserControl
                 SetHudVisible(false);
             }
         };
+
+        Loaded += SlideshowOverlayControl_Loaded;
+        Unloaded += SlideshowOverlayControl_Unloaded;
+        SizeChanged += SlideshowOverlayControl_SizeChanged;
+    }
+
+    private void SlideshowOverlayControl_Loaded(object sender, RoutedEventArgs e)
+    {
+        SubscribeToXamlRoot();
+        RerenderIfResolutionChanged();
+    }
+
+    private void SlideshowOverlayControl_Unloaded(object sender, RoutedEventArgs e)
+    {
+        UnsubscribeFromXamlRoot();
+    }
+
+    private void SlideshowOverlayControl_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        RerenderIfResolutionChanged();
+    }
+
+    private void SubscribeToXamlRoot()
+    {
+        if (ReferenceEquals(_subscribedXamlRoot, XamlRoot)) return;
+        UnsubscribeFromXamlRoot();
+        if (XamlRoot is not null)
+        {
+            _subscribedXamlRoot = XamlRoot;
+            _subscribedXamlRoot.Changed += XamlRoot_Changed;
+        }
+    }
+
+    private void UnsubscribeFromXamlRoot()
+    {
+        if (_subscribedXamlRoot is not null)
+        {
+            _subscribedXamlRoot.Changed -= XamlRoot_Changed;
+            _subscribedXamlRoot = null;
+        }
+    }
+
+    private void XamlRoot_Changed(XamlRoot sender, XamlRootChangedEventArgs args)
+    {
+        RerenderIfResolutionChanged();
+    }
+
+    private void RerenderIfResolutionChanged()
+    {
+        if (_vm is null || _vm.PageCount == 0 || Visibility != Visibility.Visible) return;
+        var scale = DisplayScaleHelper.GetScaleForElement(this);
+        var desiredW = ComputeTargetSlideWidthPx(_vm, _currentPageIndex, scale);
+        if (Math.Abs(scale - _lastRenderedScale) > 0.01 || Math.Abs(desiredW - _lastRenderedTargetWidth) > 48)
+        {
+            _ = RenderCurrentSlideAsync();
+        }
+    }
+
+    private int ComputeTargetSlideWidthPx(DocumentTabViewModel vm, int pageIndex, double scale)
+    {
+        var pageInfo = vm.Session.Pages[Math.Clamp(pageIndex, 0, Math.Max(0, vm.Session.Pages.Count - 1))];
+        var rotOdd = (vm.RotationSteps & 1) == 1;
+        var pageW = rotOdd ? pageInfo.HeightPoints : pageInfo.WidthPoints;
+        var pageH = rotOdd ? pageInfo.WidthPoints : pageInfo.HeightPoints;
+        var availW = Math.Max(0, ActualWidth - 32.0);
+        var availH = Math.Max(0, ActualHeight - 32.0);
+
+        return DisplayScaleMath.ComputeSlideRenderWidthPx(
+            availW,
+            availH,
+            pageW,
+            pageH,
+            scale,
+            minWidthPx: 800,
+            maxWidthPx: 4096,
+            maxHeightPx: 4096);
     }
 
     public event Action? ExitRequested;
@@ -144,8 +224,11 @@ public sealed partial class SlideshowOverlayControl : UserControl
 
         try
         {
-            var scale = XamlRoot?.RasterizationScale ?? 1.0;
-            var targetW = Math.Clamp((int)Math.Round(Math.Max(1280, ActualWidth) * scale), 1200, 3200);
+            var scale = DisplayScaleHelper.GetScaleForElement(this);
+            var targetW = ComputeTargetSlideWidthPx(vm, _currentPageIndex, scale);
+            _lastRenderedScale = scale;
+            _lastRenderedTargetWidth = targetW;
+
             using var bmp = await vm.Session.RenderPageAsync(
                 _currentPageIndex,
                 targetW,

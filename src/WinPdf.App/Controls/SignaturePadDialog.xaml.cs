@@ -16,6 +16,7 @@ public sealed partial class SignaturePadDialog : ContentDialog
 {
     private readonly List<List<Vector2>> _rawStrokes = [];
     private List<Vector2>? _activeStroke;
+    private uint? _activePointerId;
     private uint _inkColorArgb = 0xFF141416;
     private float _strokeWidth = 2.5f;
     private bool _isSavedTab;
@@ -102,6 +103,7 @@ public sealed partial class SignaturePadDialog : ContentDialog
     {
         _rawStrokes.Clear();
         _activeStroke = null;
+        _activePointerId = null;
         PadHintText.Visibility = Visibility.Visible;
         SignatureCanvas.Invalidate();
         UpdateTabState();
@@ -113,9 +115,14 @@ public sealed partial class SignaturePadDialog : ContentDialog
         if (e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse && !pt.Properties.IsLeftButtonPressed)
             return;
 
+        if (_activePointerId.HasValue && _activePointerId.Value != e.Pointer.PointerId)
+            return;
+
+        _activePointerId = e.Pointer.PointerId;
         _activeStroke = [new Vector2((float)pt.Position.X, (float)pt.Position.Y)];
         _rawStrokes.Add(_activeStroke);
         PadHintText.Visibility = Visibility.Collapsed;
+        SignatureCanvas.CancelDirectManipulations();
         SignatureCanvas.CapturePointer(e.Pointer);
         SignatureCanvas.Invalidate();
         e.Handled = true;
@@ -124,6 +131,7 @@ public sealed partial class SignaturePadDialog : ContentDialog
     private void SignatureCanvas_PointerMoved(object sender, PointerRoutedEventArgs e)
     {
         if (_activeStroke is null) return;
+        if (_activePointerId.HasValue && e.Pointer.PointerId != _activePointerId.Value) return;
 
         // Collect all high-frequency intermediate stylus/touch/mouse points for ultra-smooth curves
         var intermediates = e.GetIntermediatePoints(SignatureCanvas);
@@ -144,7 +152,9 @@ public sealed partial class SignaturePadDialog : ContentDialog
     private void SignatureCanvas_PointerReleased(object sender, PointerRoutedEventArgs e)
     {
         if (_activeStroke is null) return;
+        if (_activePointerId.HasValue && e.Pointer.PointerId != _activePointerId.Value) return;
         _activeStroke = null;
+        _activePointerId = null;
         SignatureCanvas.ReleasePointerCapture(e.Pointer);
         SignatureCanvas.Invalidate();
         UpdateTabState();

@@ -10,9 +10,11 @@ using Microsoft.UI.Xaml.Shapes;
 using Windows.Foundation;
 using Windows.System;
 using Windows.UI;
+using WinPdf.App.Services;
 using WinPdf.App.ViewModels;
 using WinPdf.Core.Annotations;
 using WinPdf.Core.Models;
+using WinPdf.Core.Rendering;
 using WinPdf.Core.Services;
 
 namespace WinPdf.App.Controls;
@@ -35,6 +37,8 @@ public sealed partial class PdfViewportControl : UserControl
     private double _panStartH;
     private double _panStartV;
     private float _lastZoomRendered = 1.0f;
+    private double _lastRasterizationScale;
+    private XamlRoot? _subscribedXamlRoot;
     private float? _preferredZoomBeforeShrink;
     private bool _applyingAutoShrink;
     private long _renderEpoch;
@@ -42,6 +46,7 @@ public sealed partial class PdfViewportControl : UserControl
 
     // Active M2 drawing & element manipulation state (zero overhead in Read mode)
     private PageSlot? _drawingSlot;
+    private uint? _activePointerId;
     private Point _dragStartLocal;
     private List<NormalizedPoint>? _activeInkStroke;
     private Polyline? _activeInkPolyline;
@@ -78,6 +83,58 @@ public sealed partial class PdfViewportControl : UserControl
         _zoomSettleTimer.Interval = TimeSpan.FromMilliseconds(90);
         _zoomSettleTimer.IsRepeating = false;
         _zoomSettleTimer.Tick += (_, _) => _ = RefreshVisiblePagesAsync(forceRerender: true);
+
+        Loaded += PdfViewportControl_Loaded;
+        Unloaded += PdfViewportControl_Unloaded;
+    }
+
+    private void PdfViewportControl_Loaded(object sender, RoutedEventArgs e)
+    {
+        SubscribeToXamlRoot();
+        var scale = DisplayScaleHelper.GetScaleForElement(this);
+        if (_viewModel is not null && Math.Abs(scale - _lastRasterizationScale) > 0.01)
+        {
+            _lastRasterizationScale = scale;
+            _ = RefreshVisiblePagesAsync(forceRerender: true);
+        }
+    }
+
+    private void PdfViewportControl_Unloaded(object sender, RoutedEventArgs e)
+    {
+        UnsubscribeFromXamlRoot();
+    }
+
+    private void SubscribeToXamlRoot()
+    {
+        if (ReferenceEquals(_subscribedXamlRoot, XamlRoot)) return;
+        UnsubscribeFromXamlRoot();
+        if (XamlRoot is not null)
+        {
+            _subscribedXamlRoot = XamlRoot;
+            _subscribedXamlRoot.Changed += XamlRoot_Changed;
+        }
+    }
+
+    private void UnsubscribeFromXamlRoot()
+    {
+        if (_subscribedXamlRoot is not null)
+        {
+            _subscribedXamlRoot.Changed -= XamlRoot_Changed;
+            _subscribedXamlRoot = null;
+        }
+    }
+
+    private void XamlRoot_Changed(XamlRoot sender, XamlRootChangedEventArgs args)
+    {
+        var newScale = DisplayScaleMath.NormalizeScale(sender.RasterizationScale);
+        if (Math.Abs(newScale - _lastRasterizationScale) > 0.01)
+        {
+            _lastRasterizationScale = newScale;
+            if (_viewModel is not null && _viewModel.LayoutMode != PageLayoutMode.Reflow)
+            {
+                _ = RefreshVisiblePagesAsync(forceRerender: true);
+            }
+        }
     }
 
     public event Action<int, PdfNormalizedRect>? CommentSpotClicked;
@@ -100,9 +157,11 @@ public sealed partial class PdfViewportControl : UserControl
     {
         Detach();
         _viewModel = viewModel;
+        _viewModel.PropertyChanged += OnViewModelPropertyChanged;
         _viewModel.NavigationRequested += OnNavigationRequested;
         _viewModel.SearchMatchFocused += OnSearchMatchFocused;
         _viewModel.AnnotationFocused += OnAnnotationFocused;
+        _viewModel.FormFieldFocused += OnFormFieldFocused;
         _viewModel.VisualOptionsChanged += OnVisualOptionsChanged;
         _viewModel.LayoutOptionsChanged += OnLayoutOptionsChanged;
         _viewModel.InteractiveOverlaysChanged += OnInteractiveOverlaysChanged;
@@ -127,6 +186,7 @@ public sealed partial class PdfViewportControl : UserControl
 
     public void Detach()
     {
+        UnsubscribeFromXamlRoot();
         _zoomSettleTimer.Stop();
         _reflowCts?.Cancel();
         _reflowCts?.Dispose();
@@ -135,9 +195,11 @@ public sealed partial class PdfViewportControl : UserControl
 
         if (_viewModel is not null)
         {
+            _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
             _viewModel.NavigationRequested -= OnNavigationRequested;
             _viewModel.SearchMatchFocused -= OnSearchMatchFocused;
             _viewModel.AnnotationFocused -= OnAnnotationFocused;
+            _viewModel.FormFieldFocused -= OnFormFieldFocused;
             _viewModel.VisualOptionsChanged -= OnVisualOptionsChanged;
             _viewModel.LayoutOptionsChanged -= OnLayoutOptionsChanged;
             _viewModel.InteractiveOverlaysChanged -= OnInteractiveOverlaysChanged;
@@ -256,14 +318,85 @@ public sealed partial class PdfViewportControl : UserControl
         RedrawAllVisibleHighlights();
     }
 
+    private void OnFormFieldFocused(PdfInteractiveFormField field)
+    {
+        if (_viewModel?.LayoutMode == PageLayoutMode.Reflow)
+        {
+            ScrollToPage(field.PageIndex);
+            return;
+        }
+
+        if ((uint)field.PageIndex >= (uint)_slots.Count) return;
+        var slot = _slots[field.PageIndex];
+        var r = TransformRect(field.Rect, _viewModel?.RotationSteps ?? 0);
+        var fieldOffsetY = r.Y * slot.LogicalHeight;
+        var zoom = ViewportScroll.ZoomFactor;
+
+        if (_viewModel?.IsVerticalScrolling == false)
+            ViewportScroll.ChangeView(Math.Max(0, (slot.LeftX - 16.0) * zoom), null, null, disableAnimation: false);
+        else
+            ViewportScroll.ChangeView(null, Math.Max(0, (slot.TopY + fieldOffsetY) * zoom - ViewportScroll.ViewportHeight * 0.35), null, disableAnimation: false);
+
+        if (_viewModel is not null)
+            PopulateInteractiveLayer(slot, _viewModel);
+
+        // Give focus to the matching interactive control on the target page
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            foreach (var child in slot.Interactive.Children)
+            {
+                if (child is Control ctrl && ReferenceEquals(ctrl.Tag, field))
+                {
+                    ctrl.Focus(FocusState.Programmatic);
+                    if (ctrl is TextBox tb)
+                        tb.SelectAll();
+                    break;
+                }
+            }
+        });
+    }
+
     private void OnAnnotationFocused(PdfAnnotationSummary annotation)
     {
         ScrollToPage(annotation.PageIndex);
         RedrawAllVisibleHighlights();
     }
 
+    private void OnViewModelPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(DocumentTabViewModel.ActiveAnnotationTool)
+            or nameof(DocumentTabViewModel.IsCommentToolActive)
+            or nameof(DocumentTabViewModel.ActiveMode)
+            or nameof(DocumentTabViewModel.HideAnnotations))
+        {
+            UpdateAllSlotTouchManipulationModes();
+        }
+    }
+
+    private ManipulationModes GetDesiredSlotManipulationMode()
+    {
+        var vm = _viewModel;
+        if (vm is null) return ManipulationModes.System;
+
+        var hasActiveTool = vm.ActiveAnnotationTool != AnnotationToolKind.None || vm.IsCommentToolActive;
+        // Disable DirectManipulation on page surfaces while an annotation/edit tool is active so
+        // touch input draws, highlights, erases, and places items cleanly instead of scrolling the page.
+        return hasActiveTool ? ManipulationModes.None : ManipulationModes.System;
+    }
+
+    private void UpdateAllSlotTouchManipulationModes()
+    {
+        var mode = GetDesiredSlotManipulationMode();
+        foreach (var slot in _slots)
+        {
+            slot.Grid.ManipulationMode = mode;
+            slot.Interactive.ManipulationMode = mode;
+        }
+    }
+
     private void OnInteractiveOverlaysChanged()
     {
+        UpdateAllSlotTouchManipulationModes();
         if (_viewModel is null || _slots.Count == 0 || _viewModel.LayoutMode == PageLayoutMode.Reflow) return;
         var (first, last) = GetVisiblePageRange();
         for (var i = Math.Max(0, first - 1); i <= Math.Min(_slots.Count - 1, last + 1); i++)
@@ -574,18 +707,21 @@ public sealed partial class PdfViewportControl : UserControl
         {
             Stretch = Stretch.Uniform,
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            VerticalAlignment = VerticalAlignment.Stretch
+            VerticalAlignment = VerticalAlignment.Stretch,
+            IsHitTestVisible = false
         };
 
+        var slotManipulationMode = GetDesiredSlotManipulationMode();
         var highlights = new Canvas { IsHitTestVisible = false, Width = width, Height = height };
-        var interactive = new Canvas { Width = width, Height = height };
+        var interactive = new Canvas { Width = width, Height = height, ManipulationMode = slotManipulationMode };
         var preview = new Canvas { IsHitTestVisible = false, Width = width, Height = height };
 
         var grid = new Grid
         {
             Width = width,
             Height = height,
-            Background = new SolidColorBrush(Colors.Transparent)
+            Background = new SolidColorBrush(Colors.Transparent),
+            ManipulationMode = slotManipulationMode
         };
         grid.Children.Add(img);
         grid.Children.Add(highlights);
@@ -607,7 +743,8 @@ public sealed partial class PdfViewportControl : UserControl
         grid.PointerPressed += (_, e) => PageSlot_PointerPressed(slot, e);
         grid.PointerMoved += (_, e) => PageSlot_PointerMoved(slot, e);
         grid.PointerReleased += (_, e) => PageSlot_PointerReleased(slot, e);
-        grid.PointerCanceled += (_, e) => PageSlot_PointerReleased(slot, e);
+        grid.PointerCanceled += (_, e) => PageSlot_PointerCanceled(slot, e);
+        grid.PointerCaptureLost += (_, e) => PageSlot_PointerCanceled(slot, e);
 
         return slot;
     }
@@ -629,10 +766,15 @@ public sealed partial class PdfViewportControl : UserControl
         if (e.Pointer.PointerDeviceType == PointerDeviceType.Mouse && !pt.Properties.IsLeftButtonPressed)
             return;
 
-        // Avoid hijacking clicks inside an interactive PDF AcroForm field
-        if (e.OriginalSource is TextBox or ComboBox or CheckBox)
+        // Ignore secondary touch/palm contacts while an active pointer stroke or drag is in progress
+        if (_activePointerId.HasValue && _activePointerId.Value != e.Pointer.PointerId)
             return;
 
+        // Avoid hijacking clicks inside an interactive PDF AcroForm field (including inner child visuals)
+        if (IsInsideInteractiveFormControl(e.OriginalSource as DependencyObject, slot.Interactive))
+            return;
+
+        var isTouch = e.Pointer.PointerDeviceType == PointerDeviceType.Touch;
         var pos = pt.Position;
         var normPt = ToUnrotatedNormalized(pos.X / slot.LogicalWidth, pos.Y / slot.LogicalHeight, vm.RotationSteps);
 
@@ -669,7 +811,7 @@ public sealed partial class PdfViewportControl : UserControl
                 currentSel.PageIndex == slot.PageIndex &&
                 IsResizableKind(currentSel.Kind))
             {
-                var corner = HitTestResizeHandle(slot, currentSel, pos, vm.RotationSteps);
+                var corner = HitTestResizeHandle(slot, currentSel, pos, vm.RotationSteps, isTouch);
                 if (corner >= 0)
                 {
                     BeginManipulateElement(slot, currentSel, corner, normPt, e.Pointer);
@@ -683,17 +825,19 @@ public sealed partial class PdfViewportControl : UserControl
             if (hitPin is not null)
             {
                 _drawingSlot = slot;
+                _activePointerId = e.Pointer.PointerId;
                 _draggingPinFileName = ExtractAttachmentFileName(hitPin);
                 _draggingPinStartLocal = pos;
                 _draggingPinMoved = false;
                 _draggingPinPreview = null;
+                slot.Grid.CancelDirectManipulations();
                 slot.Grid.CapturePointer(e.Pointer);
                 e.Handled = true;
                 return;
             }
 
             // 3. Hit-test existing added annotations (topmost first)
-            var hit = HitTestAnnotationAt(vm, slot.PageIndex, normPt.X, normPt.Y);
+            var hit = HitTestAnnotationAt(vm, slot.PageIndex, normPt.X, normPt.Y, isTouch);
             if (hit is not null)
             {
                 var now = DateTimeOffset.UtcNow;
@@ -790,17 +934,21 @@ public sealed partial class PdfViewportControl : UserControl
         if (tool == AnnotationToolKind.Eraser)
         {
             _drawingSlot = slot;
+            _activePointerId = e.Pointer.PointerId;
             _isErasing = true;
+            slot.Grid.CancelDirectManipulations();
             slot.Grid.CapturePointer(e.Pointer);
-            TryEraseAt(slot, normPt.X, normPt.Y);
+            TryEraseAt(slot, normPt.X, normPt.Y, isTouch);
             e.Handled = true;
             return;
         }
 
         // Drag-based tools: Ink, Highlight, Underline, Strikethrough, Rectangle, Ellipse, Line, Arrow
         _drawingSlot = slot;
+        _activePointerId = e.Pointer.PointerId;
         _dragStartLocal = pos;
         slot.Preview.Children.Clear();
+        slot.Grid.CancelDirectManipulations();
         slot.Grid.CapturePointer(e.Pointer);
 
         if (tool == AnnotationToolKind.Ink)
@@ -829,6 +977,7 @@ public sealed partial class PdfViewportControl : UserControl
     {
         var vm = _viewModel;
         if (vm is null || !ReferenceEquals(_drawingSlot, slot)) return;
+        if (_activePointerId.HasValue && e.Pointer.PointerId != _activePointerId.Value) return;
 
         // Live drag-to-move for embedded paperclip pin
         if (!string.IsNullOrEmpty(_draggingPinFileName))
@@ -923,7 +1072,7 @@ public sealed partial class PdfViewportControl : UserControl
         {
             var cur = e.GetCurrentPoint(slot.Grid).Position;
             var norm = ToUnrotatedNormalized(cur.X / slot.LogicalWidth, cur.Y / slot.LogicalHeight, vm.RotationSteps);
-            TryEraseAt(slot, norm.X, norm.Y);
+            TryEraseAt(slot, norm.X, norm.Y, e.Pointer.PointerDeviceType == PointerDeviceType.Touch);
             e.Handled = true;
             return;
         }
@@ -957,10 +1106,40 @@ public sealed partial class PdfViewportControl : UserControl
         e.Handled = true;
     }
 
+    private void PageSlot_PointerCanceled(PageSlot slot, PointerRoutedEventArgs e)
+    {
+        var vm = _viewModel;
+        if (vm is null || !ReferenceEquals(_drawingSlot, slot)) return;
+        if (_activePointerId.HasValue && e.Pointer.PointerId != _activePointerId.Value) return;
+
+        // If an in-progress ink stroke already captured real points before a cancel/capture-loss, keep it;
+        // otherwise cancel cleanly without creating bogus zero-size marks.
+        if (vm.ActiveAnnotationTool == AnnotationToolKind.Ink && _activeInkStroke is { Count: >= 2 })
+        {
+            PageSlot_PointerReleased(slot, e);
+            return;
+        }
+
+        if (_manipulatingItem is not null && _manipulatedMoved)
+        {
+            var item = _manipulatingItem;
+            slot.Grid.ReleasePointerCapture(e.Pointer);
+            ResetDrawingState();
+            vm.AnnotationsStore.NotifyItemMutated();
+            if (ReferenceEquals(vm.SelectedAnnotation, item))
+                vm.ActiveFontSize = item.FontSize;
+            return;
+        }
+
+        slot.Grid.ReleasePointerCapture(e.Pointer);
+        ResetDrawingState();
+    }
+
     private void PageSlot_PointerReleased(PageSlot slot, PointerRoutedEventArgs e)
     {
         var vm = _viewModel;
         if (vm is null || !ReferenceEquals(_drawingSlot, slot)) return;
+        if (_activePointerId.HasValue && e.Pointer.PointerId != _activePointerId.Value) return;
 
         slot.Grid.ReleasePointerCapture(e.Pointer);
 
@@ -1276,12 +1455,12 @@ public sealed partial class PdfViewportControl : UserControl
         }
     }
 
-    private void TryEraseAt(PageSlot slot, double normX, double normY)
+    private void TryEraseAt(PageSlot slot, double normX, double normY, bool isTouch = false)
     {
         var vm = _viewModel;
         if (vm is null) return;
 
-        const double pad = 0.018;
+        var pad = isTouch ? 0.028 : 0.018;
         var pageItems = vm.AnnotationsStore.GetForPage(slot.PageIndex);
         for (var i = pageItems.Count - 1; i >= 0; i--)
         {
@@ -1309,6 +1488,7 @@ public sealed partial class PdfViewportControl : UserControl
         if (_drawingSlot is not null)
             _drawingSlot.Preview.Children.Clear();
         _drawingSlot = null;
+        _activePointerId = null;
         _activeInkStroke = null;
         _activeInkPolyline = null;
         _activeShapePreview = null;
@@ -1389,6 +1569,7 @@ public sealed partial class PdfViewportControl : UserControl
     private void BeginManipulateElement(PageSlot slot, AnnotationItem item, int resizeCorner, NormalizedPoint startNorm, Pointer pointer)
     {
         _drawingSlot = slot;
+        _activePointerId = pointer.PointerId;
         _manipulatingItem = item;
         _resizeCorner = resizeCorner;
         _origBounds = item.Bounds;
@@ -1398,12 +1579,14 @@ public sealed partial class PdfViewportControl : UserControl
         _origStrokes = item.Strokes.Count > 0
             ? item.Strokes.Select(s => new List<NormalizedPoint>(s)).ToList()
             : null;
+        slot.Grid.CancelDirectManipulations();
         slot.Grid.CapturePointer(pointer);
     }
 
-    private static AnnotationItem? HitTestAnnotationAt(DocumentTabViewModel vm, int pageIndex, double nx, double ny)
+    private static AnnotationItem? HitTestAnnotationAt(DocumentTabViewModel vm, int pageIndex, double nx, double ny, bool isTouch = false)
     {
-        const double pad = 0.012;
+        var pad = isTouch ? 0.024 : 0.012;
+        var textPad = isTouch ? 0.012 : 0.005;
         var items = vm.AnnotationsStore.GetForPage(pageIndex);
         for (var i = items.Count - 1; i >= 0; i--)
         {
@@ -1412,8 +1595,8 @@ public sealed partial class PdfViewportControl : UserControl
             {
                 foreach (var tr in item.TextRects)
                 {
-                    if (nx >= tr.X - 0.005 && nx <= tr.X + tr.Width + 0.005 &&
-                        ny >= tr.Y - 0.005 && ny <= tr.Y + tr.Height + 0.005)
+                    if (nx >= tr.X - textPad && nx <= tr.X + tr.Width + textPad &&
+                        ny >= tr.Y - textPad && ny <= tr.Y + tr.Height + textPad)
                         return item;
                 }
             }
@@ -1430,7 +1613,7 @@ public sealed partial class PdfViewportControl : UserControl
         return null;
     }
 
-    private static int HitTestResizeHandle(PageSlot slot, AnnotationItem item, Point localPos, int rotationSteps)
+    private static int HitTestResizeHandle(PageSlot slot, AnnotationItem item, Point localPos, int rotationSteps, bool isTouch = false)
     {
         var tr = TransformRect(item.Bounds, rotationSteps);
         var left = tr.X * slot.LogicalWidth;
@@ -1446,11 +1629,12 @@ public sealed partial class PdfViewportControl : UserControl
             new Point(right, bottom)
         ];
 
+        var radiusSq = isTouch ? 484.0 : 100.0; // 22 DIP touch radius vs 10 DIP mouse/pen radius
         for (var i = 0; i < corners.Length; i++)
         {
             var dx = localPos.X - corners[i].X;
             var dy = localPos.Y - corners[i].Y;
-            if (dx * dx + dy * dy <= 100.0) // 10px radius hit area
+            if (dx * dx + dy * dy <= radiusSq)
                 return i;
         }
         return -1;
@@ -1641,7 +1825,8 @@ public sealed partial class PdfViewportControl : UserControl
             var norm = _linkClickNorm;
             _linkClickSlot = null;
 
-            if (dx * dx + dy * dy <= 25.0)
+            var tapThresholdSq = e.Pointer.PointerDeviceType == PointerDeviceType.Touch ? 144.0 : 25.0;
+            if (dx * dx + dy * dy <= tapThresholdSq)
             {
                 if (!TryActivateStickyNoteAt(_viewModel, slot.PageIndex, norm.X, norm.Y))
                 {
@@ -1810,10 +1995,9 @@ public sealed partial class PdfViewportControl : UserControl
             }
         }
 
-        var scale = XamlRoot?.RasterizationScale ?? 1.0;
+        var scale = DisplayScaleHelper.GetScaleForElement(this);
         var zoom = ViewportScroll.ZoomFactor;
-        var baseW = _slots[first].LogicalWidth;
-        var targetWidthPx = Math.Clamp((int)Math.Round(baseW * zoom * scale), 240, 3200);
+        _lastRasterizationScale = scale;
         if (forceRerender) _lastZoomRendered = zoom;
 
         var theme = vm.ReadingTheme;
@@ -1831,6 +2015,13 @@ public sealed partial class PdfViewportControl : UserControl
             if (_viewModel != vm) return;
 
             var slot = _slots[idx];
+            var targetWidthPx = DisplayScaleMath.ComputePdfRenderWidthPx(
+                slot.LogicalWidth,
+                zoom,
+                scale,
+                minWidthPx: 240,
+                maxWidthPx: 4096);
+
             DrawHighlightsForSlot(slot, vm);
             if (!slot.InteractivePopulated)
                 PopulateInteractiveLayer(slot, vm);
@@ -1877,6 +2068,8 @@ public sealed partial class PdfViewportControl : UserControl
                         : $"{annot.SummaryLine} (Click to open or save)";
                     var clipPin = CreatePaperclipPinVisual(tip);
                     clipPin.IsHitTestVisible = true;
+                    if (showEditorGuides)
+                        clipPin.ManipulationMode = ManipulationModes.None;
                     Canvas.SetLeft(clipPin, tr.X * slot.LogicalWidth);
                     Canvas.SetTop(clipPin, tr.Y * slot.LogicalHeight);
                     slot.Interactive.Children.Add(clipPin);
@@ -1887,7 +2080,8 @@ public sealed partial class PdfViewportControl : UserControl
                     {
                         Width = Math.Max(22, tr.Width * slot.LogicalWidth),
                         Height = Math.Max(22, tr.Height * slot.LogicalHeight),
-                        Background = new SolidColorBrush(Colors.Transparent)
+                        Background = new SolidColorBrush(Colors.Transparent),
+                        ManipulationMode = slot.Interactive.ManipulationMode
                     };
                     var preview = string.IsNullOrWhiteSpace(annot.Author)
                         ? annot.SummaryLine
@@ -1906,7 +2100,16 @@ public sealed partial class PdfViewportControl : UserControl
             }
         }
 
-        // 2. Interactive PDF AcroForm fields
+        // 2. Interactive PDF AcroForm fields (Text, CheckBox, RadioButton, ComboBox, ListBox)
+        var highlightFields = vm.HighlightFormFields;
+        var fieldFill = highlightFields
+            ? new SolidColorBrush(Color.FromArgb(195, 226, 240, 255))
+            : new SolidColorBrush(Color.FromArgb(40, 255, 255, 255));
+        var fieldBorder = highlightFields
+            ? new SolidColorBrush(Color.FromArgb(155, 0, 120, 212))
+            : new SolidColorBrush(Color.FromArgb(65, 110, 110, 118));
+        var fieldTextFg = new SolidColorBrush(Color.FromArgb(255, 18, 22, 28));
+
         foreach (var field in vm.FormFields)
         {
             if (field.PageIndex != slot.PageIndex) continue;
@@ -1919,28 +2122,107 @@ public sealed partial class PdfViewportControl : UserControl
 
             if (field.Kind == PdfFormFieldKind.CheckBox)
             {
-                var cb = new CheckBox { IsChecked = field.BoolValue, MinWidth = 0, MinHeight = 0, Padding = new Thickness(0) };
+                var cb = new CheckBox
+                {
+                    Tag = field,
+                    IsChecked = field.BoolValue,
+                    IsEnabled = !field.IsReadOnly,
+                    MinWidth = 0,
+                    MinHeight = 0,
+                    Padding = new Thickness(0),
+                    Background = highlightFields ? new SolidColorBrush(Color.FromArgb(110, 226, 240, 255)) : new SolidColorBrush(Colors.Transparent)
+                };
+                ToolTipService.SetToolTip(cb, field.DisplayLabel);
                 cb.Checked += (_, _) => { field.BoolValue = true; vm.MarkEdited(); };
                 cb.Unchecked += (_, _) => { field.BoolValue = false; vm.MarkEdited(); };
                 Canvas.SetLeft(cb, x);
                 Canvas.SetTop(cb, y);
                 slot.Interactive.Children.Add(cb);
             }
-            else if (field.Kind == PdfFormFieldKind.Choice && field.Options.Count > 0)
+            else if (field.Kind == PdfFormFieldKind.RadioButton)
+            {
+                var rb = new RadioButton
+                {
+                    Tag = field,
+                    GroupName = $"winpdf_radio_{vm.RecoveryId}_{field.EffectiveFieldName}",
+                    IsChecked = field.BoolValue,
+                    IsEnabled = !field.IsReadOnly,
+                    MinWidth = 0,
+                    MinHeight = 0,
+                    Padding = new Thickness(0),
+                    Background = highlightFields ? new SolidColorBrush(Color.FromArgb(110, 226, 240, 255)) : new SolidColorBrush(Colors.Transparent)
+                };
+                ToolTipService.SetToolTip(rb, field.DisplayLabel);
+                rb.Checked += (_, _) =>
+                {
+                    foreach (var sibling in vm.FormFields)
+                    {
+                        if (sibling.Kind == PdfFormFieldKind.RadioButton &&
+                            string.Equals(sibling.EffectiveFieldName, field.EffectiveFieldName, StringComparison.Ordinal))
+                        {
+                            sibling.BoolValue = ReferenceEquals(sibling, field);
+                        }
+                    }
+                    vm.MarkEdited();
+                };
+                Canvas.SetLeft(rb, x);
+                Canvas.SetTop(rb, y);
+                slot.Interactive.Children.Add(rb);
+            }
+            else if (field.Kind == PdfFormFieldKind.ListBox && field.Options.Count > 0 && h >= 44)
+            {
+                var lb = new ListBox
+                {
+                    Tag = field,
+                    Width = w,
+                    Height = h,
+                    FontSize = 11,
+                    IsEnabled = !field.IsReadOnly,
+                    ItemsSource = field.Options,
+                    SelectedItem = field.Options.FirstOrDefault(o => string.Equals(o, field.TextValue, StringComparison.Ordinal)),
+                    Background = fieldFill,
+                    Foreground = fieldTextFg,
+                    BorderBrush = fieldBorder,
+                    BorderThickness = new Thickness(1)
+                };
+                ToolTipService.SetToolTip(lb, field.DisplayLabel);
+                lb.SelectionChanged += (_, _) =>
+                {
+                    if (lb.SelectedItem is string val && !string.Equals(field.TextValue, val, StringComparison.Ordinal))
+                    {
+                        field.TextValue = val;
+                        vm.MarkEdited();
+                    }
+                };
+                Canvas.SetLeft(lb, x);
+                Canvas.SetTop(lb, y);
+                slot.Interactive.Children.Add(lb);
+            }
+            else if (field.Kind is PdfFormFieldKind.Choice or PdfFormFieldKind.ListBox && field.Options.Count > 0)
             {
                 var combo = new ComboBox
                 {
+                    Tag = field,
                     Width = w,
                     Height = Math.Max(26, h),
                     MinHeight = 24,
                     FontSize = 11,
+                    IsEnabled = !field.IsReadOnly,
                     ItemsSource = field.Options,
                     SelectedItem = field.Options.FirstOrDefault(o => string.Equals(o, field.TextValue, StringComparison.Ordinal)),
-                    Background = new SolidColorBrush(Color.FromArgb(210, 232, 242, 255))
+                    Background = fieldFill,
+                    Foreground = fieldTextFg,
+                    BorderBrush = fieldBorder,
+                    BorderThickness = new Thickness(1)
                 };
+                ToolTipService.SetToolTip(combo, field.DisplayLabel);
                 combo.SelectionChanged += (_, _) =>
                 {
-                    if (combo.SelectedItem is string val) { field.TextValue = val; vm.MarkEdited(); }
+                    if (combo.SelectedItem is string val && !string.Equals(field.TextValue, val, StringComparison.Ordinal))
+                    {
+                        field.TextValue = val;
+                        vm.MarkEdited();
+                    }
                 };
                 Canvas.SetLeft(combo, x);
                 Canvas.SetTop(combo, y);
@@ -1950,6 +2232,7 @@ public sealed partial class PdfViewportControl : UserControl
             {
                 var tb = new TextBox
                 {
+                    Tag = field,
                     Width = w,
                     Height = Math.Max(24, h),
                     MinHeight = 22,
@@ -1957,13 +2240,15 @@ public sealed partial class PdfViewportControl : UserControl
                     Padding = new Thickness(4, 2, 4, 2),
                     FontSize = Math.Clamp(h * 0.55, 10, 14),
                     Text = field.TextValue,
+                    IsReadOnly = field.IsReadOnly,
                     AcceptsReturn = field.IsMultiline,
                     TextWrapping = field.IsMultiline ? TextWrapping.Wrap : TextWrapping.NoWrap,
-                    Background = new SolidColorBrush(Color.FromArgb(190, 230, 241, 255)),
-                    Foreground = new SolidColorBrush(Color.FromArgb(255, 18, 22, 28)),
-                    BorderBrush = new SolidColorBrush(Color.FromArgb(140, 0, 120, 212)),
+                    Background = fieldFill,
+                    Foreground = fieldTextFg,
+                    BorderBrush = fieldBorder,
                     BorderThickness = new Thickness(1)
                 };
+                ToolTipService.SetToolTip(tb, field.DisplayLabel);
                 tb.TextChanged += (_, _) =>
                 {
                     if (!string.Equals(field.TextValue, tb.Text, StringComparison.Ordinal))
@@ -1977,6 +2262,18 @@ public sealed partial class PdfViewportControl : UserControl
                 slot.Interactive.Children.Add(tb);
             }
         }
+    }
+
+    private static bool IsInsideInteractiveFormControl(DependencyObject? source, Canvas interactiveLayer)
+    {
+        var cur = source;
+        while (cur is not null && !ReferenceEquals(cur, interactiveLayer))
+        {
+            if (cur is TextBox or ComboBox or CheckBox or RadioButton or ListBox or ListBoxItem)
+                return true;
+            cur = VisualTreeHelper.GetParent(cur);
+        }
+        return false;
     }
 
     private static void RenderAnnotationToCanvas(PageSlot slot, AnnotationItem item, int rotationSteps, bool showEditorGuides)
@@ -2371,6 +2668,7 @@ public sealed partial class PdfViewportControl : UserControl
                     Background = new SolidColorBrush(FromArgb(item.ColorArgb, 0.96)),
                     BorderBrush = new SolidColorBrush(Color.FromArgb(255, 168, 120, 0)),
                     BorderThickness = new Thickness(1.5),
+                    ManipulationMode = showEditorGuides ? ManipulationModes.None : slot.Interactive.ManipulationMode,
                     Child = new FontIcon
                     {
                         Glyph = "\uE90A",
@@ -2397,6 +2695,7 @@ public sealed partial class PdfViewportControl : UserControl
                     Background = new SolidColorBrush(Color.FromArgb(245, 232, 243, 255)),
                     BorderBrush = new SolidColorBrush(Color.FromArgb(255, 0, 120, 212)),
                     BorderThickness = new Thickness(1.5),
+                    ManipulationMode = showEditorGuides ? ManipulationModes.None : slot.Interactive.ManipulationMode,
                     Child = new FontIcon
                     {
                         Glyph = "\uE723",
@@ -2439,6 +2738,19 @@ public sealed partial class PdfViewportControl : UserControl
         var h = Math.Max(14, r.Height * slot.LogicalHeight);
 
         var accent = Color.FromArgb(255, 0, 120, 212);
+        // Transparent touch-safe hit surface so touch-dragging a selected element never triggers ScrollViewer pan
+        var dragSurface = new Rectangle
+        {
+            Width = w + 12,
+            Height = h + 12,
+            Fill = new SolidColorBrush(Colors.Transparent),
+            IsHitTestVisible = IsMovableKind(item.Kind),
+            ManipulationMode = ManipulationModes.None
+        };
+        Canvas.SetLeft(dragSurface, x - 6);
+        Canvas.SetTop(dragSurface, y - 6);
+        slot.Interactive.Children.Add(dragSurface);
+
         var frame = new Rectangle
         {
             Width = w + 4,
@@ -2464,18 +2776,28 @@ public sealed partial class PdfViewportControl : UserControl
 
         foreach (var c in corners)
         {
-            var handle = new Ellipse
+            // Larger invisible touch-safe target around each visible 9px resize dot
+            var handleHit = new Border
             {
-                Width = 9,
-                Height = 9,
-                Fill = new SolidColorBrush(Colors.White),
-                Stroke = new SolidColorBrush(accent),
-                StrokeThickness = 1.8,
-                IsHitTestVisible = false
+                Width = 28,
+                Height = 28,
+                Background = new SolidColorBrush(Colors.Transparent),
+                ManipulationMode = ManipulationModes.None,
+                Child = new Ellipse
+                {
+                    Width = 9,
+                    Height = 9,
+                    Fill = new SolidColorBrush(Colors.White),
+                    Stroke = new SolidColorBrush(accent),
+                    StrokeThickness = 1.8,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    IsHitTestVisible = false
+                }
             };
-            Canvas.SetLeft(handle, c.X - 4.5);
-            Canvas.SetTop(handle, c.Y - 4.5);
-            slot.Interactive.Children.Add(handle);
+            Canvas.SetLeft(handleHit, c.X - 14);
+            Canvas.SetTop(handleHit, c.Y - 14);
+            slot.Interactive.Children.Add(handleHit);
         }
     }
 
