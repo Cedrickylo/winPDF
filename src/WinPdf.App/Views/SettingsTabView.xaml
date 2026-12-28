@@ -168,6 +168,193 @@
                     </Border>
                 </StackPanel>
 
+                <!-- System Integration Section -->
+                <StackPanel Spacing="6">
+                    <TextBlock Text="System integration" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,4" />
+
+                    <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="16,14">
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <FontIcon Glyph="&#xEA90;" FontSize="18" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Text="Default PDF viewer" FontSize="14" />
+                                <TextBlock x:Name="DefaultPdfStatusText" Text="Check whether WinPDF opens .pdf files by default" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                            <Button x:Name="SetDefaultPdfButton" Grid.Column="2" Content="Set as default" VerticalAlignment="Center" Click="SetDefaultPdf_Click" />
+                        </Grid>
+                    </Border>
+
+                    <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="16,14">
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <FontIcon Glyph="&#xE8B9;" FontSize="18" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Text="File Explorer PDF thumbnails" FontSize="14" />
+                                <TextBlock x:Name="ExplorerThumbnailsStatusText" Text="Show page 1 preview with a small WinPDF icon in the bottom-right corner" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="ExplorerThumbnailsSwitch" Grid.Column="2" OnContent="On" OffContent="Off" MinWidth="0" VerticalAlignment="Center" Toggled="ExplorerThumbnailsSwitch_Toggled" />
+                        </Grid>
+                    </Border>
+                </StackPanel>
+
+                <!-- Keyboard Shortcuts Dropdown -->
+                <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsExpanded="False">
+                    <Expander.Header>
+                        <StackPanel Orientation="Horizontal" Spacing="12" Padding="0,4">
+                            <FontIcon Glyph="&#xE765;" FontSize="18" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <StackPanel VerticalAlignment="Center" Spacing="1">
+                                <TextBlock Text="Keyboard shortcuts" FontSize="14" />
+                                <TextBlock Text="View navigation, editing, zoom, and slideshow hotkeys" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Expander.Header>
+                    <Grid ColumnSpacing="20" RowSpacing="8" Padding="4,6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="Open PDF" FontSize="13" />
+                        <TextBlock Grid.Row="0" Grid.Column="1" Text="Ctrl + O" FontFamily="Consolas" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="Create new PDF" FontSize="13" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" Text="Ctrl + N" FontFamily="Consolas" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+                        <TextBlock Grid.Row="2" Grid.Column="0" Text="Save / Save as" FontSize="13" />
+                        <TextBlock Grid.Row="2" Grid.Column="1" Text="Ctrl + S / Ctrl + Shift + S" FontFamily="Consolas" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+                        <TextBlock Grid.Row="3" Grid.Column="0" Text="Print document" FontSize="13" />
+                        <TextBlock Grid.Row="3" Grid.Column="1" Text="Ctrl + P" FontFamily="Consolas" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+                        <TextBlock Grid.Row="4" Grid.Column="0" Text="Close active tab" FontSize="13" />
+                        <TextBlock Grid.Row="4" Grid.Column="1" Text="Ctrl + W" FontFamily="Consolas" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+                        <TextBlock Grid.Row="5" Grid.Column="0" Text="Next / previous tab" FontSize="13" />
+                        <TextBlock Grid.Row="5" Grid.Column="1" Text="Ctrl + Tab / Ctrl + Shift + Tab" FontFamily="Consolas" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+                        <TextBlock Grid.Row="6" Grid.Column="0" Text="Find in document" FontSize="13" />
+                        <TextBlock Grid.Row="6" Grid.Column="1" Text="Ctrl + F" FontFamily="Consolas" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+                        <TextBlock Grid.Row="7" Grid.Column="0" Text="Undo / Redo" FontSize="13" />
+                        <TextBlock Grid.Row="7" Grid.Column="1" Text="Ctrl + Z / Ctrl + Y" FontFamily="Consolas" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+                        <TextBlock Grid.Row="8" Grid.Column="0" Text="Zoom in / Zoom out / Reset" FontSize="13" />
+                        <TextBlock Grid.Row="8" Grid.Column="1" Text="Ctrl + + / Ctrl + - / Ctrl + 0" FontFamily="Consolas" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+                        <TextBlock Grid.Row="9" Grid.Column="0" Text="Add bookmark" FontSize="13" />
+                        <TextBlock Grid.Row="9" Grid.Column="1" Text="Ctrl + B" FontFamily="Consolas" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+                        <TextBlock Grid.Row="10" Grid.Column="0" Text="Document properties / Delete page" FontSize="13" />
+                        <TextBlock Grid.Row="10" Grid.Column="1" Text="Ctrl + D / Ctrl + Shift + D" FontFamily="Consolas" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+                        <TextBlock Grid.Row="11" Grid.Column="0" Text="Extract pages" FontSize="13" />
+                        <TextBlock Grid.Row="11" Grid.Column="1" Text="Ctrl + Shift + E" FontFamily="Consolas" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+                        <TextBlock Grid.Row="12" Grid.Column="0" Text="Slideshow / Full screen" FontSize="13" />
+                        <TextBlock Grid.Row="12" Grid.Column="1" Text="F5 / F11" FontFamily="Consolas" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+                        <TextBlock Grid.Row="13" Grid.Column="0" Text="Delete selected annotation" FontSize="13" />
+                        <TextBlock Grid.Row="13" Grid.Column="1" Text="Delete" FontFamily="Consolas" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </Grid>
+                </Expander>
+
+                <!-- Performance & Efficiency Section -->
+                <StackPanel Spacing="6">
+                    <TextBlock Text="Performance &amp; efficiency" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,4" />
+
+                    <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="16,14">
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <FontIcon Glyph="&#xE945;" FontSize="18" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Text="Efficiency Mode" FontSize="14" />
+                                <TextBlock x:Name="EfficiencyStatusText" Text="Auto-activates EcoQoS under high memory, battery saver, or idle" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                            <ComboBox x:Name="EfficiencyModeCombo" Grid.Column="2" Width="172" VerticalAlignment="Center" SelectionChanged="EfficiencyModeCombo_SelectionChanged">
+                                <ComboBoxItem Content="Auto (Recommended)" />
+                                <ComboBoxItem Content="Always on" />
+                                <ComboBoxItem Content="Off" />
+                            </ComboBox>
+                        </Grid>
+                    </Border>
+
+                    <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="16,14">
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <FontIcon Glyph="&#xE708;" FontSize="18" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Text="Sleep inactive PDF tabs" FontSize="14" />
+                                <TextBlock x:Name="SleepTabsSubtitleText" Text="Releases memory and file handles for background tabs after 60 s (15 s in Eco)" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="AutoSleepTabsSwitch" Grid.Column="2" OnContent="On" OffContent="Off" MinWidth="0" VerticalAlignment="Center" Toggled="AutoSleepTabsSwitch_Toggled" />
+                        </Grid>
+                    </Border>
+
+                    <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="16,14">
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <FontIcon Glyph="&#xE769;" FontSize="18" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Text="Suspend when minimized" FontSize="14" />
+                                <TextBlock Text="Clears active bitmaps and lowers priority 15 s after minimizing" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="SuspendMinimizedSwitch" Grid.Column="2" OnContent="On" OffContent="Off" MinWidth="0" VerticalAlignment="Center" Toggled="SuspendMinimizedSwitch_Toggled" />
+                        </Grid>
+                    </Border>
+
+                    <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="16,14">
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <FontIcon Glyph="&#xE950;" FontSize="18" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Text="Live resource status" FontSize="14" />
+                                <TextBlock x:Name="LivePerformanceStatsText" Text="Mode: Normal · RAM: — · Sleeping tabs: 0" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                            <Button Grid.Column="2" Content="Trim RAM" VerticalAlignment="Center" Click="TrimRam_Click" />
+                        </Grid>
+                    </Border>
+                </StackPanel>
+
                 <!-- Storage & Privacy Section -->
                 <StackPanel Spacing="6">
                     <TextBlock Text="History &amp; storage" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,4" />
@@ -202,6 +389,66 @@
                             </StackPanel>
                             <Button Grid.Column="2" Content="Clear cache" VerticalAlignment="Center" Click="ClearCache_Click" />
                         </Grid>
+                    </Border>
+                </StackPanel>
+
+                <!-- Open-Source Libraries & Licenses Section -->
+                <StackPanel Spacing="6">
+                    <TextBlock Text="Open-source libraries &amp; components" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,4" />
+
+                    <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="16,12">
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="WinPDF is built with the following open-source libraries and bundled components:" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+
+                            <Grid ColumnSpacing="12" RowSpacing="4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+
+                                <HyperlinkButton Grid.Row="0" Grid.Column="0" Content="PDFium (bblanchon.PDFium.Win32)" NavigateUri="https://github.com/bblanchon/pdfium-binaries" Padding="0,2" />
+                                <TextBlock Grid.Row="0" Grid.Column="1" Text="162.0.8230 · Apache-2.0 / BSD" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+
+                                <HyperlinkButton Grid.Row="1" Grid.Column="0" Content="PDFsharp" NavigateUri="https://github.com/empira/PDFsharp" Padding="0,2" />
+                                <TextBlock Grid.Row="1" Grid.Column="1" Text="6.2.4 · MIT" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+
+                                <HyperlinkButton Grid.Row="2" Grid.Column="0" Content="PdfPig (UglyToad.PdfPig)" NavigateUri="https://github.com/UglyToad/PdfPig" Padding="0,2" />
+                                <TextBlock Grid.Row="2" Grid.Column="1" Text="0.1.16 · Apache-2.0" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+
+                                <HyperlinkButton Grid.Row="3" Grid.Column="0" Content="Open XML SDK (DocumentFormat.OpenXml)" NavigateUri="https://github.com/dotnet/Open-XML-SDK" Padding="0,2" />
+                                <TextBlock Grid.Row="3" Grid.Column="1" Text="3.5.1 · MIT" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+
+                                <HyperlinkButton Grid.Row="4" Grid.Column="0" Content="Windows App SDK &amp; WinUI 3" NavigateUri="https://github.com/microsoft/WindowsAppSDK" Padding="0,2" />
+                                <TextBlock Grid.Row="4" Grid.Column="1" Text="2.7.2 · MIT" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+
+                                <HyperlinkButton Grid.Row="5" Grid.Column="0" Content="Win2D (Microsoft.Graphics.Win2D)" NavigateUri="https://github.com/microsoft/Win2D" Padding="0,2" />
+                                <TextBlock Grid.Row="5" Grid.Column="1" Text="1.4.0 · MIT" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+
+                                <HyperlinkButton Grid.Row="6" Grid.Column="0" Content="CommunityToolkit.Mvvm" NavigateUri="https://github.com/CommunityToolkit/dotnet" Padding="0,2" />
+                                <TextBlock Grid.Row="6" Grid.Column="1" Text="8.4.2 · MIT" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+
+                                <HyperlinkButton Grid.Row="7" Grid.Column="0" Content="System.Security.Cryptography.Pkcs &amp; .NET Runtime" NavigateUri="https://github.com/dotnet/runtime" Padding="0,2" />
+                                <TextBlock Grid.Row="7" Grid.Column="1" Text="11.0.1 · MIT" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+
+                                <HyperlinkButton Grid.Row="8" Grid.Column="0" Content="Microsoft Edge WebView2 (via Windows App SDK)" NavigateUri="https://developer.microsoft.com/en-us/microsoft-edge/webview2/" Padding="0,2" />
+                                <TextBlock Grid.Row="8" Grid.Column="1" Text="Bundled · Microsoft" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+
+                                <HyperlinkButton Grid.Row="9" Grid.Column="0" Content="Inno Setup (Windows Installer)" NavigateUri="https://jrsoftware.org/isinfo.php" Padding="0,2" />
+                                <TextBlock Grid.Row="9" Grid.Column="1" Text="6.7.3 · Inno Setup License" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                            </Grid>
+                        </StackPanel>
                     </Border>
                 </StackPanel>
 

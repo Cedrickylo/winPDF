@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI;
 using Microsoft.UI.Input;
@@ -245,6 +246,7 @@ public sealed partial class PdfViewportControl : UserControl
         _viewModel.FormFieldFocused += OnFormFieldFocused;
         _viewModel.VisualOptionsChanged += OnVisualOptionsChanged;
         _viewModel.LayoutOptionsChanged += OnLayoutOptionsChanged;
+        _viewModel.DocumentReloadedPreservingView += OnDocumentReloadedPreservingView;
         _viewModel.InteractiveOverlaysChanged += OnInteractiveOverlaysChanged;
 
         RebuildLayout();
@@ -265,10 +267,70 @@ public sealed partial class PdfViewportControl : UserControl
         _ = RefreshVisiblePagesAsync(forceRerender: true);
     }
 
+    public (double HorizontalOffset, double VerticalOffset, float ZoomFactor, double ReflowOffset) CaptureScrollState()
+    {
+        return (
+            ViewportScroll.HorizontalOffset,
+            ViewportScroll.VerticalOffset,
+            ViewportScroll.ZoomFactor,
+            ReflowScroll.VerticalOffset);
+    }
+
+    public void RestoreScrollState((double HorizontalOffset, double VerticalOffset, float ZoomFactor, double ReflowOffset) state)
+    {
+        if (_viewModel is null) return;
+        if (_viewModel.LayoutMode == PageLayoutMode.Reflow)
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                ReflowScroll.UpdateLayout();
+                ReflowScroll.ChangeView(null, state.ReflowOffset, null, disableAnimation: true);
+            });
+            return;
+        }
+
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            ViewportScroll.UpdateLayout();
+            ViewportScroll.ChangeView(
+                state.HorizontalOffset,
+                state.VerticalOffset,
+                Math.Clamp(state.ZoomFactor, 0.25f, 5.0f),
+                disableAnimation: true);
+        });
+    }
+
+    public void ReleaseAllBitmaps()
+    {
+        _zoomSettleTimer.Stop();
+        _scrollbarHideTimer.Stop();
+        Interlocked.Increment(ref _renderEpoch);
+        foreach (var slot in _slots)
+        {
+            slot.Image.Source = null;
+            slot.LastRenderedWidth = 0;
+            slot.LuminanceGrid = null;
+        }
+    }
+
+    public void ApplyPowerMode()
+    {
+        var vm = _viewModel;
+        if (vm is null) return;
+        vm.ApplyPowerBudget();
+
+        if (PowerEfficiencyService.CurrentMode == AppPowerMode.Suspended)
+        {
+            ReleaseAllBitmaps();
+            vm.Cache.InvalidateAll();
+        }
+    }
+
     public void Detach()
     {
         UnsubscribeFromXamlRoot();
         _zoomSettleTimer.Stop();
+        _scrollbarHideTimer.Stop();
         CancelAndDisposeReflowCts();
         ResetDrawingState();
 
@@ -281,6 +343,7 @@ public sealed partial class PdfViewportControl : UserControl
             _viewModel.FormFieldFocused -= OnFormFieldFocused;
             _viewModel.VisualOptionsChanged -= OnVisualOptionsChanged;
             _viewModel.LayoutOptionsChanged -= OnLayoutOptionsChanged;
+            _viewModel.DocumentReloadedPreservingView -= OnDocumentReloadedPreservingView;
             _viewModel.InteractiveOverlaysChanged -= OnInteractiveOverlaysChanged;
             _viewModel = null;
         }
@@ -495,6 +558,51 @@ public sealed partial class PdfViewportControl : UserControl
         var currentPage = Math.Max(0, (_viewModel?.CurrentPageNumber ?? 1) - 1);
         RebuildLayout();
         ScrollToPage(currentPage);
+    }
+
+    private void OnDocumentReloadedPreservingView()
+    {
+        if (_viewModel is null) return;
+
+        if (_viewModel.LayoutMode == PageLayoutMode.Reflow)
+        {
+            var savedReflowOffset = ReflowScroll.VerticalOffset;
+            _viewModel.Cache.InvalidateAll();
+            _ = LoadReflowViewAsync().ContinueWith(_ =>
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    ReflowScroll.UpdateLayout();
+                    ReflowScroll.ChangeView(null, savedReflowOffset, null, disableAnimation: true);
+                });
+            }, TaskScheduler.Default);
+            return;
+        }
+
+        // Fast path: when page count hasn't changed, refresh rendered bitmaps & overlays in place
+        // without clearing PagesHost, keeping the exact scroll position and zoom with zero jump.
+        if (_slots.Count == _viewModel.Session.Pages.Count && _slots.Count > 0)
+        {
+            _viewModel.Cache.InvalidateAll();
+            foreach (var slot in _slots)
+                slot.LastRenderedWidth = 0;
+
+            RedrawAllVisibleHighlights();
+            OnInteractiveOverlaysChanged();
+            _ = RefreshVisiblePagesAsync(forceRerender: true);
+            return;
+        }
+
+        // Fallback when page count changed: rebuild slots and restore the exact scroll offset/zoom.
+        var savedH = ViewportScroll.HorizontalOffset;
+        var savedV = ViewportScroll.VerticalOffset;
+        var savedZoom = ViewportScroll.ZoomFactor;
+        RebuildLayout();
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            ViewportScroll.UpdateLayout();
+            ViewportScroll.ChangeView(savedH, savedV, savedZoom, disableAnimation: true);
+        });
     }
 
     private void OnVisualOptionsChanged()
@@ -2346,7 +2454,9 @@ public sealed partial class PdfViewportControl : UserControl
     {
         var vm = _viewModel;
         if (vm is null || _slots.Count == 0 || vm.LayoutMode == PageLayoutMode.Reflow) return;
+        if (PowerEfficiencyService.CurrentMode == AppPowerMode.Suspended) return;
 
+        vm.ApplyPowerBudget();
         var (first, last) = GetVisiblePageRange();
         if (last < first) return;
 
@@ -2358,6 +2468,7 @@ public sealed partial class PdfViewportControl : UserControl
                 var slot = _slots[pageIdx];
                 slot.Image.Source = null;
                 slot.LastRenderedWidth = 0;
+                slot.LuminanceGrid = null;
                 slot.Highlights.Children.Clear();
                 slot.Interactive.Children.Clear();
                 slot.InteractivePopulated = false;
@@ -2376,7 +2487,8 @@ public sealed partial class PdfViewportControl : UserControl
         var hideAnnots = vm.HideAnnotations || vm.RenderWithoutPdfAnnotations;
         var epoch = Interlocked.Increment(ref _renderEpoch);
 
-        var prefetchMargin = zoom > 1.5f ? 1 : 2;
+        var maxMargin = PowerEfficiencyService.ActivePrefetchMargin;
+        var prefetchMargin = zoom > 1.5f ? Math.Min(maxMargin, 1) : maxMargin;
         var start = Math.Max(0, first - prefetchMargin);
         var end = Math.Min(_slots.Count - 1, last + prefetchMargin);
 
@@ -2390,7 +2502,7 @@ public sealed partial class PdfViewportControl : UserControl
                 zoom,
                 scale,
                 minWidthPx: 240,
-                maxWidthPx: 3200);
+                maxWidthPx: PowerEfficiencyService.ActiveMaxRenderWidthPx);
 
             DrawHighlightsForSlot(slot, vm);
             if (!slot.InteractivePopulated)
@@ -3307,43 +3419,50 @@ public sealed partial class PdfViewportControl : UserControl
         bool isOomRetry = false)
     {
         var entered = false;
+        byte[]? pooledCopy = null;
         try
         {
+            if (PowerEfficiencyService.CurrentMode == AppPowerMode.Suspended)
+                return;
+
             await _renderThrottle.WaitAsync();
             entered = true;
 
-            if (_viewModel != vm || epoch < Interlocked.Read(ref _renderEpoch) - 2)
+            if (_viewModel != vm ||
+                PowerEfficiencyService.CurrentMode == AppPowerMode.Suspended ||
+                epoch < Interlocked.Read(ref _renderEpoch) - 2)
                 return;
 
             var bmp = await vm.Cache.GetOrRenderAsync(slot.PageIndex, targetWidthPx, theme, rotation, default, palette, cropMargins, hideAnnotations);
             if (bmp is null || bmp.IsDisposed || _viewModel != vm) return;
 
             var (first, last) = GetVisiblePageRange();
-            if (slot.PageIndex < first - 2 || slot.PageIndex > last + 2)
+            var keepMargin = Math.Max(1, PowerEfficiencyService.ActivePrefetchMargin);
+            if (slot.PageIndex < first - keepMargin || slot.PageIndex > last + keepMargin)
                 return;
 
-            // Safely snapshot bitmap metadata and bytes so concurrent cache eviction cannot race PixelBuffer copy
-            int pxW, pxH;
-            byte[]? pixelCopy = null;
+            // Safely snapshot bitmap metadata and bytes into a pooled buffer so concurrent cache eviction cannot race PixelBuffer copy
+            int pxW, pxH, byteLen;
             PageLuminanceGrid? lumGrid = null;
             try
             {
                 pxW = bmp.PixelWidth;
                 pxH = bmp.PixelHeight;
                 lumGrid = bmp.LuminanceGrid;
-                pixelCopy = bmp.Pixels.ToArray();
+                var pixels = bmp.Pixels;
+                byteLen = pixels.Length;
+                pooledCopy = ArrayPool<byte>.Shared.Rent(byteLen);
+                pixels.CopyTo(pooledCopy.AsSpan(0, byteLen));
             }
             catch (ObjectDisposedException)
             {
                 return;
             }
 
-            if (pixelCopy is null) return;
-
             var wb = new WriteableBitmap(pxW, pxH);
             using (var pixelStream = wb.PixelBuffer.AsStream())
             {
-                pixelStream.Write(pixelCopy, 0, pixelCopy.Length);
+                pixelStream.Write(pooledCopy, 0, byteLen);
             }
             wb.Invalidate();
 
@@ -3368,6 +3487,8 @@ public sealed partial class PdfViewportControl : UserControl
         }
         finally
         {
+            if (pooledCopy is not null)
+                ArrayPool<byte>.Shared.Return(pooledCopy);
             if (entered)
                 _renderThrottle.Release();
         }

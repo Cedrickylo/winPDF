@@ -116,7 +116,7 @@ public static class AnnotationRotationMath
 {
     public static bool IsRotatableKind(AnnotationToolKind kind) =>
         kind is not (AnnotationToolKind.Highlight or AnnotationToolKind.Underline or AnnotationToolKind.Strikethrough
-            or AnnotationToolKind.StickyNote or AnnotationToolKind.FileAttachment);
+            or AnnotationToolKind.FileAttachment);
 
     /// <summary>
     /// Normalizes an angle in degrees to the range (-180, 180].

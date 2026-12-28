@@ -225,20 +225,27 @@ public static class ContextMenuBuilder
     {
         var flyout = new CommandBarFlyout { AlwaysExpanded = true };
 
-        // Xodo-style quick annotation icon grid/bar with automatic "..." overflow!
+        // Primary quick tool bar: 6 core markup/draw icons (fits on one row with zero overflow)
         flyout.PrimaryCommands.Add(MakeBarButton("\uE8B0", "Select / Move", () => actions.SelectTool(AnnotationToolKind.None)));
         flyout.PrimaryCommands.Add(MakeBarButton("\uE7E6", "Highlight", () => actions.SelectTool(AnnotationToolKind.Highlight)));
         flyout.PrimaryCommands.Add(MakeBarButton("\uE8DC", "Underline", () => actions.SelectTool(AnnotationToolKind.Underline)));
         flyout.PrimaryCommands.Add(MakeBarButton("\uEDE0", "Strikethrough", () => actions.SelectTool(AnnotationToolKind.Strikethrough)));
         flyout.PrimaryCommands.Add(MakeBarButton("\uEE56", "Ink / Pen", () => actions.SelectTool(AnnotationToolKind.Ink)));
         flyout.PrimaryCommands.Add(MakeBarButton("\uE75C", "Eraser", () => actions.SelectTool(AnnotationToolKind.Eraser)));
-        flyout.PrimaryCommands.Add(MakeBarButton("\uE8D2", "Text box", () => actions.SelectTool(AnnotationToolKind.TextBox)));
-        flyout.PrimaryCommands.Add(MakeBarButton("\uE90A", "Sticky note", () => actions.SelectTool(AnnotationToolKind.StickyNote)));
-        flyout.PrimaryCommands.Add(MakeBarButton("\uF158", "Rectangle", () => actions.SelectTool(AnnotationToolKind.Rectangle)));
-        flyout.PrimaryCommands.Add(MakeBarButton("\uEA3A", "Oval", () => actions.SelectTool(AnnotationToolKind.Ellipse)));
-        flyout.PrimaryCommands.Add(MakeBarButton("\uE72A", "Arrow", () => actions.SelectTool(AnnotationToolKind.Arrow)));
-        flyout.PrimaryCommands.Add(MakeBarButton("\uE94E", "Line", () => actions.SelectTool(AnnotationToolKind.Line)));
-        flyout.PrimaryCommands.Add(MakeBarButton("\uE7C1", "Stamp", () => actions.SelectTool(AnnotationToolKind.Stamp)));
+
+        // Remaining annotation tools as clean single-label secondary menu items
+        flyout.SecondaryCommands.Add(MakeBarItem("\uE8D2", "Text box", () => actions.SelectTool(AnnotationToolKind.TextBox)));
+        flyout.SecondaryCommands.Add(MakeBarItem("\uE90A", "Sticky note", () => actions.SelectTool(AnnotationToolKind.StickyNote)));
+
+        var (shapesBtn, shapesMenu) = MakeSubMenu("Shapes", "\uF158");
+        shapesMenu.Items.Add(MakeMenuItem("Rectangle", "\uF158", () => actions.SelectTool(AnnotationToolKind.Rectangle)));
+        shapesMenu.Items.Add(MakeMenuItem("Oval", "\uEA3A", () => actions.SelectTool(AnnotationToolKind.Ellipse)));
+        shapesMenu.Items.Add(MakeMenuItem("Arrow", "\uE72A", () => actions.SelectTool(AnnotationToolKind.Arrow)));
+        shapesMenu.Items.Add(MakeMenuItem("Line", "\uE94E", () => actions.SelectTool(AnnotationToolKind.Line)));
+        flyout.SecondaryCommands.Add(shapesBtn);
+
+        flyout.SecondaryCommands.Add(MakeBarItem("\uE7C1", "Stamp", () => actions.SelectTool(AnnotationToolKind.Stamp)));
+        flyout.SecondaryCommands.Add(new AppBarSeparator());
 
         AddUndoRedoItems(flyout.SecondaryCommands, vm, actions);
         flyout.SecondaryCommands.Add(new AppBarSeparator());
@@ -600,7 +607,11 @@ public static class ContextMenuBuilder
         var btn = new AppBarButton
         {
             Icon = new FontIcon { Glyph = glyph },
-            Label = tooltip
+            Label = tooltip,
+            LabelPosition = CommandBarLabelPosition.Collapsed,
+            Width = 44,
+            MinWidth = 40,
+            Height = 40
         };
         ToolTipService.SetToolTip(btn, tooltip);
         btn.Click += (_, _) => onClick();
@@ -618,7 +629,11 @@ public static class ContextMenuBuilder
         var btn = new AppBarButton
         {
             Icon = icon,
-            Label = "Rotate left 90°"
+            Label = "Rotate left 90°",
+            LabelPosition = CommandBarLabelPosition.Collapsed,
+            Width = 44,
+            MinWidth = 40,
+            Height = 40
         };
         ToolTipService.SetToolTip(btn, "Rotate left 90°");
         btn.Click += (_, _) => onClick();

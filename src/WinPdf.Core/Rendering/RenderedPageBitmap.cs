@@ -59,6 +59,12 @@ public sealed class RenderedPageBitmap : IDisposable
         }
     }
 
+    public ArraySegment<byte> GetBufferSegment()
+    {
+        var buf = _buffer ?? throw new ObjectDisposedException(nameof(RenderedPageBitmap));
+        return new ArraySegment<byte>(buf, 0, _byteLength);
+    }
+
     public void Dispose()
     {
         var buf = Interlocked.Exchange(ref _buffer, null);

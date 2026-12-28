@@ -78,6 +78,9 @@ public sealed partial class MainWindow : Window
         SetTitleBar(TitleBarDragRegion);
         ApplySystemThemeAndEffects();
         SystemEffectsService.PreferencesChanged += OnSystemPreferencesChanged;
+        Activated += MainWindow_Activated;
+        PowerEfficiencyService.ModeChanged += OnPowerModeChanged;
+        PowerEfficiencyService.MonitorTick += OnPowerMonitorTick;
 
         _lastDpiScale = DisplayScaleHelper.GetScaleForWindow(this);
         ApplyInitialWindowSize(centerOnDisplay: initialTransferredTab is null);
@@ -181,10 +184,117 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private bool _isWindowActivated = true;
+
+    public bool IsWindowActivated => _isWindowActivated;
+    public bool IsWindowMinimized => AppWindow.Presenter is OverlappedPresenter op && op.State == OverlappedPresenterState.Minimized;
+
+    public int SleepingTabCount => MainTabView.TabItems
+        .OfType<TabViewItem>()
+        .Count(t => t.Tag is DocumentTabViewModel vm && vm.IsSleeping);
+
+    private void MainWindow_Activated(object sender, WindowActivatedEventArgs args)
+    {
+        _isWindowActivated = args.WindowActivationState != WindowActivationState.Deactivated;
+        NotifyGlobalWindowActivity();
+    }
+
+    private static void NotifyGlobalWindowActivity()
+    {
+        var wins = App.ActiveWindows;
+        var anyActive = wins.Any(w => w.IsWindowActivated && !w.IsWindowMinimized);
+        var allMinimized = wins.Count > 0 && wins.All(w => w.IsWindowMinimized);
+        PowerEfficiencyService.UpdateWindowActivity(anyActive, allMinimized);
+    }
+
+    private void OnPowerModeChanged(AppPowerMode mode, string reason)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            UpdateEcoModeBadge(mode, reason);
+            foreach (var tab in MainTabView.TabItems.OfType<TabViewItem>())
+            {
+                if (tab.Content is DocumentTabView docView)
+                    docView.ApplyPowerMode();
+            }
+
+            if (mode == AppPowerMode.Suspended)
+            {
+                SleepEligibleBackgroundTabs(forceAllInactive: true);
+            }
+            else if (mode == AppPowerMode.Efficiency)
+            {
+                SleepEligibleBackgroundTabs(forceAllInactive: false);
+            }
+        });
+    }
+
+    private void OnPowerMonitorTick()
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            SleepEligibleBackgroundTabs(forceAllInactive: false);
+            if (_isSettingsOpen)
+                _settingsView.UpdatePerformanceStats(SleepingTabCount);
+        });
+    }
+
+    private void UpdateEcoModeBadge(AppPowerMode mode, string reason)
+    {
+        if (EcoModeBadge is null) return;
+        if (mode == AppPowerMode.Normal)
+        {
+            EcoModeBadge.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        EcoModeBadge.Visibility = Visibility.Visible;
+        EcoModeText.Text = mode == AppPowerMode.Suspended ? "Suspended" : "Eco";
+        EcoModeIcon.Glyph = mode == AppPowerMode.Suspended ? "\uE769" : "\uE945";
+        var tip = string.IsNullOrWhiteSpace(reason)
+            ? $"{EcoModeText.Text} mode active"
+            : $"{EcoModeText.Text} mode active ({reason})";
+        ToolTipService.SetToolTip(EcoModeBadge, tip);
+    }
+
+    private void SleepEligibleBackgroundTabs(bool forceAllInactive)
+    {
+        if (!AppSettingsStore.Current.AutoSleepBackgroundTabs && !forceAllInactive)
+            return;
+
+        var now = DateTimeOffset.UtcNow;
+        var timeoutSec = PowerEfficiencyService.EffectiveTabSleepSeconds;
+        var activeTab = MainTabView.SelectedItem as TabViewItem;
+        var memThresholdBytes = Math.Clamp(AppSettingsStore.Current.MemoryPressureThresholdMb, 128, 8192) * 1024L * 1024L;
+        var overMemoryBudget = PowerEfficiencyService.LastWorkingSetBytes >= memThresholdBytes;
+
+        var candidates = MainTabView.TabItems
+            .OfType<TabViewItem>()
+            .Where(t => t != activeTab && t.Tag is DocumentTabViewModel vm && !vm.IsSleeping)
+            .Select(t => (Tab: t, Vm: (DocumentTabViewModel)t.Tag!))
+            .OrderBy(x => x.Vm.LastActiveUtc)
+            .ToList();
+
+        foreach (var (tab, vm) in candidates)
+        {
+            var idleSec = (now - vm.LastActiveUtc).TotalSeconds;
+            if (!forceAllInactive && !overMemoryBudget && idleSec < timeoutSec)
+                continue;
+
+            var isBusy = _savingDocuments.Contains(vm);
+            if (vm.Sleep(isSavingOrBusy: isBusy))
+            {
+                tab.Opacity = 0.72;
+                ToolTipService.SetToolTip(tab, $"{vm.DisplayTitle} (Sleeping to save memory — click to wake)");
+            }
+        }
+    }
+
     private void AppWindow_Changed(AppWindow sender, AppWindowChangedEventArgs args)
     {
         if (args.DidPresenterChange || args.DidPositionChange || args.DidSizeChange)
         {
+            NotifyGlobalWindowActivity();
             var currentScale = DisplayScaleHelper.GetScaleForWindow(this);
             if (args.DidPresenterChange || Math.Abs(currentScale - _lastDpiScale) > 0.005)
             {
@@ -330,6 +440,9 @@ public sealed partial class MainWindow : Window
     private void MainWindow_Closed(object sender, WindowEventArgs args)
     {
         SystemEffectsService.PreferencesChanged -= OnSystemPreferencesChanged;
+        Activated -= MainWindow_Activated;
+        PowerEfficiencyService.ModeChanged -= OnPowerModeChanged;
+        PowerEfficiencyService.MonitorTick -= OnPowerMonitorTick;
         AppWindow.Changed -= AppWindow_Changed;
         if (_subscribedXamlRoot is not null)
         {
@@ -1134,8 +1247,22 @@ public sealed partial class MainWindow : Window
 
     private void MainTabView_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        var now = DateTimeOffset.UtcNow;
+        foreach (var removed in e.RemovedItems.OfType<TabViewItem>())
+        {
+            if (removed.Tag is DocumentTabViewModel prevDoc)
+                prevDoc.LastActiveUtc = now;
+        }
+
         if (MainTabView.SelectedItem is TabViewItem tab && tab.Tag is DocumentTabViewModel doc)
         {
+            doc.LastActiveUtc = now;
+            if (doc.IsSleeping)
+            {
+                tab.Opacity = 1.0;
+                ToolTipService.SetToolTip(tab, doc.DisplayTitle);
+                _ = doc.WakeAsync();
+            }
             _lastSelectedDocTab = tab;
             SelectDocumentTabVisual();
             Title = $"{doc.Header} — WinPDF";

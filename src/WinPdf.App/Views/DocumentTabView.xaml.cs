@@ -387,6 +387,57 @@ public sealed partial class DocumentTabView : UserControl
         WireOrganizeEvents();
         OrganizePagesGrid.Attach(_vm);
         Viewport.Attach(_vm);
+        _vm.Sleeping -= OnViewModelSleeping;
+        _vm.Sleeping += OnViewModelSleeping;
+        _vm.WokeUp -= OnViewModelWokeUp;
+        _vm.WokeUp += OnViewModelWokeUp;
+        _vm.WakeFailed -= OnViewModelWakeFailed;
+        _vm.WakeFailed += OnViewModelWakeFailed;
+    }
+
+    private void OnViewModelSleeping()
+    {
+        if (_vm is null) return;
+        _thumbRefreshTimer.Stop();
+        _vm.SavedScrollState = Viewport.CaptureScrollState();
+        Viewport.ReleaseAllBitmaps();
+    }
+
+    private void OnViewModelWokeUp()
+    {
+        if (_vm is null) return;
+        Viewport.ResumeIfNeeded();
+        if (_vm.SavedScrollState is { } saved)
+            Viewport.RestoreScrollState(saved);
+        _thumbRefreshTimer.Start();
+    }
+
+    private void OnViewModelWakeFailed(string message)
+    {
+        _ = DispatcherQueue.TryEnqueue(async () =>
+        {
+            try
+            {
+                var dlg = new ContentDialog
+                {
+                    Title = "Could not wake tab",
+                    Content = message,
+                    CloseButtonText = "OK",
+                    XamlRoot = this.XamlRoot
+                };
+                await dlg.ShowAsync();
+            }
+            catch { }
+        });
+    }
+
+    public void ApplyPowerMode()
+    {
+        Viewport.ApplyPowerMode();
+        if (Services.PowerEfficiencyService.CurrentMode == Services.AppPowerMode.Suspended)
+        {
+            _thumbRefreshTimer.Stop();
+        }
     }
 
     public void Detach()
@@ -421,6 +472,9 @@ public sealed partial class DocumentTabView : UserControl
         ResetSaveFeedbackUi();
         if (_vm is not null)
         {
+            _vm.Sleeping -= OnViewModelSleeping;
+            _vm.WokeUp -= OnViewModelWokeUp;
+            _vm.WakeFailed -= OnViewModelWakeFailed;
             _vm.PropertyChanged -= OnViewModelPropertyChanged;
             _vm.SavedSuccessfully -= OnViewModelSavedSuccessfully;
             _vm.FormFieldsLoaded -= OnViewModelFormFieldsLoaded;

@@ -49,7 +49,14 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         bool hasBakedDocumentEdits = false)
     {
         Session = session;
-        Cache = new ViewportPageCache(session, prefetchMargin: 2);
+        Cache = new ViewportPageCache(
+            session,
+            prefetchMargin: Services.PowerEfficiencyService.ActivePrefetchMargin,
+            maxCacheBytes: Services.PowerEfficiencyService.ActiveCacheBudgetBytes)
+        {
+            MaxRenderWidthPx = Services.PowerEfficiencyService.ActiveMaxRenderWidthPx,
+            MaxRenderMegapixels = Services.PowerEfficiencyService.ActiveMaxRenderMegapixels
+        };
         RecoveryId = string.IsNullOrWhiteSpace(recoveryId) ? Guid.NewGuid().ToString("N") : recoveryId;
         LegacyDraftSourcePath = legacyDraftSourcePath;
         HasBakedDocumentEdits = hasBakedDocumentEdits;
@@ -318,6 +325,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
     public event Action? FormFieldsLoaded;
     public event Action? VisualOptionsChanged;
     public event Action? LayoutOptionsChanged;
+    public event Action? DocumentReloadedPreservingView;
     public event Action? InteractiveOverlaysChanged;
     public event Action? DocumentPagesChanged;
     public event Action? SavedSuccessfully;
@@ -328,7 +336,8 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
 
     private void UpdateHeader()
     {
-        Header = HasUnsavedChanges ? $"• {DisplayTitle}" : DisplayTitle;
+        var prefix = HasUnsavedChanges ? "• " : string.Empty;
+        Header = $"{prefix}{DisplayTitle}";
         OnPropertyChanged(nameof(HasUnsavedChanges));
     }
 
@@ -1179,7 +1188,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
             OnPropertyChanged(nameof(HasUnsavedChanges));
 
             await LoadDocumentMetadataAsync();
-            LayoutOptionsChanged?.Invoke();
+            DocumentReloadedPreservingView?.Invoke();
             VisualOptionsChanged?.Invoke();
             InteractiveOverlaysChanged?.Invoke();
             DocumentPagesChanged?.Invoke();
@@ -1190,7 +1199,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
             var reopened = await PdfiumDocumentSession.OpenAsync(sourcePath, DocumentPassword, ct);
             Session = reopened;
             Cache = new ViewportPageCache(reopened, prefetchMargin: 2);
-            LayoutOptionsChanged?.Invoke();
+            DocumentReloadedPreservingView?.Invoke();
         }
 
         if (!PdfCreatorService.IsInternalDraftPath(destinationPath))
@@ -1660,6 +1669,91 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         current.Dispose();
     }
 
+    [ObservableProperty]
+    public partial bool IsSleeping { get; set; }
+
+    public DateTimeOffset LastActiveUtc { get; set; } = DateTimeOffset.UtcNow;
+    public (double HorizontalOffset, double VerticalOffset, float ZoomFactor, double ReflowOffset)? SavedScrollState { get; set; }
+    public event Action? Sleeping;
+    public event Action? WokeUp;
+    public event Action<string>? WakeFailed;
+
+    public void ApplyPowerBudget()
+    {
+        if (IsSleeping) return;
+        Cache.PrefetchMargin = Services.PowerEfficiencyService.ActivePrefetchMargin;
+        Cache.MaxCacheBytes = Services.PowerEfficiencyService.ActiveCacheBudgetBytes;
+        Cache.MaxRenderWidthPx = Services.PowerEfficiencyService.ActiveMaxRenderWidthPx;
+        Cache.MaxRenderMegapixels = Services.PowerEfficiencyService.ActiveMaxRenderMegapixels;
+    }
+
+    public bool Sleep(bool isSavingOrBusy = false)
+    {
+        if (_disposed || IsSleeping || isSavingOrBusy)
+            return false;
+
+        var sourcePath = ActiveFilePath;
+        if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
+            return false;
+
+        if (HasUnsavedChanges)
+        {
+            FlushRecoverySnapshotSync();
+        }
+
+        CancelAndDisposeCts(ref _searchCts);
+        IsSearching = false;
+        Sleeping?.Invoke();
+        Cache.Dispose();
+        Session.Dispose();
+        IsSleeping = true;
+        UpdateHeader();
+        return true;
+    }
+
+    public async Task<bool> WakeAsync(CancellationToken ct = default)
+    {
+        if (_disposed || !IsSleeping)
+            return true;
+
+        var sourcePath = ActiveFilePath;
+        if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
+        {
+            WakeFailed?.Invoke($"Could not wake '{DisplayTitle}' because the file was moved or deleted.");
+            return false;
+        }
+
+        try
+        {
+            var reopened = await PdfiumDocumentSession.OpenAsync(sourcePath, DocumentPassword, ct);
+            if (_disposed)
+            {
+                reopened.Dispose();
+                return false;
+            }
+
+            Session = reopened;
+            Cache = new ViewportPageCache(
+                reopened,
+                prefetchMargin: Services.PowerEfficiencyService.ActivePrefetchMargin,
+                maxCacheBytes: Services.PowerEfficiencyService.ActiveCacheBudgetBytes)
+            {
+                MaxRenderWidthPx = Services.PowerEfficiencyService.ActiveMaxRenderWidthPx,
+                MaxRenderMegapixels = Services.PowerEfficiencyService.ActiveMaxRenderMegapixels
+            };
+            IsSleeping = false;
+            LastActiveUtc = DateTimeOffset.UtcNow;
+            UpdateHeader();
+            WokeUp?.Invoke();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            WakeFailed?.Invoke($"Could not reload '{DisplayTitle}': {ex.Message}");
+            return false;
+        }
+    }
+
     public override void Dispose()
     {
         if (_disposed) return;
@@ -1683,7 +1777,10 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
             CancelAndDisposeCts(ref _recoveryDebounceCts);
         }
         Cache.Dispose();
-        Session.Dispose();
+        if (!IsSleeping)
+        {
+            Session.Dispose();
+        }
 
         foreach (var path in _tempCacheFiles)
         {

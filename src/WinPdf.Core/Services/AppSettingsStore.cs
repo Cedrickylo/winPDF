@@ -40,6 +40,13 @@ public enum DefaultZoomPreference
     Zoom125 = 3
 }
 
+public enum EfficiencyModePreference
+{
+    Auto = 0,
+    AlwaysOn = 1,
+    Off = 2
+}
+
 public sealed class AppSettings
 {
     public HistoryViewMode HomeHistoryView { get; set; } = HistoryViewMode.List;
@@ -52,6 +59,11 @@ public sealed class AppSettings
     public bool DefaultVerticalScrolling { get; set; } = true;
     public string? LastBatchOutputDirectory { get; set; }
     public bool OpenFolderAfterBatch { get; set; } = true;
+    public EfficiencyModePreference EfficiencyMode { get; set; } = EfficiencyModePreference.Auto;
+    public bool AutoSleepBackgroundTabs { get; set; } = true;
+    public int BackgroundTabSleepSeconds { get; set; } = 60;
+    public int MemoryPressureThresholdMb { get; set; } = 512;
+    public bool SuspendWhenMinimized { get; set; } = true;
 }
 
 [JsonSerializable(typeof(AppSettings))]

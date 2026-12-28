@@ -113,17 +113,35 @@
                         MinWidth="24"
                         HorizontalAlignment="Stretch" />
 
-                    <!-- Persistent Icon-Only Settings ToggleButton beside Minimize (subtle neutral highlight, no blue fill) -->
-                    <ToggleButton
-                        x:Name="TitleBarSettingsButton"
-                        Grid.Column="2"
-                        Style="{StaticResource SubtleIconToggleButtonStyle}"
-                        Margin="4,4,142,4"
-                        VerticalAlignment="Center"
-                        ToolTipService.ToolTip="Settings (Ctrl+,)"
-                        Click="SettingsToggle_Click">
-                        <FontIcon Glyph="&#xE713;" FontSize="14" />
-                    </ToggleButton>
+                    <!-- Subtle Eco / Suspended status pill + Settings ToggleButton beside Minimize -->
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                        <Border
+                            x:Name="EcoModeBadge"
+                            Visibility="Collapsed"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1"
+                            CornerRadius="10"
+                            Padding="7,2"
+                            Margin="2,4,2,4"
+                            VerticalAlignment="Center"
+                            ToolTipService.ToolTip="Efficiency Mode active">
+                            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                <FontIcon x:Name="EcoModeIcon" Glyph="&#xE945;" FontSize="11" Foreground="#2E9E5B" />
+                                <TextBlock x:Name="EcoModeText" Text="Eco" FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                        </Border>
+
+                        <ToggleButton
+                            x:Name="TitleBarSettingsButton"
+                            Style="{StaticResource SubtleIconToggleButtonStyle}"
+                            Margin="4,4,142,4"
+                            VerticalAlignment="Center"
+                            ToolTipService.ToolTip="Settings (Ctrl+,)"
+                            Click="SettingsToggle_Click">
+                            <FontIcon Glyph="&#xE713;" FontSize="14" />
+                        </ToggleButton>
+                    </StackPanel>
                 </Grid>
             </TabView.TabStripFooter>
         </TabView>

@@ -3,25 +3,65 @@ using WinPdf.Core.Models;
 namespace WinPdf.Core.Rendering;
 
 /// <summary>
-/// Viewport-only bitmap cache. Keeps only visible pages (+ configurable prefetch margin)
-/// in RAM and immediately disposes off-screen pages back to the buffer pool.
+/// Viewport-only bitmap cache with an explicit byte budget and LRU eviction.
+/// Keeps only visible pages (+ configurable prefetch margin) in RAM and immediately
+/// disposes off-screen pages back to the buffer pool.
 /// </summary>
 public sealed class ViewportPageCache : IDisposable
 {
     public const int RenderWidthTolerancePx = 48;
+    public const long DefaultMaxCacheBytes = 96L * 1024 * 1024;
+    public const long EfficiencyMaxCacheBytes = 32L * 1024 * 1024;
 
     private readonly PdfiumDocumentSession _session;
-    private readonly int _prefetchMargin;
     private readonly Lock _gate = new();
-    private readonly Dictionary<int, RenderedPageBitmap> _cached = [];
+    private readonly Dictionary<int, CacheEntry> _cached = [];
     private readonly Dictionary<int, CancellationTokenSource> _inFlight = [];
+    private int _prefetchMargin;
+    private long _maxCacheBytes;
+    private long _accessTick;
+    private long _cachedBytes;
+    private int _lastFirstVisible;
+    private int _lastLastVisible;
     private bool _disposed;
 
-    public ViewportPageCache(PdfiumDocumentSession session, int prefetchMargin = 1)
+    private sealed class CacheEntry(RenderedPageBitmap bitmap, long lastUsedTick)
+    {
+        public RenderedPageBitmap Bitmap { get; } = bitmap;
+        public long LastUsedTick { get; set; } = lastUsedTick;
+    }
+
+    public ViewportPageCache(
+        PdfiumDocumentSession session,
+        int prefetchMargin = 1,
+        long maxCacheBytes = DefaultMaxCacheBytes)
     {
         _session = session;
         _prefetchMargin = Math.Max(0, prefetchMargin);
+        _maxCacheBytes = Math.Max(0, maxCacheBytes);
     }
+
+    public int PrefetchMargin
+    {
+        get { lock (_gate) return _prefetchMargin; }
+        set { lock (_gate) _prefetchMargin = Math.Max(0, value); }
+    }
+
+    public long MaxCacheBytes
+    {
+        get { lock (_gate) return _maxCacheBytes; }
+        set
+        {
+            lock (_gate)
+            {
+                _maxCacheBytes = Math.Max(0, value);
+                EnforceByteBudgetLocked(_lastFirstVisible, _lastLastVisible, null);
+            }
+        }
+    }
+
+    public int MaxRenderWidthPx { get; set; } = 3200;
+    public double MaxRenderMegapixels { get; set; } = 12.0;
 
     public int CachedPageCount
     {
@@ -31,25 +71,38 @@ public sealed class ViewportPageCache : IDisposable
         }
     }
 
+    public long CachedBytes
+    {
+        get
+        {
+            lock (_gate) return _cachedBytes;
+        }
+    }
+
     public IReadOnlyList<int> TrimToViewport(int firstVisible, int lastVisible)
     {
-        var minKeep = Math.Max(0, firstVisible - _prefetchMargin);
-        var maxKeep = Math.Min(_session.PageCount - 1, lastVisible + _prefetchMargin);
         var evicted = new List<int>();
+        List<CancellationTokenSource>? toCancel = null;
 
         lock (_gate)
         {
+            _lastFirstVisible = firstVisible;
+            _lastLastVisible = lastVisible;
+
+            var minKeep = Math.Max(0, firstVisible - _prefetchMargin);
+            var maxKeep = Math.Min(_session.PageCount - 1, lastVisible + _prefetchMargin);
+
             foreach (var key in _cached.Keys.ToArray())
             {
                 if (key < minKeep || key > maxKeep)
                 {
-                    _cached[key].Dispose();
-                    _cached.Remove(key);
+                    RemoveEntryLocked(key);
                     evicted.Add(key);
                 }
             }
 
-            List<CancellationTokenSource>? toCancel = null;
+            EnforceByteBudgetLocked(firstVisible, lastVisible, evicted);
+
             foreach (var key in _inFlight.Keys.ToArray())
             {
                 if (key < minKeep || key > maxKeep)
@@ -59,12 +112,12 @@ public sealed class ViewportPageCache : IDisposable
                     _inFlight.Remove(key);
                 }
             }
+        }
 
-            if (toCancel is not null)
-            {
-                foreach (var cts in toCancel)
-                    TryCancel(cts);
-            }
+        if (toCancel is not null)
+        {
+            foreach (var cts in toCancel)
+                TryCancel(cts);
         }
 
         return evicted;
@@ -82,16 +135,17 @@ public sealed class ViewportPageCache : IDisposable
     {
         lock (_gate)
         {
-            if (_cached.TryGetValue(pageIndex, out var existing) &&
-                !existing.IsDisposed &&
-                Math.Abs(existing.PixelWidth - targetWidthPx) <= RenderWidthTolerancePx &&
-                existing.Theme == theme &&
-                existing.RotationSteps == ((rotationSteps % 4) + 4) % 4 &&
-                existing.CropMargins == cropMargins &&
-                existing.HideAnnotations == hideAnnotations &&
-                (theme != ReadingTheme.Custom || existing.CustomPalette == customPalette))
+            if (_cached.TryGetValue(pageIndex, out var entry) &&
+                !entry.Bitmap.IsDisposed &&
+                Math.Abs(entry.Bitmap.PixelWidth - targetWidthPx) <= RenderWidthTolerancePx &&
+                entry.Bitmap.Theme == theme &&
+                entry.Bitmap.RotationSteps == ((rotationSteps % 4) + 4) % 4 &&
+                entry.Bitmap.CropMargins == cropMargins &&
+                entry.Bitmap.HideAnnotations == hideAnnotations &&
+                (theme != ReadingTheme.Custom || entry.Bitmap.CustomPalette == customPalette))
             {
-                bitmap = existing;
+                entry.LastUsedTick = ++_accessTick;
+                bitmap = entry.Bitmap;
                 return true;
             }
         }
@@ -117,6 +171,8 @@ public sealed class ViewportPageCache : IDisposable
         CancellationTokenSource linkedCts;
         CancellationToken linkedToken;
         CancellationTokenSource? replacedCts = null;
+        int maxWidthPx;
+        double maxMegapixels;
         lock (_gate)
         {
             if (_disposed) return null;
@@ -130,6 +186,8 @@ public sealed class ViewportPageCache : IDisposable
             linkedCts = CancellationTokenSource.CreateLinkedTokenSource(externalCt);
             linkedToken = linkedCts.Token;
             _inFlight[pageIndex] = linkedCts;
+            maxWidthPx = MaxRenderWidthPx;
+            maxMegapixels = MaxRenderMegapixels;
         }
 
         if (replacedCts is not null)
@@ -138,7 +196,18 @@ public sealed class ViewportPageCache : IDisposable
         try
         {
             var rendered = await _session
-                .RenderPageAsync(pageIndex, targetWidthPx, theme, rotationSteps, linkedToken, palette, cropMargins, hideAnnotations)
+                .RenderPageAsync(
+                    pageIndex,
+                    targetWidthPx,
+                    theme,
+                    rotationSteps,
+                    linkedToken,
+                    palette,
+                    cropMargins,
+                    hideAnnotations,
+                    computeLuminanceGrid: true,
+                    maxWidthPx: maxWidthPx,
+                    maxMegapixels: maxMegapixels)
                 .ConfigureAwait(false);
 
             lock (_gate)
@@ -151,10 +220,14 @@ public sealed class ViewportPageCache : IDisposable
 
                 if (_cached.TryGetValue(pageIndex, out var previous))
                 {
-                    previous.Dispose();
+                    _cachedBytes = Math.Max(0, _cachedBytes - previous.Bitmap.ByteLength);
+                    previous.Bitmap.Dispose();
                 }
 
-                _cached[pageIndex] = rendered;
+                _cached[pageIndex] = new CacheEntry(rendered, ++_accessTick);
+                _cachedBytes += rendered.ByteLength;
+                EnforceByteBudgetLocked(_lastFirstVisible, _lastLastVisible, null, protectedPage: pageIndex);
+
                 if (_inFlight.TryGetValue(pageIndex, out var active) && ReferenceEquals(active, linkedCts))
                 {
                     _inFlight.Remove(pageIndex);
@@ -193,15 +266,48 @@ public sealed class ViewportPageCache : IDisposable
             toCancel = _inFlight.Values.ToArray();
             _inFlight.Clear();
 
-            foreach (var bmp in _cached.Values)
+            foreach (var entry in _cached.Values)
             {
-                bmp.Dispose();
+                entry.Bitmap.Dispose();
             }
             _cached.Clear();
+            _cachedBytes = 0;
         }
 
         foreach (var cts in toCancel)
             TryCancel(cts);
+    }
+
+    private void RemoveEntryLocked(int pageIndex)
+    {
+        if (_cached.Remove(pageIndex, out var entry))
+        {
+            _cachedBytes = Math.Max(0, _cachedBytes - entry.Bitmap.ByteLength);
+            entry.Bitmap.Dispose();
+        }
+    }
+
+    private void EnforceByteBudgetLocked(int firstVisible, int lastVisible, List<int>? evicted, int protectedPage = -1)
+    {
+        if (_maxCacheBytes <= 0 || _cachedBytes <= _maxCacheBytes || _cached.Count <= 1)
+            return;
+
+        // First evict least-recently-used pages outside the visible range, then oldest remaining if still over budget.
+        var candidates = _cached
+            .Where(kv => kv.Key != protectedPage)
+            .OrderBy(kv => kv.Key >= firstVisible && kv.Key <= lastVisible ? 1 : 0)
+            .ThenBy(kv => kv.Value.LastUsedTick)
+            .Select(kv => kv.Key)
+            .ToArray();
+
+        foreach (var key in candidates)
+        {
+            if (_cachedBytes <= _maxCacheBytes || _cached.Count <= 1)
+                break;
+
+            RemoveEntryLocked(key);
+            evicted?.Add(key);
+        }
     }
 
     private static void TryCancel(CancellationTokenSource cts)

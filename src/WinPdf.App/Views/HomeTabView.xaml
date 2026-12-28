@@ -15,6 +15,34 @@
         <Grid x:Name="HomeContainerGrid" HorizontalAlignment="Center" MaxWidth="920">
             <StackPanel Spacing="24">
 
+                <!-- Default PDF Viewer Prompt Banner -->
+                <Border
+                    x:Name="DefaultPdfBanner"
+                    Visibility="Collapsed"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="16,12">
+                    <Grid ColumnSpacing="14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon Glyph="&#xEA90;" FontSize="18" Foreground="#C42B1C" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                            <TextBlock Text="Make WinPDF your default PDF viewer" FontSize="13.5" FontWeight="SemiBold" />
+                            <TextBlock Text="Open PDF files directly in WinPDF from File Explorer" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Button Grid.Column="2" Content="Set as default" Style="{StaticResource AccentButtonStyle}" VerticalAlignment="Center" Click="SetDefaultPdfBanner_Click" />
+                        <Button Grid.Column="3" Style="{StaticResource SubtleButtonStyle}" Padding="8" VerticalAlignment="Center" ToolTipService.ToolTip="Dismiss" Click="DismissDefaultPdfBanner_Click">
+                            <FontIcon Glyph="&#xE711;" FontSize="12" />
+                        </Button>
+                    </Grid>
+                </Border>
+
                 <!-- Crafted Paper-and-Ink Hero Card -->
                 <Border
                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"

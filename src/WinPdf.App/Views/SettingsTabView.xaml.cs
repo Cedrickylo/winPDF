@@ -19,6 +19,7 @@ public sealed partial class SettingsTabView : UserControl
         SystemEffectsService.AttachComboBox(DefaultReadingThemeCombo);
         SystemEffectsService.AttachComboBox(DefaultLayoutCombo);
         SystemEffectsService.AttachComboBox(DefaultZoomCombo);
+        SystemEffectsService.AttachComboBox(EfficiencyModeCombo);
         Loaded += (_, _) => Refresh();
         SystemEffectsService.PreferencesChanged += OnSystemPreferencesChanged;
         Unloaded += (_, _) => SystemEffectsService.PreferencesChanged -= OnSystemPreferencesChanged;
@@ -71,9 +72,14 @@ public sealed partial class SettingsTabView : UserControl
             DefaultLayoutCombo.SelectedIndex = (int)s.DefaultLayoutMode;
             DefaultZoomCombo.SelectedIndex = (int)s.DefaultZoom;
             DefaultVerticalSwitch.IsOn = s.DefaultVerticalScrolling;
+            EfficiencyModeCombo.SelectedIndex = (int)s.EfficiencyMode;
+            AutoSleepTabsSwitch.IsOn = s.AutoSleepBackgroundTabs;
+            SuspendMinimizedSwitch.IsOn = s.SuspendWhenMinimized;
 
             UpdateSystemStatusHints();
             UpdateStorageStats();
+            UpdateDefaultAppUi();
+            UpdatePerformanceStats(App.ActiveWindows.Sum(w => w.SleepingTabCount));
         }
         finally
         {
@@ -157,6 +163,104 @@ public sealed partial class SettingsTabView : UserControl
         RecentFilesStore.Clear();
         UpdateStorageStats();
         HistoryCleared?.Invoke();
+    }
+
+    private void UpdateDefaultAppUi()
+    {
+        if (DefaultPdfStatusText is null) return;
+        var isDefault = DefaultAppService.IsDefaultPdfViewer();
+        DefaultPdfStatusText.Text = isDefault
+            ? "WinPDF is currently your default PDF viewer"
+            : "WinPDF is not set as your default PDF viewer";
+        SetDefaultPdfButton.Content = isDefault ? "Change" : "Set as default";
+
+        if (ExplorerThumbnailsSwitch is not null)
+        {
+            var prevLoading = _loading;
+            _loading = true;
+            try
+            {
+                ExplorerThumbnailsSwitch.IsEnabled = DefaultAppService.IsExplorerThumbnailAvailable;
+                ExplorerThumbnailsSwitch.IsOn = DefaultAppService.IsExplorerThumbnailEnabled();
+                if (!DefaultAppService.IsExplorerThumbnailAvailable)
+                {
+                    ExplorerThumbnailsStatusText.Text = "Shell extension DLL (WinPdf.ShellExt.comhost.dll) is not present in the install folder";
+                }
+                else
+                {
+                    ExplorerThumbnailsStatusText.Text = ExplorerThumbnailsSwitch.IsOn
+                        ? "Enabled — File Explorer displays page 1 previews with a small WinPDF badge"
+                        : "Show page 1 preview with a small WinPDF icon in the bottom-right corner";
+                }
+            }
+            finally
+            {
+                _loading = prevLoading;
+            }
+        }
+    }
+
+    private void SetDefaultPdf_Click(object sender, RoutedEventArgs e)
+    {
+        DefaultAppService.ShowDefaultPdfDialog();
+        UpdateDefaultAppUi();
+    }
+
+    private void ExplorerThumbnailsSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        var enable = ExplorerThumbnailsSwitch.IsOn;
+        if (!DefaultAppService.SetExplorerThumbnailEnabled(enable, out var err))
+        {
+            ExplorerThumbnailsStatusText.Text = $"Could not update thumbnail preview: {err}";
+            var prevLoading = _loading;
+            _loading = true;
+            ExplorerThumbnailsSwitch.IsOn = !enable;
+            _loading = prevLoading;
+            return;
+        }
+        UpdateDefaultAppUi();
+    }
+
+    public void UpdatePerformanceStats(int sleepingTabs)
+    {
+        if (LivePerformanceStatsText is null) return;
+        var mode = PowerEfficiencyService.CurrentMode;
+        var reason = string.IsNullOrWhiteSpace(PowerEfficiencyService.CurrentReason)
+            ? string.Empty
+            : $" ({PowerEfficiencyService.CurrentReason})";
+        var ramMb = PowerEfficiencyService.LastWorkingSetBytes / (1024.0 * 1024.0);
+        LivePerformanceStatsText.Text = $"Mode: {mode}{reason} · RAM: {ramMb:F0} MB · Sleeping tabs: {sleepingTabs}";
+    }
+
+    private void EfficiencyModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || EfficiencyModeCombo.SelectedIndex < 0) return;
+        AppSettingsStore.Current.EfficiencyMode = (EfficiencyModePreference)EfficiencyModeCombo.SelectedIndex;
+        AppSettingsStore.Save();
+        PowerEfficiencyService.EvaluateNow("Settings changed");
+        UpdatePerformanceStats(App.ActiveWindows.Sum(w => w.SleepingTabCount));
+    }
+
+    private void AutoSleepTabsSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        AppSettingsStore.Current.AutoSleepBackgroundTabs = AutoSleepTabsSwitch.IsOn;
+        AppSettingsStore.Save();
+    }
+
+    private void SuspendMinimizedSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        AppSettingsStore.Current.SuspendWhenMinimized = SuspendMinimizedSwitch.IsOn;
+        AppSettingsStore.Save();
+    }
+
+    private void TrimRam_Click(object sender, RoutedEventArgs e)
+    {
+        PowerEfficiencyService.TrimProcessWorkingSet();
+        PowerEfficiencyService.EvaluateNow("Manual trim");
+        UpdatePerformanceStats(App.ActiveWindows.Sum(w => w.SleepingTabCount));
     }
 
     private void ClearCache_Click(object sender, RoutedEventArgs e)

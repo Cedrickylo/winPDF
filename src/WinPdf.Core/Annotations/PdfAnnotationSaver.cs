@@ -397,7 +397,7 @@ public static class PdfAnnotationSaver
         var rectW = Math.Max(4.0, Math.Abs(pdfRect.X2 - pdfRect.X1));
         var rectH = Math.Max(4.0, Math.Abs(pdfRect.Y2 - pdfRect.Y1));
 
-        var beforeObjs = doc.Internals.AllObjects;
+        var beforeObjs = doc.Internals.GetAllObjects();
         var beforeSet = new HashSet<PdfObject>(beforeObjs);
 
         var form = new XForm(doc, XUnit.FromPoint(rectW), XUnit.FromPoint(rectH));
@@ -407,7 +407,7 @@ public static class PdfAnnotationSaver
             drawInLocalVisual(fgfx, localW, localH);
         }
 
-        var afterObjs = doc.Internals.AllObjects;
+        var afterObjs = doc.Internals.GetAllObjects();
         for (var i = afterObjs.Length - 1; i >= 0; i--)
         {
             if (afterObjs[i] is PdfFormXObject fxo && !beforeSet.Contains(fxo))

@@ -38,7 +38,31 @@ public sealed partial class HomeTabView : UserControl
         viewModel.RecoverableEntries.CollectionChanged += (_, _) => UpdateRecoveryUi();
         UpdateHistoryUi();
         UpdateRecoveryUi();
+        UpdateDefaultPdfBanner();
+        Loaded += (_, _) => UpdateDefaultPdfBanner();
         RightTapped += HomeTabView_RightTapped;
+    }
+
+    private bool _defaultPdfBannerDismissed;
+
+    public void UpdateDefaultPdfBanner()
+    {
+        if (DefaultPdfBanner is null) return;
+        DefaultPdfBanner.Visibility = !_defaultPdfBannerDismissed && !DefaultAppService.IsDefaultPdfViewer()
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
+    private void SetDefaultPdfBanner_Click(object sender, RoutedEventArgs e)
+    {
+        DefaultAppService.ShowDefaultPdfDialog();
+        UpdateDefaultPdfBanner();
+    }
+
+    private void DismissDefaultPdfBanner_Click(object sender, RoutedEventArgs e)
+    {
+        _defaultPdfBannerDismissed = true;
+        DefaultPdfBanner.Visibility = Visibility.Collapsed;
     }
 
     private void HomeTabView_RightTapped(object sender, Microsoft.UI.Xaml.Input.RightTappedRoutedEventArgs e)

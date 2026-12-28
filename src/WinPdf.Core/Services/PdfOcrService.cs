@@ -107,16 +107,22 @@ public static class PdfOcrService
         var pageInfo = session.Pages[pageIndex];
         var targetWidthPx = Math.Clamp((int)Math.Round(pageInfo.WidthPoints / 72.0 * dpi), 800, 2400);
 
-        using var rendered = await session.RenderPageAsync(pageIndex, targetWidthPx, ReadingTheme.Light, 0, ct);
+        using var rendered = await session.RenderPageAsync(
+            pageIndex,
+            targetWidthPx,
+            ReadingTheme.Light,
+            0,
+            ct,
+            computeLuminanceGrid: false);
         ct.ThrowIfCancellationRequested();
 
-        var pixels = rendered.Pixels.ToArray();
+        var seg = rendered.GetBufferSegment();
         using var softwareBitmap = new SoftwareBitmap(
             BitmapPixelFormat.Bgra8,
             rendered.PixelWidth,
             rendered.PixelHeight,
             BitmapAlphaMode.Premultiplied);
-        softwareBitmap.CopyFromBuffer(pixels.AsBuffer());
+        softwareBitmap.CopyFromBuffer(seg.Array!.AsBuffer(seg.Offset, seg.Count));
 
         var ocrResult = await engine.RecognizeAsync(softwareBitmap);
         return BuildPageResult(pageIndex, ocrResult, rendered.PixelWidth, rendered.PixelHeight);
@@ -251,6 +257,7 @@ public static class PdfOcrService
                 using var doc = PdfAnnotationSaver.OpenForModify(fullSrc, password);
                 // Transparent brush embeds real PDF text glyphs into the content stream without obscuring the scan
                 var invisibleBrush = new XSolidBrush(XColor.FromArgb(0, 0, 0, 0));
+                var fontCache = new Dictionary<double, XFont>();
 
                 foreach (var pageRes in ocrPages)
                 {
@@ -269,8 +276,12 @@ public static class PdfOcrService
                         var x = word.Bounds.X * pageW;
                         var y = word.Bounds.Y * pageH;
                         var boxH = Math.Max(6.0, word.Bounds.Height * pageH);
-                        var fontSize = Math.Clamp(boxH * 0.85, 5.0, 72.0);
-                        var font = new XFont("Arial", fontSize, XFontStyleEx.Regular);
+                        var fontSize = Math.Round(Math.Clamp(boxH * 0.85, 5.0, 72.0), 1);
+                        if (!fontCache.TryGetValue(fontSize, out var font))
+                        {
+                            font = new XFont("Arial", fontSize, XFontStyleEx.Regular);
+                            fontCache[fontSize] = font;
+                        }
 
                         // Include trailing space so PDFium word boundaries and search snippets read cleanly
                         var textWithSpace = word.Text + " ";

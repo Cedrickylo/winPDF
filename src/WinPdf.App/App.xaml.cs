@@ -114,11 +114,19 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        var cmdArgs = Environment.GetCommandLineArgs();
+        if (cmdArgs.Any(a => string.Equals(a, "--choose-default-pdf", StringComparison.OrdinalIgnoreCase)))
+        {
+            Services.DefaultAppService.ShowDefaultPdfDialog();
+            Exit();
+            return;
+        }
+
         Services.SystemEffectsService.Initialize();
         var mainWindow = new MainWindow();
+        Services.PowerEfficiencyService.Initialize(mainWindow.DispatcherQueue);
         mainWindow.Activate();
 
-        var cmdArgs = Environment.GetCommandLineArgs();
         if (cmdArgs.Length > 1)
         {
             var initialFiles = cmdArgs.Skip(1)

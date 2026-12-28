@@ -36,7 +36,7 @@ public sealed class PdfiumDocumentSession : IDisposable
     public bool IsPasswordProtected { get; }
     public bool HoldsFileHandle => !_pinnedMemHandle.IsAllocated;
 
-    private const long MaxMemoryLoadBytes = 64L * 1024 * 1024;
+    private const long MaxMemoryLoadBytes = 4L * 1024 * 1024;
 
     public static Task<PdfiumDocumentSession> OpenAsync(string filePath, string? password = null, CancellationToken ct = default)
     {
@@ -166,9 +166,12 @@ public sealed class PdfiumDocumentSession : IDisposable
         CancellationToken ct = default,
         ReadingColorPalette? customPalette = null,
         bool cropMargins = false,
-        bool hideAnnotations = false)
+        bool hideAnnotations = false,
+        bool computeLuminanceGrid = true,
+        int maxWidthPx = 3200,
+        double maxMegapixels = 12.0)
     {
-        return Task.Run(() => RenderPage(pageIndex, targetWidthPx, theme, rotationSteps, ct, customPalette, cropMargins, hideAnnotations), ct);
+        return Task.Run(() => RenderPage(pageIndex, targetWidthPx, theme, rotationSteps, ct, customPalette, cropMargins, hideAnnotations, computeLuminanceGrid, maxWidthPx, maxMegapixels), ct);
     }
 
     public unsafe RenderedPageBitmap RenderPage(
@@ -179,7 +182,10 @@ public sealed class PdfiumDocumentSession : IDisposable
         CancellationToken ct = default,
         ReadingColorPalette? customPalette = null,
         bool cropMargins = false,
-        bool hideAnnotations = false)
+        bool hideAnnotations = false,
+        bool computeLuminanceGrid = true,
+        int maxWidthPx = 3200,
+        double maxMegapixels = 12.0)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if ((uint)pageIndex >= (uint)Pages.Count)
@@ -199,9 +205,9 @@ public sealed class PdfiumDocumentSession : IDisposable
             logicalH,
             targetWidthPx,
             minDimPx: 32,
-            maxWidthPx: 3200,
-            maxHeightPx: 4800,
-            maxMegapixels: 12.0);
+            maxWidthPx: maxWidthPx,
+            maxHeightPx: maxWidthPx == 3200 ? 4800 : Math.Max(2400, (int)(maxWidthPx * 1.5)),
+            maxMegapixels: maxMegapixels);
         var stride = widthPx * 4;
         var byteLength = stride * heightPx;
 
@@ -280,7 +286,9 @@ public sealed class PdfiumDocumentSession : IDisposable
                 ApplyReadingTheme(buffer.AsSpan(0, byteLength), theme, palette);
             }
 
-            var lumGrid = PageLuminanceGrid.FromBgra(buffer.AsSpan(0, byteLength), widthPx, heightPx);
+            var lumGrid = computeLuminanceGrid
+                ? PageLuminanceGrid.FromBgra(buffer.AsSpan(0, byteLength), widthPx, heightPx)
+                : null;
             return new RenderedPageBitmap(pageIndex, widthPx, heightPx, theme, palette, normRot, cropMargins, buffer, byteLength, hideAnnotations, lumGrid);
         }
         catch
