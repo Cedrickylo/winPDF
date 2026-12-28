@@ -40,6 +40,7 @@ public sealed partial class DocumentTabView : UserControl
         SystemEffectsService.PreferencesChanged += OnSystemPreferencesChanged;
         SystemEffectsService.AttachComboBox(ModeDropdownCombo);
         SystemEffectsService.AttachComboBox(NavSectionCombo);
+        SystemEffectsService.AttachComboBox(OcrLanguageCombo);
 
         _saveFeedbackTimer = DispatcherQueue.CreateTimer();
         _saveFeedbackTimer.Interval = TimeSpan.FromMilliseconds(1800);
@@ -107,6 +108,7 @@ public sealed partial class DocumentTabView : UserControl
         SystemEffectsService.ApplyToFlyout(EditOverflowFlyout);
         SystemEffectsService.ApplyToFlyout(OrganizeInsertFlyout);
         SystemEffectsService.ApplyToFlyout(OrganizeOverflowFlyout);
+        SystemEffectsService.ApplyToFlyout(ConvertOverflowFlyout);
         SystemEffectsService.ApplyToFlyout(CustomColorFlyout);
         SystemEffectsService.ApplyToFloatingSurface(SearchBarBorder);
         SyncAnnotationToolUi();
@@ -154,7 +156,19 @@ public sealed partial class DocumentTabView : UserControl
         OrgDuplicateLabel.Visibility = orgLabelVis;
         OrgDeleteLabel.Visibility = orgLabelVis;
 
-        // 4. Shared Save button label hides cleanly on very small windows
+        // 4. Convert toolbar responsive overflow
+        var narrowConvert = w < 920.0;
+        var compactConvLabels = w < 660.0;
+        ConvertSecondaryGroup.Visibility = narrowConvert ? Visibility.Collapsed : Visibility.Visible;
+        ConvertOverflowBtn.Visibility = narrowConvert ? Visibility.Visible : Visibility.Collapsed;
+        var convLabelVis = compactConvLabels ? Visibility.Collapsed : Visibility.Visible;
+        ConvWordLabel.Visibility = convLabelVis;
+        ConvExcelLabel.Visibility = convLabelVis;
+        ConvPptLabel.Visibility = convLabelVis;
+        ConvImagesLabel.Visibility = convLabelVis;
+        ConvTextLabel.Visibility = convLabelVis;
+
+        // 5. Shared Save button label hides cleanly on very small windows
         SubToolbarSaveLabel.Visibility = w < 600.0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
@@ -354,6 +368,8 @@ public sealed partial class DocumentTabView : UserControl
         InspectorSaveLabel.Text = "Saved";
         OrganizeInspectorSaveIcon.Glyph = "\uE73E";
         OrganizeInspectorSaveLabel.Text = "Saved";
+        ConvertInspectorSaveIcon.Glyph = "\uE73E";
+        ConvertInspectorSaveLabel.Text = "Saved";
         _saveFeedbackTimer.Start();
     }
 
@@ -365,19 +381,21 @@ public sealed partial class DocumentTabView : UserControl
         InspectorSaveLabel.Text = "Save PDF";
         OrganizeInspectorSaveIcon.Glyph = "\uE74E";
         OrganizeInspectorSaveLabel.Text = "Save PDF";
+        ConvertInspectorSaveIcon.Glyph = "\uE74E";
+        ConvertInspectorSaveLabel.Text = "Save PDF";
     }
 
     public void Undo()
     {
         if (_vm is null) return;
-        if (_vm.ActiveMode == AppWorkspaceMode.Organize) _ = _vm.UndoDocumentTransformAsync();
+        if (_vm.ActiveMode is AppWorkspaceMode.Organize or AppWorkspaceMode.Convert) _ = _vm.UndoDocumentTransformAsync();
         else if (_vm.ActiveMode is AppWorkspaceMode.Annotate or AppWorkspaceMode.Edit) _vm.UndoAnnotation();
     }
 
     public void Redo()
     {
         if (_vm is null) return;
-        if (_vm.ActiveMode == AppWorkspaceMode.Organize) _ = _vm.RedoDocumentTransformAsync();
+        if (_vm.ActiveMode is AppWorkspaceMode.Organize or AppWorkspaceMode.Convert) _ = _vm.RedoDocumentTransformAsync();
         else if (_vm.ActiveMode is AppWorkspaceMode.Annotate or AppWorkspaceMode.Edit) _vm.RedoAnnotation();
     }
 
@@ -935,12 +953,14 @@ public sealed partial class DocumentTabView : UserControl
 
         var isAnnotate = mode == AppWorkspaceMode.Annotate;
         var isEdit = mode == AppWorkspaceMode.Edit;
+        var isConvert = mode == AppWorkspaceMode.Convert;
         var isOrganize = mode == AppWorkspaceMode.Organize;
-        var showSubBar = isAnnotate || isEdit || isOrganize;
+        var showSubBar = isAnnotate || isEdit || isConvert || isOrganize;
 
         AnnotationToolbarBorder.Visibility = showSubBar ? Visibility.Visible : Visibility.Collapsed;
         AnnotateToolsRow.Visibility = isAnnotate ? Visibility.Visible : Visibility.Collapsed;
         EditToolsRow.Visibility = isEdit ? Visibility.Visible : Visibility.Collapsed;
+        ConvertToolsRow.Visibility = isConvert ? Visibility.Visible : Visibility.Collapsed;
         OrganizeToolsRow.Visibility = isOrganize ? Visibility.Visible : Visibility.Collapsed;
         AddCommentActionBar.Visibility = (isAnnotate || isEdit) ? Visibility.Visible : Visibility.Collapsed;
 
@@ -949,9 +969,13 @@ public sealed partial class DocumentTabView : UserControl
         CenterViewportControls.Visibility = isOrganize ? Visibility.Collapsed : Visibility.Visible;
 
         AnnotationInspectorSection.Visibility = (isAnnotate || isEdit) ? Visibility.Visible : Visibility.Collapsed;
+        ConvertInspectorSection.Visibility = isConvert ? Visibility.Visible : Visibility.Collapsed;
         OrganizeInspectorSection.Visibility = isOrganize ? Visibility.Visible : Visibility.Collapsed;
         InspectorEditControls.Visibility = isEdit ? Visibility.Visible : Visibility.Collapsed;
         InspectorFlattenBtn.Visibility = isEdit ? Visibility.Visible : Visibility.Collapsed;
+
+        if (isConvert)
+            InitializeConvertControls();
 
         // Switching mode always resets tool cleanly so Annotate tools don't leak into Edit mode or Read mode
         _vm.SelectedAnnotation = null;
@@ -1007,7 +1031,7 @@ public sealed partial class DocumentTabView : UserControl
         (ModeContextTitle.Text, ModeContextDescription.Text) = mode switch
         {
             AppWorkspaceMode.Read => ("Read mode", "Pinch or Ctrl+Scroll to zoom, drag to pan, Ctrl+F to search."),
-            AppWorkspaceMode.Convert => ("Convert & OCR (M4)", "Offline Office/image conversion and Windows OCR unlock in Milestone 4."),
+            AppWorkspaceMode.Convert => ("Convert & OCR", "Convert offline to Word, Excel, PowerPoint, images or text, run Windows OCR, or import Office/image files to PDF."),
             AppWorkspaceMode.Organize => ("Organize pages", "Drag thumbnails to reorder, multi-select to rotate/delete/extract, or merge, split, crop, resize & compress."),
             _ => ("Read mode", string.Empty)
         };
@@ -1214,8 +1238,8 @@ public sealed partial class DocumentTabView : UserControl
                 t is AnnotationToolKind.Link or AnnotationToolKind.Redact;
             SetDropdownButtonActive(EditOverflowBtn, editOverflowActive, null);
 
-            UndoAnnotBtn.IsEnabled = _vm.ActiveMode == AppWorkspaceMode.Organize ? _vm.CanUndoDocument : _vm.CanUndo;
-            RedoAnnotBtn.IsEnabled = _vm.ActiveMode == AppWorkspaceMode.Organize ? _vm.CanRedoDocument : _vm.CanRedo;
+            UndoAnnotBtn.IsEnabled = _vm.ActiveMode is AppWorkspaceMode.Organize or AppWorkspaceMode.Convert ? _vm.CanUndoDocument : _vm.CanUndo;
+            RedoAnnotBtn.IsEnabled = _vm.ActiveMode is AppWorkspaceMode.Organize or AppWorkspaceMode.Convert ? _vm.CanRedoDocument : _vm.CanRedo;
 
             // Contextual Inspector Panels (show only relevant controls for active tool or selected element)
             var hasColor = effectiveKind is not (AnnotationToolKind.Image or AnnotationToolKind.Redact or AnnotationToolKind.Eraser);

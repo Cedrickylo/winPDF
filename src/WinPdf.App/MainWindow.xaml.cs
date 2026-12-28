@@ -94,6 +94,7 @@ public sealed partial class MainWindow : Window
         _homeView.OpenFileRequested += () => _ = PickAndOpenFilesAsync();
         _homeView.CreatePdfRequested += () => _ = ShowCreatePdfDialogAsync();
         _homeView.OrganizePagesRequested += () => _ = ShowHomeOrganizeLauncherAsync();
+        _homeView.ConvertOcrRequested += () => _ = ShowHomeConvertLauncherAsync();
         _homeView.OpenPathRequested += path => _ = OpenFileAsync(path);
         _homeView.OpenSettingsRequested += ShowSettingsView;
         _homeView.RecoverEntryRequested += id => _ = RecoverEntryByIdAsync(id);
@@ -1643,6 +1644,90 @@ public sealed partial class MainWindow : Window
             {
                 await ShowErrorDialogAsync("Merge PDFs failed", ex.Message);
             }
+        }
+    }
+
+    private async Task ShowHomeConvertLauncherAsync()
+    {
+        if (RootLayout.XamlRoot is null) return;
+
+        await _dialogSemaphore.WaitAsync();
+        ContentDialogResult res;
+        try
+        {
+            var dlg = new ContentDialog
+            {
+                Title = "Convert & OCR",
+                Content = "Convert Office documents, Markdown, text, or images into a PDF offline, or open a PDF to export to Word/Excel/PowerPoint/images or run Windows OCR.",
+                PrimaryButtonText = "Convert files to PDF...",
+                SecondaryButtonText = "Open PDF to convert / OCR...",
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Primary,
+                XamlRoot = RootLayout.XamlRoot,
+                RequestedTheme = SystemEffectsService.EffectiveTheme
+            };
+            res = await dlg.ShowAsync();
+        }
+        finally
+        {
+            _dialogSemaphore.Release();
+        }
+
+        if (res == ContentDialogResult.Primary)
+        {
+            var picker = new FileOpenPicker
+            {
+                ViewMode = PickerViewMode.List,
+                SuggestedStartLocation = PickerLocationId.DocumentsLibrary
+            };
+            foreach (var ext in new[] { ".docx", ".xlsx", ".pptx", ".txt", ".md", ".csv", ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp" })
+                picker.FileTypeFilter.Add(ext);
+            InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+            var files = await picker.PickMultipleFilesAsync();
+            if (files is null || files.Count == 0) return;
+
+            try
+            {
+                var imagePaths = files.Where(f => PdfImportService.IsImageExtension(Path.GetExtension(f.Path))).Select(f => f.Path).ToList();
+                var docPaths = files.Where(f => !PdfImportService.IsImageExtension(Path.GetExtension(f.Path))).Select(f => f.Path).ToList();
+
+                if (imagePaths.Count > 0)
+                {
+                    var outDraft = Path.Combine(PdfCreatorService.DraftCacheDirectory, $"imgpdf_{Guid.NewGuid():N}.pdf");
+                    await PdfImportService.ConvertImagesToPdfAsync(imagePaths, outDraft);
+                    var title = imagePaths.Count == 1
+                        ? $"{Path.GetFileNameWithoutExtension(imagePaths[0])}.pdf"
+                        : $"{Path.GetFileNameWithoutExtension(imagePaths[0])}_images.pdf";
+                    await OpenDraftFileAsync(outDraft, title);
+                }
+
+                foreach (var docPath in docPaths)
+                {
+                    var outDraft = Path.Combine(PdfCreatorService.DraftCacheDirectory, $"imp_{Guid.NewGuid():N}.pdf");
+                    await PdfImportService.ConvertFileToPdfAsync(docPath, outDraft);
+                    await OpenDraftFileAsync(outDraft, $"{Path.GetFileNameWithoutExtension(docPath)}.pdf");
+                }
+            }
+            catch (Exception ex)
+            {
+                await ShowErrorDialogAsync("Convert to PDF failed", ex.Message);
+            }
+        }
+        else if (res == ContentDialogResult.Secondary)
+        {
+            var picker = new FileOpenPicker
+            {
+                ViewMode = PickerViewMode.List,
+                SuggestedStartLocation = PickerLocationId.DocumentsLibrary
+            };
+            picker.FileTypeFilter.Add(".pdf");
+            InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+            var file = await picker.PickSingleFileAsync();
+            if (file is null) return;
+
+            await OpenFileAsync(file.Path);
+            if ((MainTabView.SelectedItem as TabViewItem)?.Content is DocumentTabView docView)
+                docView.SwitchToMode(AppWorkspaceMode.Convert);
         }
     }
 

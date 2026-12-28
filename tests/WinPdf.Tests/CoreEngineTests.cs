@@ -1095,4 +1095,144 @@ public sealed class CoreEngineTests
             if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task PdfExportAndImport_RoundTripsWordExcelPowerPointImagesMarkdownAndCsvOffline()
+    {
+        var samplePdf = CreateSamplePdf(pageCount: 3);
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"winpdf_m4_conv_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+
+        try
+        {
+            var docxPath = Path.Combine(tmpDir, "export.docx");
+            var docxBackPdf = Path.Combine(tmpDir, "from_docx.pdf");
+            var xlsxPath = Path.Combine(tmpDir, "export.xlsx");
+            var xlsxBackPdf = Path.Combine(tmpDir, "from_xlsx.pdf");
+            var pptxPath = Path.Combine(tmpDir, "export.pptx");
+            var pptxBackPdf = Path.Combine(tmpDir, "from_pptx.pdf");
+            var imgDir = Path.Combine(tmpDir, "images");
+            var imgBackPdf = Path.Combine(tmpDir, "from_images.pdf");
+            var txtPath = Path.Combine(tmpDir, "export.txt");
+            var mdPath = Path.Combine(tmpDir, "export.md");
+            var htmlPath = Path.Combine(tmpDir, "export.html");
+            var mdBackPdf = Path.Combine(tmpDir, "from_md.pdf");
+            var csvPath = Path.Combine(tmpDir, "table.csv");
+            var csvBackPdf = Path.Combine(tmpDir, "from_csv.pdf");
+
+            // 1. PDF -> Word (.docx) -> PDF
+            await PdfExportService.ConvertPdfToDocxAsync(samplePdf, docxPath, useOcrFallback: false);
+            Assert.True(File.Exists(docxPath) && new FileInfo(docxPath).Length > 0);
+            await PdfImportService.ConvertFileToPdfAsync(docxPath, docxBackPdf);
+            using (var s = await PdfiumDocumentSession.OpenAsync(docxBackPdf))
+            {
+                Assert.True(s.PageCount >= 3);
+                Assert.NotEmpty(await s.SearchAsync("QUANTUM-PDF-42"));
+            }
+
+            // 2. PDF -> Excel (.xlsx) -> PDF
+            await PdfExportService.ConvertPdfToXlsxAsync(samplePdf, xlsxPath, useOcrFallback: false);
+            Assert.True(File.Exists(xlsxPath) && new FileInfo(xlsxPath).Length > 0);
+            await PdfImportService.ConvertFileToPdfAsync(xlsxPath, xlsxBackPdf);
+            using (var s = await PdfiumDocumentSession.OpenAsync(xlsxBackPdf))
+            {
+                Assert.Equal(3, s.PageCount);
+                Assert.NotEmpty(await s.SearchAsync("QUANTUM-PDF-42"));
+            }
+
+            // 3. PDF -> PowerPoint (.pptx) -> PDF
+            await PdfExportService.ConvertPdfToPptxAsync(samplePdf, pptxPath, pageIndices: [0, 1], dpi: 100);
+            Assert.True(File.Exists(pptxPath) && new FileInfo(pptxPath).Length > 0);
+            await PdfImportService.ConvertFileToPdfAsync(pptxPath, pptxBackPdf);
+            using (var s = await PdfiumDocumentSession.OpenAsync(pptxBackPdf))
+            {
+                Assert.Equal(2, s.PageCount);
+            }
+
+            // 4. PDF -> PNG images -> Batch multi-image PDF (fitted to A4)
+            var exportedImages = await PdfExportService.ConvertPdfToImagesAsync(samplePdf, imgDir, "Sample", PdfImageExportFormat.Png, dpi: 100, pageIndices: [0, 2]);
+            Assert.Equal(2, exportedImages.Count);
+            await PdfImportService.ConvertImagesToPdfAsync(exportedImages, imgBackPdf, fitToPaperSize: PdfPaperSizePreset.A4);
+            using (var s = await PdfiumDocumentSession.OpenAsync(imgBackPdf))
+            {
+                Assert.Equal(2, s.PageCount);
+            }
+
+            // 5. PDF -> TXT / MD / HTML + MD/CSV -> PDF
+            await PdfExportService.ConvertPdfToTextFileAsync(samplePdf, txtPath, PdfTextExportFormat.PlainText, useOcrFallback: false);
+            await PdfExportService.ConvertPdfToTextFileAsync(samplePdf, mdPath, PdfTextExportFormat.Markdown, useOcrFallback: false);
+            await PdfExportService.ConvertPdfToTextFileAsync(samplePdf, htmlPath, PdfTextExportFormat.Html, useOcrFallback: false);
+            Assert.Contains("QUANTUM-PDF-42", File.ReadAllText(txtPath));
+            Assert.Contains("QUANTUM-PDF-42", File.ReadAllText(mdPath));
+            Assert.Contains("QUANTUM-PDF-42", File.ReadAllText(htmlPath));
+
+            await PdfImportService.ConvertFileToPdfAsync(mdPath, mdBackPdf);
+            using (var s = await PdfiumDocumentSession.OpenAsync(mdBackPdf))
+                Assert.NotEmpty(await s.SearchAsync("QUANTUM-PDF-42"));
+
+            File.WriteAllText(csvPath, "Item,Qty,Price\nNotebook,4,12.50\nPen,10,1.25\n");
+            await PdfImportService.ConvertFileToPdfAsync(csvPath, csvBackPdf);
+            using (var s = await PdfiumDocumentSession.OpenAsync(csvBackPdf))
+                Assert.NotEmpty(await s.SearchAsync("Notebook"));
+        }
+        finally
+        {
+            if (File.Exists(samplePdf)) File.Delete(samplePdf);
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task PdfOcrService_RecognizesScannedImagePdf_AndCreatesSearchablePdf()
+    {
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"winpdf_m4_ocr_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+
+        try
+        {
+            // 1. Build a PDF with large crisp text, export to PNG, and wrap PNG into a pure image-only scanned PDF
+            var sourceTextPdf = Path.Combine(tmpDir, "source_text.pdf");
+            using (var doc = new PdfDocument())
+            {
+                var page = doc.AddPage();
+                using var gfx = XGraphics.FromPdfPage(page);
+                var font = new XFont("Arial", 28, XFontStyleEx.Bold);
+                gfx.DrawString("WINPDF OFFLINE OCR TEST 2026", font, XBrushes.Black, new XPoint(60, 180));
+                doc.Save(sourceTextPdf);
+            }
+
+            var exportedImgs = await PdfExportService.ConvertPdfToImagesAsync(sourceTextPdf, tmpDir, "scan", PdfImageExportFormat.Png, dpi: 180);
+            var scannedPdf = Path.Combine(tmpDir, "scanned_image_only.pdf");
+            await PdfImportService.ConvertImagesToPdfAsync(exportedImgs, scannedPdf);
+
+            // Confirm the image-only PDF has ZERO searchable text before OCR
+            using (var before = await PdfiumDocumentSession.OpenAsync(scannedPdf))
+            {
+                Assert.Empty(await before.SearchAsync("OFFLINE"));
+            }
+
+            // 2. Run offline Windows OCR (if OCR language packs exist on this machine)
+            var langs = PdfOcrService.GetAvailableLanguages();
+            Assert.NotEmpty(langs);
+
+            var ocrDoc = await PdfOcrService.RecognizeDocumentAsync(scannedPdf);
+            Assert.True(ocrDoc.TotalWords > 0);
+            Assert.Contains("OFFLINE", ocrDoc.CombinedText, StringComparison.OrdinalIgnoreCase);
+
+            // 3. Embed invisible searchable text layer and verify PDFium SearchAsync finds "OFFLINE"!
+            var searchablePdf = Path.Combine(tmpDir, "searchable.pdf");
+            var makeRes = await PdfOcrService.MakeSearchablePdfAsync(scannedPdf, searchablePdf, skipPagesWithExistingText: false);
+            Assert.True(makeRes.TotalWordsEmbedded > 0);
+
+            using (var after = await PdfiumDocumentSession.OpenAsync(searchablePdf))
+            {
+                var matches = await after.SearchAsync("OFFLINE");
+                Assert.NotEmpty(matches);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
+        }
+    }
 }

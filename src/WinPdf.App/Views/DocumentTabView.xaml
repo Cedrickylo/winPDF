@@ -817,6 +817,86 @@
                     </Button>
                 </StackPanel>
 
+                <!-- 4. CONVERT & OCR SUB-TOOLBAR (PDF to Office/Images/Text, Windows OCR, Files to PDF) -->
+                <StackPanel x:Name="ConvertToolsRow" Grid.Column="0" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Visibility="Collapsed">
+                    <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Convert PDF to Word (.docx)" Click="ConvertToWord_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <FontIcon Glyph="&#xE8A5;" FontSize="13" />
+                            <TextBlock x:Name="ConvWordLabel" Text="Word" FontSize="12" />
+                        </StackPanel>
+                    </Button>
+                    <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Convert PDF to Excel (.xlsx)" Click="ConvertToExcel_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <FontIcon Glyph="&#xE80A;" FontSize="13" />
+                            <TextBlock x:Name="ConvExcelLabel" Text="Excel" FontSize="12" />
+                        </StackPanel>
+                    </Button>
+                    <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Convert PDF to PowerPoint (.pptx)" Click="ConvertToPowerPoint_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <FontIcon Glyph="&#xE786;" FontSize="13" />
+                            <TextBlock x:Name="ConvPptLabel" Text="PowerPoint" FontSize="12" />
+                        </StackPanel>
+                    </Button>
+                    <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Export PDF pages as images (PNG, JPEG, TIFF, BMP)" Click="ConvertToImages_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <FontIcon Glyph="&#xEB9F;" FontSize="13" />
+                            <TextBlock x:Name="ConvImagesLabel" Text="Images" FontSize="12" />
+                        </StackPanel>
+                    </Button>
+                    <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Export PDF as Plain Text, Markdown, or HTML" Click="ConvertToText_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <FontIcon Glyph="&#xE8D2;" FontSize="13" />
+                            <TextBlock x:Name="ConvTextLabel" Text="Text" FontSize="12" />
+                        </StackPanel>
+                    </Button>
+
+                    <!-- Secondary Convert & OCR Tools (fold cleanly into overflow on narrow windows) -->
+                    <StackPanel x:Name="ConvertSecondaryGroup" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                        <Border Width="1" Height="18" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="2,0" />
+
+                        <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Extract text from scanned pages using offline Windows OCR" Click="ConvertOcrExtract_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                <FontIcon Glyph="&#xE8C1;" FontSize="13" />
+                                <TextBlock Text="OCR Text" FontSize="12" />
+                            </StackPanel>
+                        </Button>
+                        <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Embed invisible searchable Windows OCR text layer into this PDF" Click="ConvertMakeSearchable_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                <FontIcon Glyph="&#xE721;" FontSize="13" />
+                                <TextBlock Text="Searchable PDF" FontSize="12" />
+                            </StackPanel>
+                        </Button>
+
+                        <Border Width="1" Height="18" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="2,0" />
+
+                        <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Convert Office docs, Markdown, text, or images into a new PDF" Click="ConvertFilesToPdf_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                <FontIcon Glyph="&#xE8AB;" FontSize="13" />
+                                <TextBlock Text="Files to PDF" FontSize="12" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+
+                    <!-- Compact Overflow for Convert -->
+                    <Button x:Name="ConvertOverflowBtn" Visibility="Collapsed" Style="{StaticResource ToolbarIconButtonStyle}" ToolTipService.ToolTip="More convert &amp; OCR tools">
+                        <FontIcon Glyph="&#xE712;" FontSize="13" />
+                        <Button.Flyout>
+                            <MenuFlyout x:Name="ConvertOverflowFlyout" Placement="Bottom" ShouldConstrainToRootBounds="False" Opening="GenericMenuFlyout_Opening">
+                                <MenuFlyoutItem Text="Recognize text (OCR)..." Click="ConvertOcrExtract_Click">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8C1;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                                <MenuFlyoutItem Text="Make PDF searchable (OCR)..." Click="ConvertMakeSearchable_Click">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE721;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                                <MenuFlyoutSeparator />
+                                <MenuFlyoutItem Text="Convert Office / Images to PDF..." Click="ConvertFilesToPdf_Click">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8AB;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                            </MenuFlyout>
+                        </Button.Flyout>
+                    </Button>
+                </StackPanel>
+
                 <!-- Shared Right Cluster: Undo, Redo, Save -->
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                     <Button x:Name="UndoAnnotBtn" Style="{StaticResource ToolbarIconButtonStyle}" IsEnabled="False" ToolTipService.ToolTip="Undo (Ctrl+Z)" Click="UndoAnnot_Click">
@@ -1443,6 +1523,73 @@
                                 <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
                                     <FontIcon x:Name="OrganizeInspectorSaveIcon" Glyph="&#xE74E;" FontSize="12" />
                                     <TextBlock x:Name="OrganizeInspectorSaveLabel" Text="Save PDF" FontSize="12" FontWeight="SemiBold" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+
+                        <!-- Convert & OCR Inspector Panel (M4) -->
+                        <StackPanel x:Name="ConvertInspectorSection" Visibility="Collapsed" Spacing="10" Margin="0,4,0,4">
+                            <!-- Live Progress Status Banner -->
+                            <Border x:Name="ConvertProgressBanner" Visibility="Collapsed" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}" BorderThickness="1" CornerRadius="6" Padding="10,8">
+                                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                    <ProgressRing x:Name="ConvertProgressRing" Width="18" Height="18" IsActive="False" />
+                                    <TextBlock x:Name="ConvertProgressText" Text="Working..." FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6" Padding="10">
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="Windows OCR settings" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <ComboBox
+                                        x:Name="OcrLanguageCombo"
+                                        Header="Recognition language"
+                                        HorizontalAlignment="Stretch"
+                                        FontSize="12"
+                                        DropDownOpened="ComboBox_DropDownOpened" />
+                                    <ToggleSwitch
+                                        x:Name="OcrFallbackToggle"
+                                        Header="Auto-OCR scanned pages on export"
+                                        IsOn="True"
+                                        OnContent="On"
+                                        OffContent="Off" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6" Padding="10">
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="Export this PDF" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <Grid ColumnSpacing="6" RowSpacing="6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                        </Grid.RowDefinitions>
+                                        <Button Grid.Row="0" Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Word (.docx)" Click="ConvertToWord_Click" />
+                                        <Button Grid.Row="0" Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Excel (.xlsx)" Click="ConvertToExcel_Click" />
+                                        <Button Grid.Row="1" Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="PowerPoint" Click="ConvertToPowerPoint_Click" />
+                                        <Button Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Images..." Click="ConvertToImages_Click" />
+                                        <Button Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Text / Markdown / HTML..." Click="ConvertToText_Click" />
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6" Padding="10">
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="OCR &amp; import" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <Button HorizontalAlignment="Stretch" Padding="8,6" FontSize="11.5" Content="Recognize text (OCR)..." Click="ConvertOcrExtract_Click" />
+                                    <Button HorizontalAlignment="Stretch" Padding="8,6" FontSize="11.5" Content="Make PDF searchable (OCR)..." Click="ConvertMakeSearchable_Click" />
+                                    <Button HorizontalAlignment="Stretch" Padding="8,6" FontSize="11.5" Content="Convert Office / Images to PDF..." Click="ConvertFilesToPdf_Click" />
+                                </StackPanel>
+                            </Border>
+
+                            <Button x:Name="ConvertInspectorSaveBtn" HorizontalAlignment="Stretch" Style="{StaticResource AccentButtonStyle}" Padding="10,7" Click="SavePdf_Click">
+                                <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
+                                    <FontIcon x:Name="ConvertInspectorSaveIcon" Glyph="&#xE74E;" FontSize="12" />
+                                    <TextBlock x:Name="ConvertInspectorSaveLabel" Text="Save PDF" FontSize="12" FontWeight="SemiBold" />
                                 </StackPanel>
                             </Button>
                         </StackPanel>
