@@ -134,12 +134,18 @@ public sealed partial class SlideshowOverlayControl : UserControl
         _ = RenderCurrentSlideAsync();
     }
 
+    private void CancelAndDisposeRenderCts()
+    {
+        var current = Interlocked.Exchange(ref _renderCts, null);
+        if (current is null) return;
+        try { current.Cancel(); } catch (ObjectDisposedException) { }
+        current.Dispose();
+    }
+
     public void Stop()
     {
         _hudHideTimer.Stop();
-        _renderCts?.Cancel();
-        _renderCts?.Dispose();
-        _renderCts = null;
+        CancelAndDisposeRenderCts();
         SlideImage.Source = null;
 
         if (_vm is not null && _vm.PageCount > 0)
@@ -217,8 +223,7 @@ public sealed partial class SlideshowOverlayControl : UserControl
         PrevSlideBtn.IsEnabled = _currentPageIndex > 0;
         NextSlideBtn.IsEnabled = _currentPageIndex + 1 < vm.PageCount;
 
-        _renderCts?.Cancel();
-        _renderCts?.Dispose();
+        CancelAndDisposeRenderCts();
         _renderCts = new CancellationTokenSource();
         var ct = _renderCts.Token;
 

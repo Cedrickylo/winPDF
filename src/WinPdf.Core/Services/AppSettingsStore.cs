@@ -50,6 +50,8 @@ public sealed class AppSettings
     public PageLayoutMode DefaultLayoutMode { get; set; } = PageLayoutMode.Single;
     public DefaultZoomPreference DefaultZoom { get; set; } = DefaultZoomPreference.ActualSize;
     public bool DefaultVerticalScrolling { get; set; } = true;
+    public string? LastBatchOutputDirectory { get; set; }
+    public bool OpenFolderAfterBatch { get; set; } = true;
 }
 
 [JsonSerializable(typeof(AppSettings))]

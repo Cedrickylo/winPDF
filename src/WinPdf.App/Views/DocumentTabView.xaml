@@ -1632,15 +1632,18 @@
                                             <RowDefinition Height="Auto" />
                                             <RowDefinition Height="Auto" />
                                             <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
                                         </Grid.RowDefinitions>
                                         <Button Grid.Row="0" Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Word (.docx)" Click="ConvertToWord_Click" />
                                         <Button Grid.Row="0" Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Excel (.xlsx)" Click="ConvertToExcel_Click" />
-                                        <Button Grid.Row="1" Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="PowerPoint" Click="ConvertToPowerPoint_Click" />
-                                        <Button Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Images..." Click="ConvertToImages_Click" />
-                                        <Button Grid.Row="2" Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="RTF (.rtf)" Click="ConvertToRtf_Click" />
-                                        <Button Grid.Row="2" Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="XML (.xml)" Click="ConvertToXml_Click" />
-                                        <Button Grid.Row="3" Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="HTML (Web)" Click="ConvertToHtml_Click" />
-                                        <Button Grid.Row="3" Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="TXT / More..." Click="ConvertToText_Click" />
+                                        <Button Grid.Row="1" Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="PNG..." Click="ConvertToPng_Click" />
+                                        <Button Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="JPEG..." Click="ConvertToJpeg_Click" />
+                                        <Button Grid.Row="2" Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="PowerPoint" Click="ConvertToPowerPoint_Click" />
+                                        <Button Grid.Row="2" Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Images..." Click="ConvertToImages_Click" />
+                                        <Button Grid.Row="3" Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="RTF (.rtf)" Click="ConvertToRtf_Click" />
+                                        <Button Grid.Row="3" Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="XML (.xml)" Click="ConvertToXml_Click" />
+                                        <Button Grid.Row="4" Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="HTML (Web)" Click="ConvertToHtml_Click" />
+                                        <Button Grid.Row="4" Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="TXT / More..." Click="ConvertToText_Click" />
                                     </Grid>
                                 </StackPanel>
                             </Border>

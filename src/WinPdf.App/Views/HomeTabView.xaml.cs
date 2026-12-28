@@ -16,6 +16,7 @@ public sealed partial class HomeTabView : UserControl
 
     public event Action? OpenFileRequested;
     public event Action? CreatePdfRequested;
+    public event Action<BatchToolKind>? BatchToolRequested;
     public event Action? FillFormRequested;
     public event Action? OrganizePagesRequested;
     public event Action? ConvertOcrRequested;
@@ -82,6 +83,17 @@ public sealed partial class HomeTabView : UserControl
             WorkspaceColumnsGrid.ColumnSpacing = 0;
             Grid.SetRow(SideWorkspacePanel, 1);
             Grid.SetColumn(SideWorkspacePanel, 0);
+
+            // Switch quick batch tools grid from 3x2 to 2x3 cleanly on narrow windows
+            BatchQuickCol3.Width = new GridLength(0);
+            Grid.SetRow(QuickPdfToImageBtn, 1);
+            Grid.SetColumn(QuickPdfToImageBtn, 0);
+            Grid.SetRow(QuickMergePdfBtn, 1);
+            Grid.SetColumn(QuickMergePdfBtn, 1);
+            Grid.SetRow(QuickSplitPdfBtn, 2);
+            Grid.SetColumn(QuickSplitPdfBtn, 0);
+            Grid.SetRow(QuickCompressPdfBtn, 2);
+            Grid.SetColumn(QuickCompressPdfBtn, 1);
         }
         else
         {
@@ -89,10 +101,32 @@ public sealed partial class HomeTabView : UserControl
             WorkspaceColumnsGrid.ColumnSpacing = 20;
             Grid.SetRow(SideWorkspacePanel, 0);
             Grid.SetColumn(SideWorkspacePanel, 1);
+
+            BatchQuickCol3.Width = new GridLength(1, GridUnitType.Star);
+            Grid.SetRow(QuickPdfToImageBtn, 0);
+            Grid.SetColumn(QuickPdfToImageBtn, 2);
+            Grid.SetRow(QuickMergePdfBtn, 1);
+            Grid.SetColumn(QuickMergePdfBtn, 0);
+            Grid.SetRow(QuickSplitPdfBtn, 1);
+            Grid.SetColumn(QuickSplitPdfBtn, 1);
+            Grid.SetRow(QuickCompressPdfBtn, 1);
+            Grid.SetColumn(QuickCompressPdfBtn, 2);
         }
     }
 
     private void CreatePdfButton_Click(object sender, RoutedEventArgs e) => CreatePdfRequested?.Invoke();
+
+    private void BatchToolsButton_Click(object sender, RoutedEventArgs e) => BatchToolRequested?.Invoke(BatchToolKind.WordToPdf);
+
+    private void QuickBatchTool_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe &&
+            fe.Tag is string tag &&
+            Enum.TryParse<BatchToolKind>(tag, out var tool))
+        {
+            BatchToolRequested?.Invoke(tool);
+        }
+    }
 
     private void FillFormButton_Click(object sender, RoutedEventArgs e) => FillFormRequested?.Invoke();
 

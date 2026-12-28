@@ -393,7 +393,10 @@ public static class PdfExportService
         IReadOnlyList<int>? pageIndices = null,
         string? password = null,
         IProgress<(int Current, int Total)>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool grayscale = false,
+        bool includeAnnotations = true,
+        bool combineIntoSingleImage = false)
     {
         Directory.CreateDirectory(outputDirectory);
         var safeBase = SanitizeBaseName(baseFileName);
@@ -408,6 +411,65 @@ public static class PdfExportService
         var created = new List<string>();
         using var session = await PdfiumDocumentSession.OpenAsync(sourcePdfPath, password, ct);
         var targets = ResolvePageIndices(pageIndices, session.PageCount);
+        if (targets.Count == 0)
+            return created;
+
+        if (combineIntoSingleImage && targets.Count > 1)
+        {
+            var renderedPages = new List<(byte[] Pixels, int Width, int Height)>(targets.Count);
+            var effectiveDpi = dpi;
+            // Cap total stitched vertical pixel height to keep memory and WIC encoders happy
+            var estimatedHeight = targets.Sum(idx => (long)Math.Round(session.Pages[idx].HeightPoints / 72.0 * effectiveDpi));
+            const long maxStitchedHeight = 20000L;
+            if (estimatedHeight > maxStitchedHeight && estimatedHeight > 0)
+                effectiveDpi = Math.Max(48, (int)(effectiveDpi * (double)maxStitchedHeight / estimatedHeight));
+
+            for (var i = 0; i < targets.Count; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                progress?.Report((i + 1, targets.Count));
+                var pageIdx = targets[i];
+                var info = session.Pages[pageIdx];
+                var targetW = Math.Clamp((int)Math.Round(info.WidthPoints / 72.0 * effectiveDpi), 360, 3600);
+
+                using var rendered = await session.RenderPageAsync(
+                    pageIdx,
+                    targetW,
+                    ReadingTheme.Light,
+                    0,
+                    ct,
+                    hideAnnotations: !includeAnnotations);
+                var pixels = rendered.Pixels.ToArray();
+                if (grayscale)
+                    ApplyGrayscaleInPlace(pixels);
+                renderedPages.Add((pixels, rendered.PixelWidth, rendered.PixelHeight));
+            }
+
+            const int gapPx = 8;
+            var outW = renderedPages.Max(p => p.Width);
+            var outH = renderedPages.Sum(p => p.Height) + gapPx * (renderedPages.Count - 1);
+            var stitched = new byte[outW * outH * 4];
+            Array.Fill(stitched, (byte)255); // Clean white backdrop/gutter
+
+            var dstStride = outW * 4;
+            var curY = 0;
+            foreach (var (pixels, w, h) in renderedPages)
+            {
+                var offsetX = (outW - w) / 2;
+                var srcStride = w * 4;
+                for (var row = 0; row < h; row++)
+                {
+                    System.Buffer.BlockCopy(pixels, row * srcStride, stitched, (curY + row) * dstStride + offsetX * 4, srcStride);
+                }
+                curY += h + gapPx;
+            }
+
+            var encoded = await EncodePixelsAsync(stitched, outW, outH, format);
+            var outPath = Path.Combine(outputDirectory, $"{safeBase}{ext}");
+            await File.WriteAllBytesAsync(outPath, encoded, ct);
+            created.Add(outPath);
+            return created;
+        }
 
         for (var i = 0; i < targets.Count; i++)
         {
@@ -417,15 +479,40 @@ public static class PdfExportService
             var info = session.Pages[pageIdx];
             var targetW = Math.Clamp((int)Math.Round(info.WidthPoints / 72.0 * dpi), 360, 3600);
 
-            using var rendered = await session.RenderPageAsync(pageIdx, targetW, ReadingTheme.Light, 0, ct);
-            var encoded = await EncodePixelsAsync(rendered.Pixels.ToArray(), rendered.PixelWidth, rendered.PixelHeight, format);
+            using var rendered = await session.RenderPageAsync(
+                pageIdx,
+                targetW,
+                ReadingTheme.Light,
+                0,
+                ct,
+                hideAnnotations: !includeAnnotations);
+            var pixels = rendered.Pixels.ToArray();
+            if (grayscale)
+                ApplyGrayscaleInPlace(pixels);
+            var encoded = await EncodePixelsAsync(pixels, rendered.PixelWidth, rendered.PixelHeight, format);
 
-            var outPath = Path.Combine(outputDirectory, $"{safeBase}_page{pageIdx + 1}{ext}");
+            var outPath = combineIntoSingleImage
+                ? Path.Combine(outputDirectory, $"{safeBase}{ext}")
+                : Path.Combine(outputDirectory, $"{safeBase}_page{pageIdx + 1}{ext}");
             await File.WriteAllBytesAsync(outPath, encoded, ct);
             created.Add(outPath);
         }
 
         return created;
+    }
+
+    private static void ApplyGrayscaleInPlace(byte[] bgraPixels)
+    {
+        for (var i = 0; i + 3 < bgraPixels.Length; i += 4)
+        {
+            var b = bgraPixels[i];
+            var g = bgraPixels[i + 1];
+            var r = bgraPixels[i + 2];
+            var lum = (byte)((r * 77 + g * 150 + b * 29) >> 8);
+            bgraPixels[i] = lum;
+            bgraPixels[i + 1] = lum;
+            bgraPixels[i + 2] = lum;
+        }
     }
 
     public static Task ConvertPdfToXmlAsync(

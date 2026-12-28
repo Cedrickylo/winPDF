@@ -94,9 +94,11 @@ public static class PdfDocumentEditService
             foreach (var page in doc.Pages)
             {
                 ct.ThrowIfCancellationRequested();
+                var transform = new PdfPageCoordinateTransform(page);
                 using var gfx = XGraphics.FromPdfPage(page, XGraphicsPdfPageOptions.Append);
                 var state = gfx.Save();
-                gfx.TranslateTransform(page.Width.Point * 0.5, page.Height.Point * 0.5);
+                transform.ApplyVisualTransform(gfx);
+                gfx.TranslateTransform(transform.VisualWidth * 0.5, transform.VisualHeight * 0.5);
                 gfx.RotateTransform(options.RotationDegrees);
                 gfx.DrawString(options.Text.Trim(), font, brush, new XPoint(0, 0), XStringFormats.Center);
                 gfx.Restore(state);
@@ -131,9 +133,11 @@ public static class PdfDocumentEditService
                     _ => $"{num} / {options.StartNumber + total - 1}"
                 };
 
+                var transform = new PdfPageCoordinateTransform(page);
                 using var gfx = XGraphics.FromPdfPage(page, XGraphicsPdfPageOptions.Append);
-                var w = page.Width.Point;
-                var h = page.Height.Point;
+                transform.ApplyVisualTransform(gfx);
+                var w = transform.VisualWidth;
+                var h = transform.VisualHeight;
 
                 var (rect, fmt) = options.Position switch
                 {
@@ -169,8 +173,9 @@ public static class PdfDocumentEditService
             {
                 ct.ThrowIfCancellationRequested();
                 var page = doc.Pages[i];
-                var w = page.Width.Point;
-                var h = page.Height.Point;
+                var transform = new PdfPageCoordinateTransform(page);
+                var w = transform.VisualWidth;
+                var h = transform.VisualHeight;
                 var headerRect = new XRect(marginX, marginY, w - marginX * 2, 20);
                 var footerRect = new XRect(marginX, h - marginY - 16, w - marginX * 2, 20);
 
@@ -180,6 +185,7 @@ public static class PdfDocumentEditService
                     .Replace("{date}", DateTime.Now.ToString("yyyy-MM-dd"), StringComparison.OrdinalIgnoreCase);
 
                 using var gfx = XGraphics.FromPdfPage(page, XGraphicsPdfPageOptions.Append);
+                transform.ApplyVisualTransform(gfx);
 
                 if (!string.IsNullOrWhiteSpace(options.HeaderLeft))
                     gfx.DrawString(Expand(options.HeaderLeft), font, brush, headerRect, XStringFormats.TopLeft);
@@ -231,8 +237,7 @@ public static class PdfDocumentEditService
         {
             if (doc.PageCount == 0 || attachmentFileNames.Count == 0) return;
             var targetPage = doc.Pages[Math.Clamp(pageIndex, 0, doc.PageCount - 1)];
-            var pageW = targetPage.Width.Point;
-            var pageH = targetPage.Height.Point;
+            var transform = new PdfPageCoordinateTransform(targetPage);
             var namesDict = ResolveDict(doc.Internals.Catalog.Elements["/Names"]);
             var efTree = ResolveDict(namesDict?.Elements["/EmbeddedFiles"]);
 
@@ -263,15 +268,15 @@ public static class PdfDocumentEditService
 
                 var cx = Math.Clamp(normX + offsetIndex * 0.042, 0.02, 0.94);
                 var cy = Math.Clamp(normY, 0.02, 0.94);
-                var x1 = cx * pageW;
-                var yTop = pageH - (cy * pageH);
-                const double pinPt = 22.0;
-                var yBottom = Math.Max(0, yTop - pinPt);
+                var pinRect = transform.VisualNormalizedRectToPdfRectangle(
+                    new PdfNormalizedRect(cx, cy, 22.0 / transform.VisualWidth, 22.0 / transform.VisualHeight),
+                    minVisualWidthPt: 22.0,
+                    minVisualHeightPt: 22.0);
 
                 var annot = new PdfDictionary(doc);
                 annot.Elements["/Type"] = new PdfName("/Annot");
                 annot.Elements["/Subtype"] = new PdfName("/FileAttachment");
-                annot.Elements["/Rect"] = new PdfRectangle(new XPoint(x1, yBottom), new XPoint(x1 + pinPt, yTop));
+                annot.Elements["/Rect"] = pinRect;
                 annot.Elements["/Name"] = new PdfName("/Paperclip");
                 annot.Elements["/Contents"] = new PdfString($"Attached file: {fileName}", PdfStringEncoding.Unicode);
                 annot.Elements["/T"] = new PdfString(Environment.UserName, PdfStringEncoding.Unicode);
@@ -412,18 +417,13 @@ public static class PdfDocumentEditService
         var fileSpecRef = EmbedFileSpecOnly(doc, attachmentFilePath);
         var fileName = Path.GetFileName(attachmentFilePath);
 
-        var pageW = targetPage.Width.Point;
-        var pageH = targetPage.Height.Point;
-        var x1 = normRect.X * pageW;
-        var yTop = pageH - (normRect.Y * pageH);
-        var w = Math.Max(20.0, normRect.Width * pageW);
-        var h = Math.Max(20.0, normRect.Height * pageH);
-        var yBottom = Math.Max(0, yTop - h);
+        var transform = new PdfPageCoordinateTransform(targetPage);
+        var pinRect = transform.VisualNormalizedRectToPdfRectangle(normRect, minVisualWidthPt: 20.0, minVisualHeightPt: 20.0);
 
         var annot = new PdfDictionary(doc);
         annot.Elements["/Type"] = new PdfName("/Annot");
         annot.Elements["/Subtype"] = new PdfName("/FileAttachment");
-        annot.Elements["/Rect"] = new PdfRectangle(new XPoint(x1, yBottom), new XPoint(x1 + w, yTop));
+        annot.Elements["/Rect"] = pinRect;
         annot.Elements["/Name"] = new PdfName("/Paperclip");
         annot.Elements["/Contents"] = new PdfString($"Attached file: {fileName}", PdfStringEncoding.Unicode);
         annot.Elements["/T"] = new PdfString(Environment.UserName, PdfStringEncoding.Unicode);

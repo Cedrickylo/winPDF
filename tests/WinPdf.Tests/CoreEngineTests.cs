@@ -1520,4 +1520,101 @@ public sealed class CoreEngineTests
         var (minAtCeil, maxAtCeil) = DisplayScaleMath.ComputePinchZoomLimits(320, 120, 320);
         Assert.True(minAtCeil < 1.0f && maxAtCeil > 1.0f);
     }
+
+    [Fact]
+    public async Task ViewportPageCache_CancelledRendersAndConcurrentInvalidation_NeverThrowObjectDisposed()
+    {
+        var pdfPath = CreateSamplePdf(pageCount: 6);
+        try
+        {
+            using var session = await PdfiumDocumentSession.OpenAsync(pdfPath);
+            using var cache = new ViewportPageCache(session, prefetchMargin: 1);
+
+            // 1. Pre-cancelled external token leaves no disposed CTS in _inFlight
+            using (var preCancelled = new CancellationTokenSource())
+            {
+                preCancelled.Cancel();
+                var res = await cache.GetOrRenderAsync(0, 400, ReadingTheme.Light, externalCt: preCancelled.Token);
+                Assert.Null(res);
+            }
+
+            // Previously, InvalidateAll() / Dispose() threw ObjectDisposedException ("The CancellationTokenSource has been disposed.")
+            cache.InvalidateAll();
+
+            // 2. Rapid overlapping renders + concurrent TrimToViewport + InvalidateAll + Dispose must never throw
+            var tasks = new List<Task<RenderedPageBitmap?>>();
+            for (var i = 0; i < 6; i++)
+            {
+                tasks.Add(cache.GetOrRenderAsync(i, 600, ReadingTheme.Light));
+                tasks.Add(cache.GetOrRenderAsync(i, 800, ReadingTheme.Dark));
+            }
+            cache.TrimToViewport(4, 5);
+            cache.InvalidateAll();
+            await Task.WhenAll(tasks);
+
+            // Explicit second Dispose (mirrors SaveToPathAsync releasing oldCache) must remain clean
+            cache.Dispose();
+        }
+        finally
+        {
+            if (File.Exists(pdfPath)) File.Delete(pdfPath);
+        }
+    }
+
+    [Fact]
+    public async Task BatchCoreExtensions_MergeWithPageRanges_AndStitchedGrayscalePdfToImage_AndImageMargins()
+    {
+        var pdfA = CreateSamplePdf(pageCount: 4);
+        var pdfB = CreateSamplePdf(pageCount: 3);
+        var tempDir = Path.Combine(Path.GetTempPath(), $"winpdf_batch_test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            // 1. Merge with per-file page ranges: 2 pages from A + 1 page from B = 3 pages total
+            var mergedPath = Path.Combine(tempDir, "merged_ranges.pdf");
+            await PdfPageOrganizeService.MergePdfsAsync(
+                [
+                    new PdfMergeSource(pdfA, PageIndices: [0, 3]),
+                    new PdfMergeSource(pdfB, PageIndices: [1])
+                ],
+                mergedPath);
+
+            using (var mergedSession = await PdfiumDocumentSession.OpenAsync(mergedPath))
+            {
+                Assert.Equal(3, mergedSession.PageCount);
+            }
+
+            // 2. PDF to single stitched grayscale image
+            var stitched = await PdfExportService.ConvertPdfToImagesAsync(
+                mergedPath,
+                tempDir,
+                "stitched_gray",
+                PdfImageExportFormat.Png,
+                dpi: 96,
+                grayscale: true,
+                includeAnnotations: false,
+                combineIntoSingleImage: true);
+
+            Assert.Single(stitched);
+            Assert.True(File.Exists(stitched[0]));
+
+            // 3. Image to PDF with explicit zero margin vs normal margin
+            var imgPdfNoMargin = Path.Combine(tempDir, "img_nomargin.pdf");
+            var imgPdfMargin = Path.Combine(tempDir, "img_margin.pdf");
+            await PdfImportService.ConvertImagesToPdfAsync([stitched[0]], imgPdfNoMargin, fitToPaperSize: null, marginPoints: 0);
+            await PdfImportService.ConvertImagesToPdfAsync([stitched[0]], imgPdfMargin, fitToPaperSize: null, marginPoints: 36);
+
+            using var sNoMargin = await PdfiumDocumentSession.OpenAsync(imgPdfNoMargin);
+            using var sMargin = await PdfiumDocumentSession.OpenAsync(imgPdfMargin);
+            Assert.True(sMargin.Pages[0].WidthPoints > sNoMargin.Pages[0].WidthPoints + 60);
+            Assert.True(sMargin.Pages[0].HeightPoints > sNoMargin.Pages[0].HeightPoints + 60);
+        }
+        finally
+        {
+            if (File.Exists(pdfA)) File.Delete(pdfA);
+            if (File.Exists(pdfB)) File.Delete(pdfB);
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
 }

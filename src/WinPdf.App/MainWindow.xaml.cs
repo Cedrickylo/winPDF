@@ -97,9 +97,10 @@ public sealed partial class MainWindow : Window
         _homeView.Attach(_homeVm);
         _homeView.OpenFileRequested += () => _ = PickAndOpenFilesAsync();
         _homeView.CreatePdfRequested += () => _ = ShowCreatePdfDialogAsync();
+        _homeView.BatchToolRequested += ShowHomeBatchTools;
         _homeView.FillFormRequested += () => _ = PickAndFillFormAsync();
         _homeView.OrganizePagesRequested += () => _ = ShowHomeOrganizeLauncherAsync();
-        _homeView.ConvertOcrRequested += () => _ = ShowHomeConvertLauncherAsync();
+        _homeView.ConvertOcrRequested += () => ShowHomeBatchTools(BatchToolKind.PdfToWord);
         _homeView.OpenPathRequested += path => _ = OpenFileAsync(path);
         _homeView.OpenSettingsRequested += ShowSettingsView;
         _homeView.RecoverEntryRequested += id => _ = RecoverEntryByIdAsync(id);
@@ -357,9 +358,53 @@ public sealed partial class MainWindow : Window
         SettingsViewHost.Visibility = Visibility.Collapsed;
         HomeViewHost.Visibility = Visibility.Visible;
         HomeViewHost.Opacity = 1.0;
+        _homeView.Visibility = Visibility.Visible;
         SetTabContentPresenterVisible(false);
         Title = "WinPDF";
         UpdateMinimumWindowSize();
+    }
+
+    public void ShowHomeBatchTools(BatchToolKind tool)
+    {
+        foreach (var existing in MainTabView.TabItems.OfType<TabViewItem>())
+        {
+            if (existing.Content is BatchToolsView existingView)
+            {
+                existingView.SelectTool(tool);
+                MainTabView.SelectedItem = existing;
+                SelectDocumentTabVisual();
+                return;
+            }
+        }
+
+        var view = new BatchToolsView();
+        view.SelectTool(tool);
+        var tab = new TabViewItem
+        {
+            Header = "Batch Tools",
+            IconSource = new FontIconSource { Glyph = "\uE8AB" },
+            MinWidth = _isCompactWindow ? 104 : 176,
+            MaxWidth = _isCompactWindow ? 168 : 240,
+            Content = view,
+            Tag = null
+        };
+        WireBatchTabEvents(tab, view);
+        MainTabView.TabItems.Add(tab);
+        MainTabView.SelectedItem = tab;
+        _lastSelectedDocTab = tab;
+        SelectDocumentTabVisual();
+        Title = "Batch Tools — WinPDF";
+    }
+
+    private void WireBatchTabEvents(TabViewItem tab, BatchToolsView view)
+    {
+        ToolTipService.SetToolTip(tab, "Batch Tools — drag out to open in a new window");
+        view.ClearHostHandlers();
+        view.BackToHomeRequested += SelectHomeTab;
+        view.OpenPdfRequested += path => _ = OpenFileAsync(path);
+        view.FillFormRequested += () => _ = PickAndFillFormAsync();
+        tab.PointerPressed -= TabItem_PointerPressed;
+        tab.PointerPressed += TabItem_PointerPressed;
     }
 
     private void SelectDocumentTabVisual()
@@ -442,7 +487,10 @@ public sealed partial class MainWindow : Window
         else ShowSettingsView();
     }
 
-    private void HomeTabButton_Click(object sender, RoutedEventArgs e) => SelectHomeTab();
+    private void HomeTabButton_Click(object sender, RoutedEventArgs e)
+    {
+        SelectHomeTab();
+    }
 
     private void SetTabContentPresenterVisible(bool visible)
     {
@@ -776,6 +824,10 @@ public sealed partial class MainWindow : Window
             tab.Content = freshView;
             WireTabEvents(tab, freshView, docVm);
         }
+        else if (tab.Content is BatchToolsView batchView)
+        {
+            WireBatchTabEvents(tab, batchView);
+        }
 
         tab.MinWidth = _isCompactWindow ? 104 : 176;
         tab.MaxWidth = _isCompactWindow ? 168 : 240;
@@ -967,6 +1019,11 @@ public sealed partial class MainWindow : Window
 
     private async Task RequestCloseTabAsync(TabViewItem tab)
     {
+        if (tab.Content is BatchToolsView { IsRunning: true })
+        {
+            await ShowErrorDialogAsync("Batch in progress", "Cancel or wait for the running batch before closing this tab.");
+            return;
+        }
         if (!await ConfirmCloseTabIfDirtyAsync(tab)) return;
         ForceCloseTab(tab);
     }
@@ -991,6 +1048,8 @@ public sealed partial class MainWindow : Window
     {
         if (tab.Content is DocumentTabView docView)
             docView.Detach();
+        else if (tab.Content is BatchToolsView batchView)
+            batchView.ClearHostHandlers();
         if (tab.Tag is IDisposable disposable)
             disposable.Dispose();
         tab.Content = null;
@@ -1019,6 +1078,12 @@ public sealed partial class MainWindow : Window
             _lastSelectedDocTab = tab;
             SelectDocumentTabVisual();
             Title = $"{doc.Header} — WinPDF";
+        }
+        else if (MainTabView.SelectedItem is TabViewItem batchTab && batchTab.Content is BatchToolsView)
+        {
+            _lastSelectedDocTab = batchTab;
+            SelectDocumentTabVisual();
+            Title = "Batch Tools — WinPDF";
         }
         else if (MainTabView.TabItems.Count == 0 && !_isSettingsOpen)
         {
@@ -1214,8 +1279,18 @@ public sealed partial class MainWindow : Window
 
     private async void RootLayout_Drop(object sender, DragEventArgs e)
     {
-        if (!e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        if (e.Handled || !e.DataView.Contains(StandardDataFormats.StorageItems)) return;
         var items = await e.DataView.GetStorageItemsAsync();
+
+        if (!_isHomeSelected && !_isSettingsOpen &&
+            (MainTabView.SelectedItem as TabViewItem)?.Content is BatchToolsView activeBatch)
+        {
+            var droppedPaths = items.OfType<StorageFile>().Select(f => f.Path).ToArray();
+            if (droppedPaths.Length > 0)
+                await activeBatch.AddFilesFromPathsAsync(droppedPaths);
+            return;
+        }
+
         var pdfs = items
             .OfType<StorageFile>()
             .Where(f => string.Equals(f.FileType, ".pdf", StringComparison.OrdinalIgnoreCase))
@@ -1815,90 +1890,6 @@ public sealed partial class MainWindow : Window
             {
                 await ShowErrorDialogAsync("Merge PDFs failed", ex.Message);
             }
-        }
-    }
-
-    private async Task ShowHomeConvertLauncherAsync()
-    {
-        if (RootLayout.XamlRoot is null) return;
-
-        await _dialogSemaphore.WaitAsync();
-        ContentDialogResult res;
-        try
-        {
-            var dlg = new ContentDialog
-            {
-                Title = "Convert & OCR",
-                Content = "Convert Office documents, RTF, Markdown, text, or images into a PDF offline, or open a PDF to export to Word, Excel, PowerPoint, RTF, XML, HTML, images, or run Windows OCR.",
-                PrimaryButtonText = "Convert files to PDF...",
-                SecondaryButtonText = "Open PDF to convert / OCR...",
-                CloseButtonText = "Cancel",
-                DefaultButton = ContentDialogButton.Primary,
-                XamlRoot = RootLayout.XamlRoot,
-                RequestedTheme = SystemEffectsService.EffectiveTheme
-            };
-            res = await dlg.ShowAsync();
-        }
-        finally
-        {
-            _dialogSemaphore.Release();
-        }
-
-        if (res == ContentDialogResult.Primary)
-        {
-            var picker = new FileOpenPicker
-            {
-                ViewMode = PickerViewMode.List,
-                SuggestedStartLocation = PickerLocationId.DocumentsLibrary
-            };
-            foreach (var ext in PdfImportService.SupportedImportExtensions)
-                picker.FileTypeFilter.Add(ext);
-            InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
-            var files = await picker.PickMultipleFilesAsync();
-            if (files is null || files.Count == 0) return;
-
-            try
-            {
-                var imagePaths = files.Where(f => PdfImportService.IsImageExtension(Path.GetExtension(f.Path))).Select(f => f.Path).ToList();
-                var docPaths = files.Where(f => !PdfImportService.IsImageExtension(Path.GetExtension(f.Path))).Select(f => f.Path).ToList();
-
-                if (imagePaths.Count > 0)
-                {
-                    var outDraft = Path.Combine(PdfCreatorService.DraftCacheDirectory, $"imgpdf_{Guid.NewGuid():N}.pdf");
-                    await PdfImportService.ConvertImagesToPdfAsync(imagePaths, outDraft);
-                    var title = imagePaths.Count == 1
-                        ? $"{Path.GetFileNameWithoutExtension(imagePaths[0])}.pdf"
-                        : $"{Path.GetFileNameWithoutExtension(imagePaths[0])}_images.pdf";
-                    await OpenDraftFileAsync(outDraft, title);
-                }
-
-                foreach (var docPath in docPaths)
-                {
-                    var outDraft = Path.Combine(PdfCreatorService.DraftCacheDirectory, $"imp_{Guid.NewGuid():N}.pdf");
-                    await PdfImportService.ConvertFileToPdfAsync(docPath, outDraft);
-                    await OpenDraftFileAsync(outDraft, $"{Path.GetFileNameWithoutExtension(docPath)}.pdf");
-                }
-            }
-            catch (Exception ex)
-            {
-                await ShowErrorDialogAsync("Convert to PDF failed", ex.Message);
-            }
-        }
-        else if (res == ContentDialogResult.Secondary)
-        {
-            var picker = new FileOpenPicker
-            {
-                ViewMode = PickerViewMode.List,
-                SuggestedStartLocation = PickerLocationId.DocumentsLibrary
-            };
-            picker.FileTypeFilter.Add(".pdf");
-            InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
-            var file = await picker.PickSingleFileAsync();
-            if (file is null) return;
-
-            await OpenFileAsync(file.Path);
-            if ((MainTabView.SelectedItem as TabViewItem)?.Content is DocumentTabView docView)
-                docView.SwitchToMode(AppWorkspaceMode.Convert);
         }
     }
 

@@ -20,6 +20,13 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
     private List<RecoveryFormFieldValue>? _pendingRecoveredFormValues;
     private DateTimeOffset _recoveryCreatedUtc = DateTimeOffset.UtcNow;
     private bool _suppressDirtyTracking;
+    private IReadOnlyDictionary<int, IReadOnlySet<int>> _loadedAnnotIndices = new Dictionary<int, IReadOnlySet<int>>();
+
+    /// <summary>Annotation indices (per page) already in the PDF that are loaded as editable items and rewritten on save.</summary>
+    public IReadOnlyDictionary<int, IReadOnlySet<int>> ReplaceAnnotIndices => _loadedAnnotIndices;
+
+    /// <summary>When saved PDF annotations are shown as editable overlays, PDFium must not also paint them.</summary>
+    public bool RenderWithoutPdfAnnotations => AnnotationsStore.HasPdfBackedItems;
     private bool _disposed;
     private const int MaxDocumentUndoDepth = 15;
 
@@ -299,7 +306,13 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
     {
         Annotations.Clear();
         foreach (var existing in _existingPdfAnnotations)
+        {
+            if (existing.AnnotIndex >= 0 &&
+                _loadedAnnotIndices.TryGetValue(existing.PageIndex, out var loadedSet) &&
+                loadedSet.Contains(existing.AnnotIndex))
+                continue;
             Annotations.Add(existing);
+        }
 
         foreach (var item in AnnotationsStore.Items)
             Annotations.Add(item.ToSummary());
@@ -642,7 +655,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
     public async Task<string> PrepareCurrentPdfForExportAsync(CancellationToken ct = default)
     {
         var sourcePath = Session.Info.FilePath;
-        if (AnnotationsStore.Count == 0 && FormFields.Count == 0 && PendingComments.Count == 0)
+        if (!AnnotationsStore.HasUserEdits && FormFields.Count == 0 && PendingComments.Count == 0)
             return sourcePath;
 
         var staged = Path.Combine(PdfCreatorService.DraftCacheDirectory, $"export_{Guid.NewGuid():N}.pdf");
@@ -654,7 +667,8 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
             PendingComments.ToList(),
             flatten: false,
             ct,
-            DocumentPassword);
+            DocumentPassword,
+            replaceAnnotIndicesByPage: _loadedAnnotIndices);
         _tempCacheFiles.Add(staged);
         return staged;
     }
@@ -668,7 +682,8 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         {
             var baked = Path.Combine(cacheDir, $"stage_{Guid.NewGuid():N}.pdf");
             await PdfAnnotationSaver.SaveAsync(
-                stageIn, baked, AnnotationsStore.Items.ToList(), FormFields.ToList(), PendingComments.ToList(), flatten: false, password: DocumentPassword);
+                stageIn, baked, AnnotationsStore.Items.ToList(), FormFields.ToList(), PendingComments.ToList(), flatten: false, password: DocumentPassword,
+                replaceAnnotIndicesByPage: _loadedAnnotIndices);
             _tempCacheFiles.Add(baked);
             stageIn = baked;
         }
@@ -872,7 +887,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         var isSameFile = string.Equals(fullSrc, fullDst, StringComparison.OrdinalIgnoreCase);
 
         // If saving in-place on an already clean document with no edits, still confirm cleanly without rewriting
-        if (!flatten && isSameFile && !HasUnsavedChanges && AnnotationsStore.Count == 0 && PendingComments.Count == 0 && !HasBakedDocumentEdits)
+        if (!flatten && isSameFile && !HasUnsavedChanges && !AnnotationsStore.HasUserEdits && PendingComments.Count == 0 && !HasBakedDocumentEdits)
         {
             CancelAndDeleteRecovery();
             if (!PdfCreatorService.IsInternalDraftPath(fullDst))
@@ -904,7 +919,8 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
                 flatten,
                 ct,
                 DocumentPassword,
-                beforeReplace);
+                beforeReplace,
+                replaceAnnotIndicesByPage: _loadedAnnotIndices);
         }
         catch
         {
@@ -1055,14 +1071,13 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
     public void ScheduleRecoverySnapshot(bool immediate = false, bool forceBasePdf = false)
     {
         if (_disposed) return;
-        if (!HasUnsavedChanges && AnnotationsStore.Count == 0 && PendingComments.Count == 0 && !HasBakedDocumentEdits)
+        if (!HasUnsavedChanges && !AnnotationsStore.HasUserEdits && PendingComments.Count == 0 && !HasBakedDocumentEdits)
             return;
 
         CancellationToken token;
         lock (_recoverySync)
         {
-            _recoveryDebounceCts?.Cancel();
-            _recoveryDebounceCts?.Dispose();
+            CancelAndDisposeCts(ref _recoveryDebounceCts);
             _recoveryDebounceCts = new CancellationTokenSource();
             token = _recoveryDebounceCts.Token;
         }
@@ -1092,12 +1107,12 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
     public void FlushRecoverySnapshotSync()
     {
         if (_disposed) return;
-        if (!HasUnsavedChanges && AnnotationsStore.Count == 0 && PendingComments.Count == 0 && !HasBakedDocumentEdits)
+        if (!HasUnsavedChanges && !AnnotationsStore.HasUserEdits && PendingComments.Count == 0 && !HasBakedDocumentEdits)
             return;
 
         lock (_recoverySync)
         {
-            _recoveryDebounceCts?.Cancel();
+            CancelAndDisposeCts(ref _recoveryDebounceCts);
         }
 
         try
@@ -1114,9 +1129,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
     {
         lock (_recoverySync)
         {
-            _recoveryDebounceCts?.Cancel();
-            _recoveryDebounceCts?.Dispose();
-            _recoveryDebounceCts = null;
+            CancelAndDisposeCts(ref _recoveryDebounceCts);
         }
         RecoveryStore.Delete(RecoveryId);
     }
@@ -1147,7 +1160,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
             CreatedUtc = _recoveryCreatedUtc,
             LastUpdatedUtc = DateTimeOffset.UtcNow,
             OwnerProcessId = Environment.ProcessId,
-            Annotations = AnnotationsStore.Items.ToList(),
+            Annotations = AnnotationsStore.UserEditItems.ToList(),
             FormFieldValues = formValues,
             PendingComments = PendingComments.ToList()
         };
@@ -1250,8 +1263,23 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
             var bookmarksTask = Session.GetBookmarksAsync();
             var annotsTask = Session.GetAnnotationsAsync();
             var formsTask = PdfFormAndCommentService.LoadFormFieldsAsync(Session.Info.FilePath, DocumentPassword);
-            await Task.WhenAll(bookmarksTask, annotsTask, formsTask);
+            var editableTask = PdfEditableAnnotationService.LoadEditableAnnotationsAsync(Session.Info.FilePath, DocumentPassword, _tempCacheFiles);
+            await Task.WhenAll(bookmarksTask, annotsTask, formsTask, editableTask);
             if (_disposed) return;
+
+            _loadedAnnotIndices = editableTask.Result.LoadedAnnotIndicesByPage
+                .ToDictionary(kv => kv.Key, kv => (IReadOnlySet<int>)kv.Value);
+            _suppressDirtyTracking = true;
+            try
+            {
+                AnnotationsStore.LoadFromPdfSilent(editableTask.Result.Items);
+            }
+            finally
+            {
+                _suppressDirtyTracking = false;
+            }
+            Cache.InvalidateAll();
+            VisualOptionsChanged?.Invoke();
 
             Bookmarks.Clear();
             foreach (var n in bookmarksTask.Result)
@@ -1373,8 +1401,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
 
     public async Task ExecuteSearchAsync()
     {
-        _searchCts?.Cancel();
-        _searchCts?.Dispose();
+        CancelAndDisposeCts(ref _searchCts);
         _searchCts = new CancellationTokenSource();
         var ct = _searchCts.Token;
 
@@ -1446,11 +1473,19 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
 
     public void ClearSearch()
     {
-        _searchCts?.Cancel();
+        CancelAndDisposeCts(ref _searchCts);
         SearchMatches.Clear();
         ActiveSearchMatchIndex = -1;
         OnPropertyChanged(nameof(SearchStatusText));
         VisualOptionsChanged?.Invoke();
+    }
+
+    private static void CancelAndDisposeCts(ref CancellationTokenSource? cts)
+    {
+        var current = Interlocked.Exchange(ref cts, null);
+        if (current is null) return;
+        try { current.Cancel(); } catch (ObjectDisposedException) { }
+        current.Dispose();
     }
 
     public override void Dispose()
@@ -1469,13 +1504,10 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
 
         _disposed = true;
         AnnotationsStore.Changed -= OnAnnotationStoreChanged;
-        _searchCts?.Cancel();
-        _searchCts?.Dispose();
+        CancelAndDisposeCts(ref _searchCts);
         lock (_recoverySync)
         {
-            _recoveryDebounceCts?.Cancel();
-            _recoveryDebounceCts?.Dispose();
-            _recoveryDebounceCts = null;
+            CancelAndDisposeCts(ref _recoveryDebounceCts);
         }
         Cache.Dispose();
         Session.Dispose();

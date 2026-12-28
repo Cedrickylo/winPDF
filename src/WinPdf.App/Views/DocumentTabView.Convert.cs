@@ -80,9 +80,34 @@ public sealed partial class DocumentTabView
 
     private async void ConvertToWord_Click(object sender, RoutedEventArgs e)
     {
-        if (_vm is null || _convertBusy) return;
+        if (_vm is null || XamlRoot is null || _convertBusy) return;
         var window = App.FindWindowForContent(this);
         if (window is null) return;
+
+        var rangeBox = new TextBox
+        {
+            Header = $"Pages (blank = all 1–{_vm.PageCount})",
+            PlaceholderText = "All pages, or e.g. 1, 3-5"
+        };
+        var ocrCheck = new CheckBox
+        {
+            Content = "Use Windows OCR for scanned pages",
+            IsChecked = UseOcrFallback
+        };
+        var panel = new StackPanel { Spacing = 10, MinWidth = 320 };
+        panel.Children.Add(rangeBox);
+        panel.Children.Add(ocrCheck);
+        var optDlg = new ContentDialog
+        {
+            Title = "Convert PDF to Word",
+            Content = panel,
+            PrimaryButtonText = "Save as...",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot,
+            RequestedTheme = SystemEffectsService.EffectiveTheme
+        };
+        if (await optDlg.ShowAsync() != ContentDialogResult.Primary) return;
 
         var picker = new FileSavePicker
         {
@@ -97,11 +122,13 @@ public sealed partial class DocumentTabView
         SetConvertBusy(true, "Converting to Word (.docx)...");
         try
         {
+            var indices = PdfPageOrganizeService.ParsePageRange(rangeBox.Text, _vm.PageCount);
             var effectiveSrc = await _vm.PrepareCurrentPdfForExportAsync();
             await PdfExportService.ConvertPdfToDocxAsync(
                 effectiveSrc,
                 dest.Path,
-                useOcrFallback: UseOcrFallback,
+                pageIndices: indices,
+                useOcrFallback: ocrCheck.IsChecked == true,
                 ocrLanguageTag: SelectedOcrLanguageTag,
                 password: _vm.DocumentPassword,
                 progress: CreateConvertProgress("Converting to Word"));
@@ -117,9 +144,34 @@ public sealed partial class DocumentTabView
 
     private async void ConvertToExcel_Click(object sender, RoutedEventArgs e)
     {
-        if (_vm is null || _convertBusy) return;
+        if (_vm is null || XamlRoot is null || _convertBusy) return;
         var window = App.FindWindowForContent(this);
         if (window is null) return;
+
+        var rangeBox = new TextBox
+        {
+            Header = $"Pages (blank = all 1–{_vm.PageCount})",
+            PlaceholderText = "All pages, or e.g. 1, 3-5"
+        };
+        var ocrCheck = new CheckBox
+        {
+            Content = "Use Windows OCR for scanned pages",
+            IsChecked = UseOcrFallback
+        };
+        var panel = new StackPanel { Spacing = 10, MinWidth = 320 };
+        panel.Children.Add(rangeBox);
+        panel.Children.Add(ocrCheck);
+        var optDlg = new ContentDialog
+        {
+            Title = "Convert PDF to Excel",
+            Content = panel,
+            PrimaryButtonText = "Save as...",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot,
+            RequestedTheme = SystemEffectsService.EffectiveTheme
+        };
+        if (await optDlg.ShowAsync() != ContentDialogResult.Primary) return;
 
         var picker = new FileSavePicker
         {
@@ -134,11 +186,13 @@ public sealed partial class DocumentTabView
         SetConvertBusy(true, "Converting to Excel (.xlsx)...");
         try
         {
+            var indices = PdfPageOrganizeService.ParsePageRange(rangeBox.Text, _vm.PageCount);
             var effectiveSrc = await _vm.PrepareCurrentPdfForExportAsync();
             await PdfExportService.ConvertPdfToXlsxAsync(
                 effectiveSrc,
                 dest.Path,
-                useOcrFallback: UseOcrFallback,
+                pageIndices: indices,
+                useOcrFallback: ocrCheck.IsChecked == true,
                 ocrLanguageTag: SelectedOcrLanguageTag,
                 password: _vm.DocumentPassword,
                 progress: CreateConvertProgress("Converting to Excel"));
@@ -154,9 +208,33 @@ public sealed partial class DocumentTabView
 
     private async void ConvertToPowerPoint_Click(object sender, RoutedEventArgs e)
     {
-        if (_vm is null || _convertBusy) return;
+        if (_vm is null || XamlRoot is null || _convertBusy) return;
         var window = App.FindWindowForContent(this);
         if (window is null) return;
+
+        var dpiCombo = new ComboBox { Header = "Slide resolution", HorizontalAlignment = HorizontalAlignment.Stretch, SelectedIndex = 1 };
+        dpiCombo.Items.Add("100 DPI (Smaller)");
+        dpiCombo.Items.Add("150 DPI (Standard)");
+        dpiCombo.Items.Add("200 DPI (High quality)");
+        var rangeBox = new TextBox
+        {
+            Header = $"Pages (blank = all 1–{_vm.PageCount})",
+            PlaceholderText = "All pages, or e.g. 1, 3-5"
+        };
+        var panel = new StackPanel { Spacing = 10, MinWidth = 320 };
+        panel.Children.Add(dpiCombo);
+        panel.Children.Add(rangeBox);
+        var optDlg = new ContentDialog
+        {
+            Title = "Convert PDF to PowerPoint",
+            Content = panel,
+            PrimaryButtonText = "Save as...",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot,
+            RequestedTheme = SystemEffectsService.EffectiveTheme
+        };
+        if (await optDlg.ShowAsync() != ContentDialogResult.Primary) return;
 
         var picker = new FileSavePicker
         {
@@ -168,14 +246,17 @@ public sealed partial class DocumentTabView
         var dest = await picker.PickSaveFileAsync();
         if (dest is null) return;
 
+        var dpi = dpiCombo.SelectedIndex switch { 0 => 100, 2 => 200, _ => 150 };
         SetConvertBusy(true, "Converting to PowerPoint (.pptx)...");
         try
         {
+            var indices = PdfPageOrganizeService.ParsePageRange(rangeBox.Text, _vm.PageCount);
             var effectiveSrc = await _vm.PrepareCurrentPdfForExportAsync();
             await PdfExportService.ConvertPdfToPptxAsync(
                 effectiveSrc,
                 dest.Path,
-                dpi: 150,
+                pageIndices: indices,
+                dpi: dpi,
                 password: _vm.DocumentPassword,
                 progress: CreateConvertProgress("Rendering slides"));
             SetConvertBusy(false);
@@ -188,13 +269,22 @@ public sealed partial class DocumentTabView
         }
     }
 
-    private async void ConvertToImages_Click(object sender, RoutedEventArgs e)
+    private async void ConvertToPng_Click(object sender, RoutedEventArgs e) =>
+        await ConvertToImagesWithPresetAsync(PdfImageExportFormat.Png);
+
+    private async void ConvertToJpeg_Click(object sender, RoutedEventArgs e) =>
+        await ConvertToImagesWithPresetAsync(PdfImageExportFormat.Jpeg);
+
+    private async void ConvertToImages_Click(object sender, RoutedEventArgs e) =>
+        await ConvertToImagesWithPresetAsync(PdfImageExportFormat.Png);
+
+    private async Task ConvertToImagesWithPresetAsync(PdfImageExportFormat defaultFormat)
     {
         if (_vm is null || XamlRoot is null || _convertBusy) return;
         var window = App.FindWindowForContent(this);
         if (window is null) return;
 
-        var fmtCombo = new ComboBox { Header = "Image format", HorizontalAlignment = HorizontalAlignment.Stretch, SelectedIndex = 0 };
+        var fmtCombo = new ComboBox { Header = "Image format", HorizontalAlignment = HorizontalAlignment.Stretch, SelectedIndex = (int)defaultFormat };
         fmtCombo.Items.Add("PNG (Lossless)");
         fmtCombo.Items.Add("JPEG (Smaller size)");
         fmtCombo.Items.Add("BMP");
@@ -206,6 +296,20 @@ public sealed partial class DocumentTabView
         dpiCombo.Items.Add("200 DPI (High)");
         dpiCombo.Items.Add("300 DPI (Print quality)");
 
+        var layoutCombo = new ComboBox { Header = "Layout", HorizontalAlignment = HorizontalAlignment.Stretch, SelectedIndex = 0 };
+        layoutCombo.Items.Add("One image per page");
+        layoutCombo.Items.Add("All pages in one image");
+
+        var colorCombo = new ComboBox { Header = "Color", HorizontalAlignment = HorizontalAlignment.Stretch, SelectedIndex = 0 };
+        colorCombo.Items.Add("Color");
+        colorCombo.Items.Add("Grayscale");
+
+        var includeAnnotsCheck = new CheckBox
+        {
+            Content = "Include annotations & comments",
+            IsChecked = true
+        };
+
         var rangeBox = new TextBox
         {
             Header = $"Pages (blank = all 1–{_vm.PageCount})",
@@ -215,6 +319,9 @@ public sealed partial class DocumentTabView
         var panel = new StackPanel { Spacing = 10, MinWidth = 340 };
         panel.Children.Add(fmtCombo);
         panel.Children.Add(dpiCombo);
+        panel.Children.Add(layoutCombo);
+        panel.Children.Add(colorCombo);
+        panel.Children.Add(includeAnnotsCheck);
         panel.Children.Add(rangeBox);
 
         var dlg = new ContentDialog
@@ -238,6 +345,9 @@ public sealed partial class DocumentTabView
 
         var format = (PdfImageExportFormat)Math.Clamp(fmtCombo.SelectedIndex, 0, 3);
         var dpi = dpiCombo.SelectedIndex switch { 0 => 100, 2 => 200, 3 => 300, _ => 150 };
+        var combineIntoSingle = layoutCombo.SelectedIndex == 1;
+        var grayscale = colorCombo.SelectedIndex == 1;
+        var includeAnnots = includeAnnotsCheck.IsChecked == true;
 
         SetConvertBusy(true, "Exporting images...");
         try
@@ -252,7 +362,10 @@ public sealed partial class DocumentTabView
                 dpi,
                 indices,
                 _vm.DocumentPassword,
-                CreateConvertProgress("Exporting images"));
+                CreateConvertProgress("Exporting images"),
+                grayscale: grayscale,
+                includeAnnotations: includeAnnots,
+                combineIntoSingleImage: combineIntoSingle);
             SetConvertBusy(false);
 
             var done = new ContentDialog
@@ -299,9 +412,34 @@ public sealed partial class DocumentTabView
         string busyText,
         string doneTitle)
     {
-        if (_vm is null || _convertBusy) return;
+        if (_vm is null || XamlRoot is null || _convertBusy) return;
         var window = App.FindWindowForContent(this);
         if (window is null) return;
+
+        var rangeBox = new TextBox
+        {
+            Header = $"Pages (blank = all 1–{_vm.PageCount})",
+            PlaceholderText = "All pages, or e.g. 1, 3-5"
+        };
+        var ocrCheck = new CheckBox
+        {
+            Content = "Use Windows OCR for scanned pages",
+            IsChecked = UseOcrFallback
+        };
+        var panel = new StackPanel { Spacing = 10, MinWidth = 320 };
+        panel.Children.Add(rangeBox);
+        panel.Children.Add(ocrCheck);
+        var optDlg = new ContentDialog
+        {
+            Title = $"Export PDF to {extension.TrimStart('.').ToUpperInvariant()}",
+            Content = panel,
+            PrimaryButtonText = "Save as...",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot,
+            RequestedTheme = SystemEffectsService.EffectiveTheme
+        };
+        if (await optDlg.ShowAsync() != ContentDialogResult.Primary) return;
 
         var picker = new FileSavePicker
         {
@@ -316,12 +454,14 @@ public sealed partial class DocumentTabView
         SetConvertBusy(true, busyText);
         try
         {
+            var indices = PdfPageOrganizeService.ParsePageRange(rangeBox.Text, _vm.PageCount);
             var effectiveSrc = await _vm.PrepareCurrentPdfForExportAsync();
             await PdfExportService.ConvertPdfToTextFileAsync(
                 effectiveSrc,
                 dest.Path,
                 format,
-                useOcrFallback: UseOcrFallback,
+                pageIndices: indices,
+                useOcrFallback: ocrCheck.IsChecked == true,
                 ocrLanguageTag: SelectedOcrLanguageTag,
                 password: _vm.DocumentPassword,
                 progress: CreateConvertProgress($"Exporting {extension}"));
@@ -659,7 +799,7 @@ public sealed partial class DocumentTabView
 
     private async void ConvertFilesToPdf_Click(object sender, RoutedEventArgs e)
     {
-        if (_convertBusy) return;
+        if (_convertBusy || XamlRoot is null) return;
         var window = App.FindWindowForContent(this);
         if (window is null) return;
 
@@ -675,26 +815,83 @@ public sealed partial class DocumentTabView
         var files = await picker.PickMultipleFilesAsync();
         if (files is null || files.Count == 0) return;
 
+        var imagePaths = files.Where(f => PdfImportService.IsImageExtension(Path.GetExtension(f.Path))).Select(f => f.Path).ToList();
+        var docPaths = files.Where(f => !PdfImportService.IsImageExtension(Path.GetExtension(f.Path))).Select(f => f.Path).ToList();
+
+        var sizeCombo = new ComboBox { Header = "Page size", HorizontalAlignment = HorizontalAlignment.Stretch, SelectedIndex = imagePaths.Count > 0 ? 0 : 1 };
+        sizeCombo.Items.Add("Match source (images)");
+        sizeCombo.Items.Add("Letter (8.5 × 11 in)");
+        sizeCombo.Items.Add("A4 (210 × 297 mm)");
+        sizeCombo.Items.Add("Legal (8.5 × 14 in)");
+
+        var marginCombo = new ComboBox { Header = "Image margin", HorizontalAlignment = HorizontalAlignment.Stretch, SelectedIndex = 0, Visibility = imagePaths.Count > 0 ? Visibility.Visible : Visibility.Collapsed };
+        marginCombo.Items.Add("No margin");
+        marginCombo.Items.Add("Small margin");
+        marginCombo.Items.Add("Normal margin");
+
+        var combineImagesCheck = new CheckBox
+        {
+            Content = "Combine images into one PDF",
+            IsChecked = true,
+            Visibility = imagePaths.Count > 1 ? Visibility.Visible : Visibility.Collapsed
+        };
+
+        var panel = new StackPanel { Spacing = 10, MinWidth = 320 };
+        panel.Children.Add(sizeCombo);
+        panel.Children.Add(marginCombo);
+        panel.Children.Add(combineImagesCheck);
+
+        var optDlg = new ContentDialog
+        {
+            Title = "Convert files to PDF",
+            Content = panel,
+            PrimaryButtonText = "Convert",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot,
+            RequestedTheme = SystemEffectsService.EffectiveTheme
+        };
+        if (await optDlg.ShowAsync() != ContentDialogResult.Primary) return;
+
+        PdfPaperSizePreset? imgPaperSize = sizeCombo.SelectedIndex switch
+        {
+            1 => PdfPaperSizePreset.Letter,
+            2 => PdfPaperSizePreset.A4,
+            3 => PdfPaperSizePreset.Legal,
+            _ => null
+        };
+        var docPaperSize = imgPaperSize ?? PdfPaperSizePreset.Letter;
+        var marginPt = marginCombo.SelectedIndex switch { 1 => 18.0, 2 => 36.0, _ => 0.0 };
+
         SetConvertBusy(true, "Converting to PDF...");
         try
         {
-            var imagePaths = files.Where(f => PdfImportService.IsImageExtension(Path.GetExtension(f.Path))).Select(f => f.Path).ToList();
-            var docPaths = files.Where(f => !PdfImportService.IsImageExtension(Path.GetExtension(f.Path))).Select(f => f.Path).ToList();
-
             if (imagePaths.Count > 0)
             {
-                var outDraft = Path.Combine(PdfCreatorService.DraftCacheDirectory, $"imgpdf_{Guid.NewGuid():N}.pdf");
-                await PdfImportService.ConvertImagesToPdfAsync(imagePaths, outDraft);
-                var title = imagePaths.Count == 1
-                    ? $"{Path.GetFileNameWithoutExtension(imagePaths[0])}.pdf"
-                    : $"{Path.GetFileNameWithoutExtension(imagePaths[0])}_images.pdf";
-                OpenDraftRequested?.Invoke(outDraft, title);
+                if (combineImagesCheck.IsChecked == true || imagePaths.Count == 1)
+                {
+                    var outDraft = Path.Combine(PdfCreatorService.DraftCacheDirectory, $"imgpdf_{Guid.NewGuid():N}.pdf");
+                    await PdfImportService.ConvertImagesToPdfAsync(imagePaths, outDraft, imgPaperSize, marginPoints: marginPt);
+                    var title = imagePaths.Count == 1
+                        ? $"{Path.GetFileNameWithoutExtension(imagePaths[0])}.pdf"
+                        : $"{Path.GetFileNameWithoutExtension(imagePaths[0])}_images.pdf";
+                    OpenDraftRequested?.Invoke(outDraft, title);
+                }
+                else
+                {
+                    foreach (var imgPath in imagePaths)
+                    {
+                        var outDraft = Path.Combine(PdfCreatorService.DraftCacheDirectory, $"imgpdf_{Guid.NewGuid():N}.pdf");
+                        await PdfImportService.ConvertImagesToPdfAsync(new[] { imgPath }, outDraft, imgPaperSize, marginPoints: marginPt);
+                        OpenDraftRequested?.Invoke(outDraft, $"{Path.GetFileNameWithoutExtension(imgPath)}.pdf");
+                    }
+                }
             }
 
             foreach (var docPath in docPaths)
             {
                 var outDraft = Path.Combine(PdfCreatorService.DraftCacheDirectory, $"imp_{Guid.NewGuid():N}.pdf");
-                await PdfImportService.ConvertFileToPdfAsync(docPath, outDraft);
+                await PdfImportService.ConvertFileToPdfAsync(docPath, outDraft, docPaperSize);
                 OpenDraftRequested?.Invoke(outDraft, $"{Path.GetFileNameWithoutExtension(docPath)}.pdf");
             }
 

@@ -47,14 +47,21 @@ public sealed class ViewportPageCache : IDisposable
                 }
             }
 
+            List<CancellationTokenSource>? toCancel = null;
             foreach (var key in _inFlight.Keys.ToArray())
             {
                 if (key < minKeep || key > maxKeep)
                 {
-                    _inFlight[key].Cancel();
-                    _inFlight[key].Dispose();
+                    toCancel ??= [];
+                    toCancel.Add(_inFlight[key]);
                     _inFlight.Remove(key);
                 }
+            }
+
+            if (toCancel is not null)
+            {
+                foreach (var cts in toCancel)
+                    TryCancel(cts);
             }
         }
 
@@ -106,29 +113,35 @@ public sealed class ViewportPageCache : IDisposable
             return hit;
 
         CancellationTokenSource linkedCts;
+        CancellationToken linkedToken;
+        CancellationTokenSource? replacedCts = null;
         lock (_gate)
         {
             if (_disposed) return null;
 
             if (_inFlight.TryGetValue(pageIndex, out var oldCts))
             {
-                oldCts.Cancel();
-                oldCts.Dispose();
+                replacedCts = oldCts;
+                _inFlight.Remove(pageIndex);
             }
 
             linkedCts = CancellationTokenSource.CreateLinkedTokenSource(externalCt);
+            linkedToken = linkedCts.Token;
             _inFlight[pageIndex] = linkedCts;
         }
+
+        if (replacedCts is not null)
+            TryCancel(replacedCts);
 
         try
         {
             var rendered = await _session
-                .RenderPageAsync(pageIndex, targetWidthPx, theme, rotationSteps, linkedCts.Token, palette, cropMargins, hideAnnotations)
+                .RenderPageAsync(pageIndex, targetWidthPx, theme, rotationSteps, linkedToken, palette, cropMargins, hideAnnotations)
                 .ConfigureAwait(false);
 
             lock (_gate)
             {
-                if (_disposed || linkedCts.IsCancellationRequested)
+                if (_disposed || linkedToken.IsCancellationRequested)
                 {
                     rendered.Dispose();
                     return null;
@@ -152,21 +165,30 @@ public sealed class ViewportPageCache : IDisposable
         {
             return null;
         }
+        catch (ObjectDisposedException)
+        {
+            return null;
+        }
         finally
         {
+            lock (_gate)
+            {
+                if (_inFlight.TryGetValue(pageIndex, out var active) && ReferenceEquals(active, linkedCts))
+                {
+                    _inFlight.Remove(pageIndex);
+                }
+            }
+
             linkedCts.Dispose();
         }
     }
 
     public void InvalidateAll()
     {
+        CancellationTokenSource[] toCancel;
         lock (_gate)
         {
-            foreach (var cts in _inFlight.Values)
-            {
-                cts.Cancel();
-                cts.Dispose();
-            }
+            toCancel = _inFlight.Values.ToArray();
             _inFlight.Clear();
 
             foreach (var bmp in _cached.Values)
@@ -174,6 +196,20 @@ public sealed class ViewportPageCache : IDisposable
                 bmp.Dispose();
             }
             _cached.Clear();
+        }
+
+        foreach (var cts in toCancel)
+            TryCancel(cts);
+    }
+
+    private static void TryCancel(CancellationTokenSource cts)
+    {
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
         }
     }
 

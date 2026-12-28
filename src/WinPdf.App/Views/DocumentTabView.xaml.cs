@@ -353,6 +353,8 @@ public sealed partial class DocumentTabView : UserControl
         Viewport.TextBoxSpotClicked += Viewport_TextBoxSpotClicked;
         Viewport.AddTextSpotClicked -= Viewport_AddTextSpotClicked;
         Viewport.AddTextSpotClicked += Viewport_AddTextSpotClicked;
+        Viewport.ExistingTextLineClicked -= Viewport_ExistingTextLineClicked;
+        Viewport.ExistingTextLineClicked += Viewport_ExistingTextLineClicked;
         Viewport.ImageRectDragged -= Viewport_ImageRectDragged;
         Viewport.ImageRectDragged += Viewport_ImageRectDragged;
         Viewport.LinkRectDragged -= Viewport_LinkRectDragged;
@@ -395,6 +397,7 @@ public sealed partial class DocumentTabView : UserControl
         Viewport.CommentSpotClicked -= Viewport_CommentSpotClicked;
         Viewport.TextBoxSpotClicked -= Viewport_TextBoxSpotClicked;
         Viewport.AddTextSpotClicked -= Viewport_AddTextSpotClicked;
+        Viewport.ExistingTextLineClicked -= Viewport_ExistingTextLineClicked;
         Viewport.ImageRectDragged -= Viewport_ImageRectDragged;
         Viewport.LinkRectDragged -= Viewport_LinkRectDragged;
         Viewport.StampSpotClicked -= Viewport_StampSpotClicked;
@@ -2802,6 +2805,49 @@ public sealed partial class DocumentTabView : UserControl
         if (await dlg.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(input.Text))
         {
             _vm.AddDirectText(pageIndex, rect, input.Text);
+        }
+    }
+
+    private async void Viewport_ExistingTextLineClicked(int pageIndex, PdfNormalizedRect bounds, string existingText, double estimatedFontSize)
+    {
+        if (_vm is null || XamlRoot is null) return;
+        var input = new TextBox
+        {
+            Header = $"Edit text on page {pageIndex + 1}",
+            Text = existingText,
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            Height = 96
+        };
+        input.SelectAll();
+
+        var dlg = new ContentDialog
+        {
+            Title = "Edit saved text",
+            Content = input,
+            PrimaryButtonText = "Apply",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot,
+            RequestedTheme = SystemEffectsService.EffectiveTheme
+        };
+
+        if (await dlg.ShowAsync() == ContentDialogResult.Primary && !string.Equals(input.Text, existingText, StringComparison.Ordinal))
+        {
+            var replacement = new AnnotationItem
+            {
+                PageIndex = pageIndex,
+                Kind = AnnotationToolKind.AddText,
+                Bounds = bounds,
+                ColorArgb = _vm.ActiveAnnotationColorArgb == 0xFFFFD400 ? 0xFF141416 : _vm.ActiveAnnotationColorArgb,
+                FontSize = Math.Clamp(estimatedFontSize, 8.0, 48.0),
+                Opacity = 1.0,
+                BackgroundCoverArgb = 0xFFFFFFFF,
+                Text = input.Text.Trim()
+            };
+            _vm.AnnotationsStore.Add(replacement);
+            _vm.SelectedAnnotation = replacement;
+            SyncAnnotationToolUi();
         }
     }
 

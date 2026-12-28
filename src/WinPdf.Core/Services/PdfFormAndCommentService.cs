@@ -180,14 +180,8 @@ public static class PdfFormAndCommentService
                     {
                         if ((uint)comment.PageIndex >= (uint)doc.PageCount) continue;
                         var page = doc.Pages[comment.PageIndex];
-                        var pageW = page.Width.Point;
-                        var pageH = page.Height.Point;
-
-                        var x1 = comment.Rect.X * pageW;
-                        var yTop = pageH - (comment.Rect.Y * pageH);
-                        var w = Math.Max(20.0, comment.Rect.Width * pageW);
-                        var h = Math.Max(20.0, comment.Rect.Height * pageH);
-                        var yBottom = Math.Max(0, yTop - h);
+                        var transform = new PdfPageCoordinateTransform(page);
+                        var pdfRect = transform.VisualNormalizedRectToPdfRectangle(comment.Rect, minVisualWidthPt: 20.0, minVisualHeightPt: 20.0);
 
                         var note = new PdfTextAnnotation
                         {
@@ -195,7 +189,7 @@ public static class PdfFormAndCommentService
                             Contents = comment.Contents,
                             Icon = PdfTextAnnotationIcon.Comment,
                             Color = XColor.FromArgb(255, 255, 212, 0),
-                            Rectangle = new PdfRectangle(new XPoint(x1, yBottom), new XPoint(x1 + w, yTop))
+                            Rectangle = pdfRect
                         };
                         page.Annotations.Add(note);
                     }
@@ -580,22 +574,12 @@ public static class PdfFormAndCommentService
             return false;
 
         var page = doc.Pages[pageIndex];
-        var pageW = Math.Max(1.0, page.Width.Point);
-        var pageH = Math.Max(1.0, page.Height.Point);
-
-        var x1 = Math.Min(rect.X1, rect.X2);
-        var x2 = Math.Max(rect.X1, rect.X2);
-        var y1 = Math.Min(rect.Y1, rect.Y2);
-        var y2 = Math.Max(rect.Y1, rect.Y2);
-
-        var nx = Math.Clamp(x1 / pageW, 0, 1);
-        var ny = Math.Clamp((pageH - y2) / pageH, 0, 1);
-        var nw = Math.Clamp((x2 - x1) / pageW, 0, 1 - nx);
-        var nh = Math.Clamp((y2 - y1) / pageH, 0, 1 - ny);
-        if (nw < 0.005 || nh < 0.005)
+        var transform = new PdfPageCoordinateTransform(page);
+        var mapped = transform.PdfRectangleToVisualNormalizedRect(rect);
+        if (mapped.Width < 0.005 || mapped.Height < 0.005)
             return false;
 
-        normRect = new PdfNormalizedRect(nx, ny, nw, nh);
+        normRect = mapped;
         return true;
     }
 

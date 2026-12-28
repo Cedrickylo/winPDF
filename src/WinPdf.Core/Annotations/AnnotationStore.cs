@@ -37,6 +37,7 @@ public sealed class AnnotationStore
         if (idx < 0) return false;
 
         var removed = _items[idx];
+        if (removed.IsFromPdf) _hasPdfItemDeleted = true;
         _items.RemoveAt(idx);
         _undoStack.Push(new UndoRecord(false, removed, idx));
         _redoStack.Clear();
@@ -82,10 +83,42 @@ public sealed class AnnotationStore
         return true;
     }
 
-    public void NotifyItemMutated()
+    public void NotifyItemMutated(AnnotationItem? item = null)
     {
+        if (item is not null)
+        {
+            if (item.IsFromPdf) item.IsModified = true;
+        }
+        else
+        {
+            foreach (var a in _items)
+                if (a.IsFromPdf) a.IsModified = true;
+        }
         Changed?.Invoke();
     }
+
+    /// <summary>
+    /// Loads existing editable annotations from the opened PDF silently (does not mark document dirty or push Undo entries).
+    /// </summary>
+    public void LoadFromPdfSilent(IEnumerable<AnnotationItem> pdfItems)
+    {
+        // Keep locally-modified items restored from recovery; drop pristine ones (re-read from file)
+        _items.RemoveAll(a => a.IsFromPdf && !a.IsModified);
+        var keptKeys = _items.Where(a => a.IsFromPdf && a.SourceAnnotIndex.HasValue)
+            .Select(a => (a.PageIndex, a.SourceAnnotIndex!.Value)).ToHashSet();
+        var loaded = pdfItems
+            .Where(i => !(i.SourceAnnotIndex.HasValue && keptKeys.Contains((i.PageIndex, i.SourceAnnotIndex.Value))))
+            .ToList();
+        if (loaded.Count > 0)
+            _items.InsertRange(0, loaded);
+    }
+
+    /// <summary>True when there are items the user added or changed (excludes pristine annotations read from the file).</summary>
+    public bool HasUserEdits => _items.Any(a => !a.IsFromPdf || a.IsModified) || _hasPdfItemDeleted;
+
+    private bool _hasPdfItemDeleted;
+    public IEnumerable<AnnotationItem> UserEditItems => _items.Where(a => !a.IsFromPdf || a.IsModified);
+    public bool HasPdfBackedItems => _items.Any(a => a.IsFromPdf);
 
     public void RestoreItems(IEnumerable<AnnotationItem> items)
     {
@@ -109,6 +142,7 @@ public sealed class AnnotationStore
 
     public void ClearSilent()
     {
+        _hasPdfItemDeleted = false;
         _items.Clear();
         _undoStack.Clear();
         _redoStack.Clear();

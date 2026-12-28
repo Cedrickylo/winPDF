@@ -50,6 +50,10 @@ public sealed class AnnotationItem
     public int? LinkPageIndex { get; set; }
     public string? LinkDisplayText { get; set; }
     public string? FormMarkSymbol { get; set; }
+    public uint? BackgroundCoverArgb { get; set; }
+    public int? SourceAnnotIndex { get; set; }
+    public bool IsFromPdf { get; set; }
+    public bool IsModified { get; set; }
     public DateTimeOffset CreatedUtc { get; init; } = DateTimeOffset.UtcNow;
 
     /// <summary>

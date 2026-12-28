@@ -63,6 +63,16 @@
                                 </Button>
 
                                 <Button
+                                    Click="BatchToolsButton_Click"
+                                    CornerRadius="6"
+                                    Padding="14,9">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <FontIcon Glyph="&#xE8AB;" FontSize="13" />
+                                        <TextBlock Text="Batch tools" FontSize="13" />
+                                    </StackPanel>
+                                </Button>
+
+                                <Button
                                     Click="SettingsButton_Click"
                                     Style="{StaticResource SubtleButtonStyle}"
                                     CornerRadius="6"
@@ -229,6 +239,199 @@
                         </ListView>
                     </StackPanel>
                 </Border>
+
+                <!-- Batch Convert & PDF Tools Quick Strip (Homepage-only) -->
+                <StackPanel Spacing="10">
+                    <Grid>
+                        <TextBlock Text="Batch convert &amp; PDF tools" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <Button
+                            HorizontalAlignment="Right"
+                            Style="{StaticResource SubtleButtonStyle}"
+                            Padding="10,4"
+                            CornerRadius="5"
+                            Click="BatchToolsButton_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <TextBlock Text="All tools" FontSize="12" />
+                                <FontIcon Glyph="&#xE72A;" FontSize="11" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+
+                    <Grid x:Name="BatchQuickGrid" ColumnSpacing="10" RowSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition x:Name="BatchQuickCol3" Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <Button
+                            x:Name="QuickWordToPdfBtn"
+                            Grid.Row="0" Grid.Column="0"
+                            HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Left"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1"
+                            CornerRadius="8"
+                            Padding="14,12"
+                            Tag="WordToPdf"
+                            Click="QuickBatchTool_Click">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Border Width="34" Height="34" CornerRadius="6" Background="{ThemeResource ControlFillColorSecondaryBrush}">
+                                    <FontIcon Glyph="&#xE8A5;" FontSize="15" Foreground="{ThemeResource AccentFillColorDefaultBrush}" />
+                                </Border>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                    <TextBlock Text="Word to PDF" FontWeight="SemiBold" FontSize="13" />
+                                    <TextBlock Text="Batch convert .docx files" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+
+                        <Button
+                            x:Name="QuickPdfToWordBtn"
+                            Grid.Row="0" Grid.Column="1"
+                            HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Left"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1"
+                            CornerRadius="8"
+                            Padding="14,12"
+                            Tag="PdfToWord"
+                            Click="QuickBatchTool_Click">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Border Width="34" Height="34" CornerRadius="6" Background="{ThemeResource ControlFillColorSecondaryBrush}">
+                                    <FontIcon Glyph="&#xE8AB;" FontSize="15" Foreground="{ThemeResource AccentFillColorDefaultBrush}" />
+                                </Border>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                    <TextBlock Text="PDF to Word" FontWeight="SemiBold" FontSize="13" />
+                                    <TextBlock Text="Export PDFs to .docx + OCR" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+
+                        <Button
+                            x:Name="QuickPdfToImageBtn"
+                            Grid.Row="0" Grid.Column="2"
+                            HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Left"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1"
+                            CornerRadius="8"
+                            Padding="14,12"
+                            Tag="PdfToImage"
+                            Click="QuickBatchTool_Click">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Border Width="34" Height="34" CornerRadius="6" Background="{ThemeResource ControlFillColorSecondaryBrush}">
+                                    <FontIcon Glyph="&#xEB9F;" FontSize="15" Foreground="{ThemeResource AccentFillColorDefaultBrush}" />
+                                </Border>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                    <TextBlock Text="PDF to Image" FontWeight="SemiBold" FontSize="13" />
+                                    <TextBlock Text="PNG, JPEG, BMP, TIFF" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+
+                        <Button
+                            x:Name="QuickMergePdfBtn"
+                            Grid.Row="1" Grid.Column="0"
+                            HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Left"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1"
+                            CornerRadius="8"
+                            Padding="14,12"
+                            Tag="MergePdf"
+                            Click="QuickBatchTool_Click">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Border Width="34" Height="34" CornerRadius="6" Background="{ThemeResource ControlFillColorSecondaryBrush}">
+                                    <FontIcon Glyph="&#xEA3C;" FontSize="15" Foreground="{ThemeResource AccentFillColorDefaultBrush}" />
+                                </Border>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                    <TextBlock Text="Merge PDF" FontWeight="SemiBold" FontSize="13" />
+                                    <TextBlock Text="Combine multiple PDFs" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+
+                        <Button
+                            x:Name="QuickSplitPdfBtn"
+                            Grid.Row="1" Grid.Column="1"
+                            HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Left"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1"
+                            CornerRadius="8"
+                            Padding="14,12"
+                            Tag="SplitPdf"
+                            Click="QuickBatchTool_Click">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Border Width="34" Height="34" CornerRadius="6" Background="{ThemeResource ControlFillColorSecondaryBrush}">
+                                    <FontIcon Glyph="&#xE8C6;" FontSize="15" Foreground="{ThemeResource AccentFillColorDefaultBrush}" />
+                                </Border>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                    <TextBlock Text="Split PDF" FontWeight="SemiBold" FontSize="13" />
+                                    <TextBlock Text="Split by pages or ranges" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+
+                        <Button
+                            x:Name="QuickCompressPdfBtn"
+                            Grid.Row="1" Grid.Column="2"
+                            HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Left"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1"
+                            CornerRadius="8"
+                            Padding="14,12"
+                            Tag="CompressPdf"
+                            Click="QuickBatchTool_Click">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Border Width="34" Height="34" CornerRadius="6" Background="{ThemeResource ControlFillColorSecondaryBrush}">
+                                    <FontIcon Glyph="&#xE7B8;" FontSize="15" Foreground="{ThemeResource AccentFillColorDefaultBrush}" />
+                                </Border>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                    <TextBlock Text="Compress PDF" FontWeight="SemiBold" FontSize="13" />
+                                    <TextBlock Text="Batch reduce PDF file sizes" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+                    </Grid>
+                </StackPanel>
 
                 <!-- Responsive Workspace Below Hero (2-column wide, stacks cleanly to 1-column on small windows) -->
                 <Grid x:Name="WorkspaceColumnsGrid" ColumnSpacing="20" RowSpacing="20">

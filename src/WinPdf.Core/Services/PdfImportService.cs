@@ -83,11 +83,13 @@ public static class PdfImportService
         IReadOnlyList<string> imageFilePaths,
         string destinationPdfPath,
         PdfPaperSizePreset? fitToPaperSize = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        double marginPoints = 24.0)
     {
         if (imageFilePaths is null || imageFilePaths.Count == 0)
             throw new ArgumentException("At least one image file is required.", nameof(imageFilePaths));
 
+        var clampedMargin = Math.Clamp(marginPoints, 0.0, 144.0);
         var decodedImages = new List<(byte[] PngBytes, int PixelW, int PixelH)>(imageFilePaths.Count);
         foreach (var path in imageFilePaths)
         {
@@ -135,9 +137,8 @@ public static class PdfImportService
                     page.Width = XUnit.FromPoint(pageW);
                     page.Height = XUnit.FromPoint(pageH);
 
-                    const double margin = 24.0;
-                    var availW = pageW - margin * 2;
-                    var availH = pageH - margin * 2;
+                    var availW = Math.Max(36.0, pageW - clampedMargin * 2);
+                    var availH = Math.Max(36.0, pageH - clampedMargin * 2);
                     var scale = Math.Min(availW / Math.Max(1, pxW), availH / Math.Max(1, pxH));
                     var drawW = pxW * scale;
                     var drawH = pxH * scale;
@@ -148,12 +149,14 @@ public static class PdfImportService
                 {
                     const double maxDim = 792.0;
                     var scale = Math.Min(maxDim / Math.Max(1, pxW), maxDim / Math.Max(1, pxH));
-                    var ptW = Math.Max(72.0, pxW * scale);
-                    var ptH = Math.Max(72.0, pxH * scale);
+                    var drawW = Math.Max(72.0, pxW * scale);
+                    var drawH = Math.Max(72.0, pxH * scale);
+                    var ptW = drawW + clampedMargin * 2;
+                    var ptH = drawH + clampedMargin * 2;
                     page.Width = XUnit.FromPoint(ptW);
                     page.Height = XUnit.FromPoint(ptH);
                     using var gfx = XGraphics.FromPdfPage(page);
-                    gfx.DrawImage(xImg, 0, 0, ptW, ptH);
+                    gfx.DrawImage(xImg, clampedMargin, clampedMargin, drawW, drawH);
                 }
             }
         }, ct);

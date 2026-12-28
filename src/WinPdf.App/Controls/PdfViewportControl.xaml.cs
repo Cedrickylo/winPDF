@@ -140,6 +140,7 @@ public sealed partial class PdfViewportControl : UserControl
     public event Action<int, PdfNormalizedRect>? CommentSpotClicked;
     public event Action<int, PdfNormalizedRect>? TextBoxSpotClicked;
     public event Action<int, PdfNormalizedRect>? AddTextSpotClicked;
+    public event Action<int, PdfNormalizedRect, string, double>? ExistingTextLineClicked;
     public event Action<int, PdfNormalizedRect>? ImageRectDragged;
     public event Action<int, PdfNormalizedRect>? LinkRectDragged;
     public event Action<int, double, double>? StampSpotClicked;
@@ -188,9 +189,7 @@ public sealed partial class PdfViewportControl : UserControl
     {
         UnsubscribeFromXamlRoot();
         _zoomSettleTimer.Stop();
-        _reflowCts?.Cancel();
-        _reflowCts?.Dispose();
-        _reflowCts = null;
+        CancelAndDisposeReflowCts();
         ResetDrawingState();
 
         if (_viewModel is not null)
@@ -448,7 +447,7 @@ public sealed partial class PdfViewportControl : UserControl
             return;
         }
 
-        _reflowCts?.Cancel();
+        CancelAndDisposeReflowCts();
         ReflowScroll.Visibility = Visibility.Collapsed;
         ViewportScroll.Visibility = Visibility.Visible;
 
@@ -456,13 +455,20 @@ public sealed partial class PdfViewportControl : UserControl
         _ = RefreshVisiblePagesAsync(forceRerender: true);
     }
 
+    private void CancelAndDisposeReflowCts()
+    {
+        var current = Interlocked.Exchange(ref _reflowCts, null);
+        if (current is null) return;
+        try { current.Cancel(); } catch (ObjectDisposedException) { }
+        current.Dispose();
+    }
+
     private async Task LoadReflowViewAsync()
     {
         var vm = _viewModel;
         if (vm is null) return;
 
-        _reflowCts?.Cancel();
-        _reflowCts?.Dispose();
+        CancelAndDisposeReflowCts();
         _reflowCts = new CancellationTokenSource();
         var ct = _reflowCts.Token;
 
@@ -864,6 +870,27 @@ public sealed partial class PdfViewportControl : UserControl
                 return;
             }
 
+            // Clicked blank area: in Edit mode, allow double-clicking saved PDF text to edit it in place
+            if (vm.ActiveMode == AppWorkspaceMode.Edit)
+            {
+                var now = DateTimeOffset.UtcNow;
+                var isDoubleClick = string.Equals(_lastClickedItemId, $"__text_p{slot.PageIndex}", StringComparison.Ordinal) &&
+                    (now - _lastClickTime).TotalMilliseconds < 420;
+                _lastClickTime = now;
+                _lastClickedItemId = $"__text_p{slot.PageIndex}";
+
+                if (isDoubleClick)
+                {
+                    var lineHit = vm.Session.GetTextLineAtPoint(slot.PageIndex, normPt.X, normPt.Y);
+                    if (lineHit is { } lh)
+                    {
+                        ExistingTextLineClicked?.Invoke(slot.PageIndex, lh.Bounds, lh.Text, lh.EstimatedFontSize);
+                        e.Handled = true;
+                        return;
+                    }
+                }
+            }
+
             // Clicked blank area: deselect cleanly and let ScrollViewer handle pan
             if (vm.SelectedAnnotation is not null)
                 vm.SelectedAnnotation = null;
@@ -894,6 +921,23 @@ public sealed partial class PdfViewportControl : UserControl
 
         if (tool == AnnotationToolKind.AddText)
         {
+            var existingTextAnnot = HitTestAnnotationAt(vm, slot.PageIndex, normPt.X, normPt.Y, isTouch);
+            if (existingTextAnnot is { Kind: AnnotationToolKind.AddText or AnnotationToolKind.TextBox })
+            {
+                vm.SelectedAnnotation = existingTextAnnot;
+                AnnotationDoubleClicked?.Invoke(existingTextAnnot);
+                e.Handled = true;
+                return;
+            }
+
+            var lineHit = vm.Session.GetTextLineAtPoint(slot.PageIndex, normPt.X, normPt.Y);
+            if (lineHit is { } lh)
+            {
+                ExistingTextLineClicked?.Invoke(slot.PageIndex, lh.Bounds, lh.Text, lh.EstimatedFontSize);
+                e.Handled = true;
+                return;
+            }
+
             AddTextSpotClicked?.Invoke(slot.PageIndex, new PdfNormalizedRect(
                 Math.Clamp(normPt.X, 0.02, 0.72),
                 Math.Clamp(normPt.Y, 0.02, 0.90),
@@ -2004,7 +2048,7 @@ public sealed partial class PdfViewportControl : UserControl
         var palette = vm.CustomColorPalette;
         var rotation = vm.RotationSteps;
         var crop = vm.CropMargins;
-        var hideAnnots = vm.HideAnnotations;
+        var hideAnnots = vm.HideAnnotations || vm.RenderWithoutPdfAnnotations;
         var epoch = Interlocked.Increment(ref _renderEpoch);
 
         var start = Math.Max(0, first - 2);
@@ -2510,11 +2554,30 @@ public sealed partial class PdfViewportControl : UserControl
                     MaxWidth = maxW,
                     IsHitTestVisible = false
                 };
-                tb.Measure(new Size(maxW, double.PositiveInfinity));
-                SyncMeasuredTextBounds(slot, item, tb.DesiredSize, rotationSteps);
-                Canvas.SetLeft(tb, x);
-                Canvas.SetTop(tb, y);
-                slot.Interactive.Children.Add(tb);
+                if (item.BackgroundCoverArgb is uint bgArgb)
+                {
+                    var cover = new Border
+                    {
+                        Background = new SolidColorBrush(FromArgb(bgArgb, 1.0)),
+                        MinWidth = w,
+                        MinHeight = h,
+                        IsHitTestVisible = false,
+                        Child = tb
+                    };
+                    cover.Measure(new Size(maxW, double.PositiveInfinity));
+                    SyncMeasuredTextBounds(slot, item, cover.DesiredSize, rotationSteps);
+                    Canvas.SetLeft(cover, x);
+                    Canvas.SetTop(cover, y);
+                    slot.Interactive.Children.Add(cover);
+                }
+                else
+                {
+                    tb.Measure(new Size(maxW, double.PositiveInfinity));
+                    SyncMeasuredTextBounds(slot, item, tb.DesiredSize, rotationSteps);
+                    Canvas.SetLeft(tb, x);
+                    Canvas.SetTop(tb, y);
+                    slot.Interactive.Children.Add(tb);
+                }
                 break;
             }
 

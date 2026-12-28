@@ -30,7 +30,7 @@ public sealed record PageResizeOptions(
     bool AutoMatchOrientation = true,
     bool PreserveAspectRatio = true);
 
-public sealed record PdfMergeSource(string FilePath, string? Password = null);
+public sealed record PdfMergeSource(string FilePath, string? Password = null, IReadOnlyList<int>? PageIndices = null);
 
 public sealed record PdfCompressionResult(
     long OriginalBytes,
@@ -458,10 +458,22 @@ public static class PdfPageOrganizeService
                     copiedMeta = true;
                 }
 
-                for (var i = 0; i < input.PageCount; i++)
+                if (src.PageIndices is { Count: > 0 })
                 {
-                    ct.ThrowIfCancellationRequested();
-                    output.AddPage(input.Pages[i]);
+                    foreach (var idx in src.PageIndices)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        if ((uint)idx < (uint)input.PageCount)
+                            output.AddPage(input.Pages[idx]);
+                    }
+                }
+                else
+                {
+                    for (var i = 0; i < input.PageCount; i++)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        output.AddPage(input.Pages[i]);
+                    }
                 }
             }
 

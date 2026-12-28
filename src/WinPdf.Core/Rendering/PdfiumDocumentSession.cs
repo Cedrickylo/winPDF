@@ -384,10 +384,8 @@ public sealed class PdfiumDocumentSession : IDisposable
                     if (totalChars <= 0)
                         return new PdfTextSelectionResult([], string.Empty);
 
-                    var pdfX1 = Math.Clamp(normX1, 0, 1) * pageW;
-                    var pdfY1 = (1.0 - Math.Clamp(normY1, 0, 1)) * pageH;
-                    var pdfX2 = Math.Clamp(normX2, 0, 1) * pageW;
-                    var pdfY2 = (1.0 - Math.Clamp(normY2, 0, 1)) * pageH;
+                    var (pdfX1, pdfY1) = VisualNormToPdfiumPage(page, normX1, normY1);
+                    var (pdfX2, pdfY2) = VisualNormToPdfiumPage(page, normX2, normY2);
 
                     var idx1 = PdfiumNative.FPDFText_GetCharIndexAtPos(textPage, pdfX1, pdfY1, 8.0, 8.0);
                     var idx2 = PdfiumNative.FPDFText_GetCharIndexAtPos(textPage, pdfX2, pdfY2, 8.0, 8.0);
@@ -399,7 +397,7 @@ public sealed class PdfiumDocumentSession : IDisposable
                     {
                         var start = Math.Min(idx1, idx2);
                         var count = Math.Abs(idx2 - idx1) + 1;
-                        CollectTextRange(textPage, start, count, pageW, pageH, lineRects, textBuilder);
+                        CollectTextRange(page, textPage, start, count, lineRects, textBuilder);
                     }
                     else
                     {
@@ -408,8 +406,9 @@ public sealed class PdfiumDocumentSession : IDisposable
                         var maxX = Math.Max(pdfX1, pdfX2);
                         var minY = Math.Min(pdfY1, pdfY2);
                         var maxY = Math.Max(pdfY1, pdfY2);
-                        // Ensure a thin horizontal drag still hits glyphs along that line
+                        // Ensure a thin horizontal/vertical drag still hits glyphs along that line
                         if (maxY - minY < 4.0) { minY -= 3.0; maxY += 3.0; }
+                        if (maxX - minX < 4.0) { minX -= 3.0; maxX += 3.0; }
 
                         var runStart = -1;
                         for (var i = 0; i < totalChars; i++)
@@ -438,14 +437,14 @@ public sealed class PdfiumDocumentSession : IDisposable
                                     continue;
                                 }
 
-                                CollectTextRange(textPage, runStart, i - runStart, pageW, pageH, lineRects, textBuilder);
+                                CollectTextRange(page, textPage, runStart, i - runStart, lineRects, textBuilder);
                                 runStart = -1;
                             }
                         }
 
                         if (runStart >= 0)
                         {
-                            CollectTextRange(textPage, runStart, totalChars - runStart, pageW, pageH, lineRects, textBuilder);
+                            CollectTextRange(page, textPage, runStart, totalChars - runStart, lineRects, textBuilder);
                         }
                     }
 
@@ -463,12 +462,147 @@ public sealed class PdfiumDocumentSession : IDisposable
         }
     }
 
+    /// <summary>
+    /// Resolves the full text line and bounding box at a visual normalized point (for in-place editing of saved PDF text).
+    /// </summary>
+    public unsafe (PdfNormalizedRect Bounds, string Text, double EstimatedFontSize)? GetTextLineAtPoint(
+        int pageIndex,
+        double normX,
+        double normY)
+    {
+        if (_disposed || (uint)pageIndex >= (uint)Pages.Count)
+            return null;
+
+        lock (PdfiumNative.SyncRoot)
+        {
+            if (_disposed || _docHandle == IntPtr.Zero)
+                return null;
+
+            var page = PdfiumNative.FPDF_LoadPage(_docHandle, pageIndex);
+            if (page == IntPtr.Zero) return null;
+
+            try
+            {
+                var textPage = PdfiumNative.FPDFText_LoadPage(page);
+                if (textPage == IntPtr.Zero) return null;
+
+                try
+                {
+                    var totalChars = PdfiumNative.FPDFText_CountChars(textPage);
+                    if (totalChars <= 0) return null;
+
+                    var (pdfX, pdfY) = VisualNormToPdfiumPage(page, normX, normY);
+                    var hitIdx = PdfiumNative.FPDFText_GetCharIndexAtPos(textPage, pdfX, pdfY, 10.0, 10.0);
+                    if (hitIdx < 0 || hitIdx >= totalChars) return null;
+
+                    if (PdfiumNative.FPDFText_GetCharBox(textPage, hitIdx, out var hl, out var hr, out var hb, out var ht) == 0)
+                        return null;
+
+                    var hitNorm = PdfiumPageRectToVisualNorm(page, hl, ht, hr, hb);
+                    var refMidY = hitNorm.Y + hitNorm.Height * 0.5;
+                    var refH = Math.Max(0.008, hitNorm.Height);
+                    var pageVisH = Math.Max(1.0, Pages[pageIndex].HeightPoints);
+                    var estFontPt = Math.Clamp(refH * pageVisH * 0.92, 8.0, 48.0);
+
+                    var start = hitIdx;
+                    while (start > 0)
+                    {
+                        var prevCh = PdfiumNative.FPDFText_GetUnicode(textPage, start - 1);
+                        if (prevCh is '\r' or '\n') break;
+                        if (prevCh > 32 && PdfiumNative.FPDFText_GetCharBox(textPage, start - 1, out var pl, out var pr, out var pb, out var pt) != 0)
+                        {
+                            var pn = PdfiumPageRectToVisualNorm(page, pl, pt, pr, pb);
+                            if (Math.Abs((pn.Y + pn.Height * 0.5) - refMidY) > refH * 0.85)
+                                break;
+                        }
+                        start--;
+                    }
+
+                    var end = hitIdx;
+                    while (end + 1 < totalChars)
+                    {
+                        var nextCh = PdfiumNative.FPDFText_GetUnicode(textPage, end + 1);
+                        if (nextCh is '\r' or '\n') break;
+                        if (nextCh > 32 && PdfiumNative.FPDFText_GetCharBox(textPage, end + 1, out var nl, out var nr, out var nb, out var nt) != 0)
+                        {
+                            var nn = PdfiumPageRectToVisualNorm(page, nl, nt, nr, nb);
+                            if (Math.Abs((nn.Y + nn.Height * 0.5) - refMidY) > refH * 0.85)
+                                break;
+                        }
+                        end++;
+                    }
+
+                    var lineRects = new List<PdfNormalizedRect>();
+                    var sb = new System.Text.StringBuilder();
+                    CollectTextRange(page, textPage, start, end - start + 1, lineRects, sb);
+                    var text = sb.ToString().Trim();
+                    if (lineRects.Count == 0 || string.IsNullOrWhiteSpace(text))
+                        return null;
+
+                    var minX = lineRects.Min(r => r.X);
+                    var minY = lineRects.Min(r => r.Y);
+                    var maxX = lineRects.Max(r => r.X + r.Width);
+                    var maxY = lineRects.Max(r => r.Y + r.Height);
+                    var bounds = new PdfNormalizedRect(
+                        Math.Clamp(minX, 0, 0.99),
+                        Math.Clamp(minY, 0, 0.99),
+                        Math.Clamp(maxX - minX, 0.015, 1.0 - minX),
+                        Math.Clamp(maxY - minY, 0.012, 1.0 - minY));
+
+                    return (bounds, text, estFontPt);
+                }
+                finally
+                {
+                    PdfiumNative.FPDFText_ClosePage(textPage);
+                }
+            }
+            finally
+            {
+                PdfiumNative.FPDF_ClosePage(page);
+            }
+        }
+    }
+
+    private const int VirtualDeviceSize = 100_000;
+
+    private static (double PdfX, double PdfY) VisualNormToPdfiumPage(IntPtr page, double normX, double normY)
+    {
+        var dx = (int)Math.Round(Math.Clamp(normX, 0.0, 1.0) * VirtualDeviceSize);
+        var dy = (int)Math.Round(Math.Clamp(normY, 0.0, 1.0) * VirtualDeviceSize);
+        if (PdfiumNative.FPDF_DeviceToPage(page, 0, 0, VirtualDeviceSize, VirtualDeviceSize, 0, dx, dy, out var px, out var py) != 0)
+            return (px, py);
+
+        var pageW = Math.Max(1.0, PdfiumNative.FPDF_GetPageWidthF(page));
+        var pageH = Math.Max(1.0, PdfiumNative.FPDF_GetPageHeightF(page));
+        return (Math.Clamp(normX, 0, 1) * pageW, (1.0 - Math.Clamp(normY, 0, 1)) * pageH);
+    }
+
+    private static PdfNormalizedRect PdfiumPageRectToVisualNorm(IntPtr page, double left, double top, double right, double bottom)
+    {
+        if (PdfiumNative.FPDF_PageToDevice(page, 0, 0, VirtualDeviceSize, VirtualDeviceSize, 0, left, top, out var dx1, out var dy1) != 0 &&
+            PdfiumNative.FPDF_PageToDevice(page, 0, 0, VirtualDeviceSize, VirtualDeviceSize, 0, right, bottom, out var dx2, out var dy2) != 0)
+        {
+            var nx1 = Math.Clamp(Math.Min(dx1, dx2) / (double)VirtualDeviceSize, 0.0, 1.0);
+            var nx2 = Math.Clamp(Math.Max(dx1, dx2) / (double)VirtualDeviceSize, 0.0, 1.0);
+            var ny1 = Math.Clamp(Math.Min(dy1, dy2) / (double)VirtualDeviceSize, 0.0, 1.0);
+            var ny2 = Math.Clamp(Math.Max(dy1, dy2) / (double)VirtualDeviceSize, 0.0, 1.0);
+            return new PdfNormalizedRect(nx1, ny1, Math.Max(0.0, nx2 - nx1), Math.Max(0.0, ny2 - ny1));
+        }
+
+        var pageW = Math.Max(1.0, PdfiumNative.FPDF_GetPageWidthF(page));
+        var pageH = Math.Max(1.0, PdfiumNative.FPDF_GetPageHeightF(page));
+        var nx = Math.Clamp(left / pageW, 0, 1);
+        var ny = Math.Clamp((pageH - top) / pageH, 0, 1);
+        var nw = Math.Clamp((right - left) / pageW, 0, 1 - nx);
+        var nh = Math.Clamp((top - bottom) / pageH, 0, 1 - ny);
+        return new PdfNormalizedRect(nx, ny, nw, nh);
+    }
+
     private static unsafe void CollectTextRange(
+        IntPtr page,
         IntPtr textPage,
         int startIndex,
         int count,
-        double pageW,
-        double pageH,
         List<PdfNormalizedRect> targetRects,
         System.Text.StringBuilder textBuilder)
     {
@@ -482,11 +616,7 @@ public sealed class PdfiumDocumentSession : IDisposable
                 var w = right - left;
                 var h = top - bottom;
                 if (w <= 0.5 || h <= 0.5) continue;
-                var nx = Math.Clamp(left / pageW, 0, 1);
-                var ny = Math.Clamp((pageH - top) / pageH, 0, 1);
-                var nw = Math.Clamp(w / pageW, 0, 1 - nx);
-                var nh = Math.Clamp(h / pageH, 0, 1 - ny);
-                targetRects.Add(new PdfNormalizedRect(nx, ny, nw, nh));
+                targetRects.Add(PdfiumPageRectToVisualNorm(page, left, top, right, bottom));
             }
         }
 
@@ -528,10 +658,7 @@ public sealed class PdfiumDocumentSession : IDisposable
 
             try
             {
-                var pageW = Math.Max(1.0, PdfiumNative.FPDF_GetPageWidthF(page));
-                var pageH = Math.Max(1.0, PdfiumNative.FPDF_GetPageHeightF(page));
-                var pdfX = Math.Clamp(normX, 0, 1) * pageW;
-                var pdfY = (1.0 - Math.Clamp(normY, 0, 1)) * pageH;
+                var (pdfX, pdfY) = VisualNormToPdfiumPage(page, normX, normY);
 
                 var link = PdfiumNative.FPDFLink_GetLinkAtPoint(page, pdfX, pdfY);
                 if (link == IntPtr.Zero) return null;
@@ -635,11 +762,7 @@ public sealed class PdfiumDocumentSession : IDisposable
                                 var normRect = new PdfNormalizedRect(0, 0, 0, 0);
                                 if (PdfiumNative.FPDFAnnot_GetRect(annot, out var rf) != 0)
                                 {
-                                    var nx = Math.Clamp(rf.Left / pageW, 0, 1);
-                                    var ny = Math.Clamp((pageH - rf.Top) / pageH, 0, 1);
-                                    var nw = Math.Clamp((rf.Right - rf.Left) / pageW, 0, 1 - nx);
-                                    var nh = Math.Clamp((rf.Top - rf.Bottom) / pageH, 0, 1 - ny);
-                                    normRect = new PdfNormalizedRect(nx, ny, nw, nh);
+                                    normRect = PdfiumPageRectToVisualNorm(page, rf.Left, rf.Top, rf.Right, rf.Bottom);
                                 }
 
                                 uint argb = 0xFFFFD400;
@@ -788,7 +911,7 @@ public sealed class PdfiumDocumentSession : IDisposable
                             var totalChars = PdfiumNative.FPDFText_CountChars(textPage);
                             if (totalChars <= 0) continue;
 
-                            SearchPageLocked(textPage, pageIndex, pageW, pageH, totalChars, utf16, flags, results, ct);
+                            SearchPageLocked(page, textPage, pageIndex, totalChars, utf16, flags, results, ct);
                         }
                         finally
                         {
@@ -807,10 +930,9 @@ public sealed class PdfiumDocumentSession : IDisposable
     }
 
     private static unsafe void SearchPageLocked(
+        IntPtr page,
         IntPtr textPage,
         int pageIndex,
-        float pageW,
-        float pageH,
         int totalChars,
         ushort[] queryUtf16,
         uint flags,
@@ -837,11 +959,7 @@ public sealed class PdfiumDocumentSession : IDisposable
                     {
                         if (PdfiumNative.FPDFText_GetRect(textPage, r, out var left, out var top, out var right, out var bottom) != 0)
                         {
-                            var nx = Math.Clamp(left / pageW, 0, 1);
-                            var ny = Math.Clamp((pageH - top) / pageH, 0, 1);
-                            var nw = Math.Clamp((right - left) / pageW, 0, 1 - nx);
-                            var nh = Math.Clamp((top - bottom) / pageH, 0, 1 - ny);
-                            rects.Add(new PdfNormalizedRect(nx, ny, nw, nh));
+                            rects.Add(PdfiumPageRectToVisualNorm(page, left, top, right, bottom));
                         }
                     }
 
