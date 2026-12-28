@@ -11,7 +11,6 @@ internal static class Program
     private static async Task<int> Main(string[] args)
     {
         string? pipeName = null;
-        string? jobPipeName = null;
         for (var i = 0; i < args.Length - 1; i++)
         {
             if (string.Equals(args[i], "--pipe", StringComparison.OrdinalIgnoreCase))
@@ -19,15 +18,7 @@ internal static class Program
                 pipeName = args[i + 1];
                 break;
             }
-            if (string.Equals(args[i], "--job-pipe", StringComparison.OrdinalIgnoreCase))
-            {
-                jobPipeName = args[i + 1];
-                break;
-            }
         }
-
-        if (!string.IsNullOrWhiteSpace(jobPipeName))
-            return await RunJobModeAsync(jobPipeName).ConfigureAwait(false);
 
         if (string.IsNullOrWhiteSpace(pipeName))
             return 2;
@@ -42,7 +33,8 @@ internal static class Program
             return 3;
         }
 
-        PdfiumDocumentSession? session = null;
+        var sessions = new Dictionary<int, PdfiumDocumentSession>();
+        var nextDocumentId = 1;
         MemoryMappedFile? sharedMem = null;
         MemoryMappedViewAccessor? sharedView = null;
         string sharedMemName = $"Local\\WinPdfWorker_{Environment.ProcessId}_{Guid.NewGuid():N}";
@@ -90,10 +82,27 @@ internal static class Program
         {
             sharedView?.Dispose();
             sharedMem?.Dispose();
-            session?.Dispose();
+            foreach (var s in sessions.Values)
+            {
+                try { s.Dispose(); } catch { }
+            }
+            sessions.Clear();
         }
 
         return 0;
+
+        PdfiumDocumentSession? GetSession(int documentId)
+        {
+            if (sessions.TryGetValue(documentId, out var found))
+                return found;
+            // Backward compatibility for callers leaving DocumentId at default 0 with a single open doc.
+            if (documentId == 0 && sessions.Count == 1)
+            {
+                foreach (var only in sessions.Values)
+                    return only;
+            }
+            return null;
+        }
 
         async Task<WorkerResponse> HandleRequestAsync(WorkerRequest req)
         {
@@ -106,23 +115,41 @@ internal static class Program
                         if (string.IsNullOrWhiteSpace(req.FilePath))
                             return Fail("ArgumentException", "FilePath is required.");
 
-                        session?.Dispose();
-                        session = await PdfiumDocumentSession.OpenAsync(req.FilePath, req.Password).ConfigureAwait(false);
+                        var newSession = await PdfiumDocumentSession.OpenAsync(req.FilePath, req.Password).ConfigureAwait(false);
+                        var docId = nextDocumentId++;
+                        sessions[docId] = newSession;
                         return new WorkerResponse
                         {
                             Ok = true,
                             OpenResult = new WorkerOpenResult
                             {
-                                Info = session.Info,
-                                Pages = [.. session.Pages],
-                                IsPasswordProtected = session.IsPasswordProtected,
-                                HoldsFileHandle = session.HoldsFileHandle
+                                DocumentId = docId,
+                                Info = newSession.Info,
+                                Pages = [.. newSession.Pages],
+                                IsPasswordProtected = newSession.IsPasswordProtected,
+                                HoldsFileHandle = newSession.HoldsFileHandle
                             }
                         };
                     }
 
+                    case PdfWorkerCommand.CloseDocument:
+                    {
+                        if (sessions.Remove(req.DocumentId, out var toClose))
+                        {
+                            toClose.Dispose();
+                        }
+                        else if (req.DocumentId == 0 && sessions.Count == 1)
+                        {
+                            foreach (var only in sessions.Values)
+                                only.Dispose();
+                            sessions.Clear();
+                        }
+                        return new WorkerResponse { Ok = true };
+                    }
+
                     case PdfWorkerCommand.Render:
                     {
+                        var session = GetSession(req.DocumentId);
                         if (session is null) return Fail("InvalidOperationException", "No document open.");
                         if (!req.CropMargins)
                         {
@@ -196,6 +223,7 @@ internal static class Program
 
                     case PdfWorkerCommand.RenderRegion:
                     {
+                        var session = GetSession(req.DocumentId);
                         if (session is null) return Fail("InvalidOperationException", "No document open.");
                         var dr = await Task.Run(() => session.RenderPageRegionDirect(
                             req.PageIndex,
@@ -231,6 +259,7 @@ internal static class Program
 
                     case PdfWorkerCommand.TextSelection:
                     {
+                        var session = GetSession(req.DocumentId);
                         if (session is null) return Fail("InvalidOperationException", "No document open.");
                         return new WorkerResponse
                         {
@@ -241,6 +270,7 @@ internal static class Program
 
                     case PdfWorkerCommand.TextLineAtPoint:
                     {
+                        var session = GetSession(req.DocumentId);
                         if (session is null) return Fail("InvalidOperationException", "No document open.");
                         var line = session.GetTextLineAtPoint(req.PageIndex, req.NormX1, req.NormY1);
                         return new WorkerResponse
@@ -259,6 +289,7 @@ internal static class Program
 
                     case PdfWorkerCommand.LinkAtPoint:
                     {
+                        var session = GetSession(req.DocumentId);
                         if (session is null) return Fail("InvalidOperationException", "No document open.");
                         return new WorkerResponse
                         {
@@ -269,6 +300,7 @@ internal static class Program
 
                     case PdfWorkerCommand.Bookmarks:
                     {
+                        var session = GetSession(req.DocumentId);
                         if (session is null) return Fail("InvalidOperationException", "No document open.");
                         var list = await session.GetBookmarksAsync().ConfigureAwait(false);
                         return new WorkerResponse { Ok = true, BookmarksResult = [.. list] };
@@ -276,6 +308,7 @@ internal static class Program
 
                     case PdfWorkerCommand.Annotations:
                     {
+                        var session = GetSession(req.DocumentId);
                         if (session is null) return Fail("InvalidOperationException", "No document open.");
                         var list = await session.GetAnnotationsAsync().ConfigureAwait(false);
                         return new WorkerResponse { Ok = true, AnnotationsResult = [.. list] };
@@ -283,6 +316,7 @@ internal static class Program
 
                     case PdfWorkerCommand.ExtractPageText:
                     {
+                        var session = GetSession(req.DocumentId);
                         if (session is null) return Fail("InvalidOperationException", "No document open.");
                         var text = await session.ExtractPageTextAsync(req.PageIndex).ConfigureAwait(false);
                         return new WorkerResponse { Ok = true, PageTextResult = text };
@@ -290,6 +324,7 @@ internal static class Program
 
                     case PdfWorkerCommand.Search:
                     {
+                        var session = GetSession(req.DocumentId);
                         if (session is null) return Fail("InvalidOperationException", "No document open.");
                         var matches = await session.SearchAsync(req.Query ?? string.Empty, req.MatchCase, req.MatchWholeWord).ConfigureAwait(false);
                         return new WorkerResponse { Ok = true, SearchResult = [.. matches] };
@@ -350,108 +385,6 @@ internal static class Program
             sharedMemCapacity = Math.Max(requiredBytes, 4 * 1024 * 1024);
             sharedMem = MemoryMappedFile.CreateNew(sharedMemName, sharedMemCapacity, MemoryMappedFileAccess.ReadWrite);
             sharedView = sharedMem.CreateViewAccessor(0, sharedMemCapacity, MemoryMappedFileAccess.ReadWrite);
-        }
-    }
-
-    private static async Task<int> RunJobModeAsync(string pipeName)
-    {
-        using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-        try
-        {
-            await pipe.ConnectAsync(10_000).ConfigureAwait(false);
-        }
-        catch
-        {
-            return 3;
-        }
-
-        try
-        {
-            var req = await PdfWorkerProtocol.ReadMessageAsync(pipe, PdfWorkerJsonContext.Default.WorkerJobRequest).ConfigureAwait(false);
-            if (req is null) return 4;
-
-            var progressGate = new SemaphoreSlim(1, 1);
-            var progress = new Progress<(int Current, int Total)>(p =>
-            {
-                _ = Task.Run(async () =>
-                {
-                    if (!await progressGate.WaitAsync(0).ConfigureAwait(false)) return;
-                    try
-                    {
-                        if (!pipe.IsConnected) return;
-                        await PdfWorkerProtocol.WriteMessageAsync(pipe, new WorkerJobMessage
-                        {
-                            IsProgress = true,
-                            Current = p.Current,
-                            Total = p.Total
-                        }, PdfWorkerJsonContext.Default.WorkerJobMessage).ConfigureAwait(false);
-                    }
-                    catch { }
-                    finally { progressGate.Release(); }
-                });
-            });
-
-            WorkerJobMessage result;
-            try
-            {
-                switch (req.Command)
-                {
-                    case PdfWorkerCommand.JobExportDocx:
-                        await PdfExportService.ConvertPdfToDocxAsync(req.SourcePath, req.DestinationPath, req.PageIndices, req.UseOcrFallback, req.OcrLanguageTag, req.Password, progress).ConfigureAwait(false);
-                        result = new WorkerJobMessage { Ok = true };
-                        break;
-
-                    case PdfWorkerCommand.JobExportXlsx:
-                        await PdfExportService.ConvertPdfToXlsxAsync(req.SourcePath, req.DestinationPath, req.PageIndices, req.UseOcrFallback, req.OcrLanguageTag, req.Password, progress).ConfigureAwait(false);
-                        result = new WorkerJobMessage { Ok = true };
-                        break;
-
-                    case PdfWorkerCommand.JobExportPptx:
-                        await PdfExportService.ConvertPdfToPptxAsync(req.SourcePath, req.DestinationPath, req.PageIndices, req.Dpi, req.Password, progress).ConfigureAwait(false);
-                        result = new WorkerJobMessage { Ok = true };
-                        break;
-
-                    case PdfWorkerCommand.JobExportText:
-                        await PdfExportService.ConvertPdfToTextFileAsync(req.SourcePath, req.DestinationPath, (PdfTextExportFormat)req.TextFormat, req.PageIndices, req.UseOcrFallback, req.OcrLanguageTag, req.Password, progress).ConfigureAwait(false);
-                        result = new WorkerJobMessage { Ok = true };
-                        break;
-
-                    case PdfWorkerCommand.JobOcrSearchable:
-                        var ocr = await PdfOcrService.MakeSearchablePdfAsync(req.SourcePath, req.DestinationPath, req.PageIndices, req.OcrLanguageTag, req.Dpi, req.SkipPagesWithExistingText, req.Password, progress).ConfigureAwait(false);
-                        result = new WorkerJobMessage
-                        {
-                            Ok = true,
-                            OcrPagesProcessed = ocr.PagesProcessed,
-                            OcrTotalWordsEmbedded = ocr.TotalWordsEmbedded,
-                            OcrCombinedText = ocr.CombinedText
-                        };
-                        break;
-
-                    default:
-                        result = new WorkerJobMessage { Ok = false, ErrorMessage = $"Unknown job command: {req.Command}" };
-                        break;
-                }
-            }
-            catch (Exception ex)
-            {
-                result = new WorkerJobMessage { Ok = false, ErrorMessage = ex.Message };
-            }
-
-            await progressGate.WaitAsync().ConfigureAwait(false);
-            try
-            {
-                await PdfWorkerProtocol.WriteMessageAsync(pipe, result, PdfWorkerJsonContext.Default.WorkerJobMessage).ConfigureAwait(false);
-            }
-            finally
-            {
-                progressGate.Release();
-            }
-
-            return result.Ok ? 0 : 1;
-        }
-        catch
-        {
-            return 5;
         }
     }
 

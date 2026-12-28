@@ -104,6 +104,105 @@ public sealed class WorkerIsolationTests
     }
 
     [Fact]
+    public async Task SharedHost_MultiplexesMultipleDocumentsAndRecoversFromCrash()
+    {
+        var workerExe = FindWorkerExe();
+        Assert.NotNull(workerExe);
+
+        var pdf1 = Path.Combine(Path.GetTempPath(), $"winpdf_shared_test_1_{Guid.NewGuid():N}.pdf");
+        var pdf2 = Path.Combine(Path.GetTempPath(), $"winpdf_shared_test_2_{Guid.NewGuid():N}.pdf");
+        try
+        {
+            using (var doc1 = new PdfDocument())
+            {
+                doc1.AddPage();
+                doc1.AddPage();
+                doc1.Save(pdf1);
+            }
+            using (var doc2 = new PdfDocument())
+            {
+                doc2.AddPage();
+                doc2.AddPage();
+                doc2.AddPage();
+                doc2.Save(pdf2);
+            }
+
+            using var host = new SharedPdfWorkerHost();
+            var sessions = await Task.WhenAll(
+                host.OpenAsync(pdf1, password: null, workerExePath: workerExe),
+                host.OpenAsync(pdf2, password: null, workerExePath: workerExe));
+
+            var s1 = sessions[0];
+            var s2 = sessions[1];
+            try
+            {
+                Assert.True(s1.IsIsolated);
+                Assert.True(s2.IsIsolated);
+                Assert.NotNull(s1.WorkerProcessId);
+                Assert.Equal(s1.WorkerProcessId, s2.WorkerProcessId);
+                Assert.Equal(2, s1.PageCount);
+                Assert.Equal(3, s2.PageCount);
+
+                var initialPid = s1.WorkerProcessId!.Value;
+
+                // Render both documents concurrently over the single shared pipe + shm.
+                var renders = await Task.WhenAll(
+                    s1.RenderPageAsync(0, 500, ReadingTheme.Light),
+                    s2.RenderPageAsync(2, 900, ReadingTheme.Light),
+                    s1.RenderPageAsync(1, 700, ReadingTheme.Dark));
+
+                foreach (var bmp in renders)
+                {
+                    using (bmp)
+                    {
+                        Assert.True(bmp.PixelWidth >= 400);
+                        Assert.True(bmp.PixelHeight >= 400);
+                        Assert.Equal(bmp.PixelWidth * bmp.PixelHeight * 4, bmp.ByteLength);
+                        Assert.Equal((byte)255, bmp.Pixels[3]);
+                    }
+                }
+
+                // Closing one document must leave the shared worker and the other document usable.
+                s1.Dispose();
+                using (var stillAlive = await s2.RenderPageAsync(0, 600, ReadingTheme.Light))
+                {
+                    Assert.Equal((byte)255, stillAlive.Pixels[3]);
+                }
+                Assert.Equal(initialPid, s2.WorkerProcessId);
+
+                // Killing the shared worker fires Crashed on active leases and resets the host.
+                var crashedTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                s2.Crashed += reason => crashedTcs.TrySetResult(reason);
+
+                using (var proc = Process.GetProcessById(initialPid))
+                {
+                    proc.Kill(entireProcessTree: true);
+                }
+
+                var completed = await Task.WhenAny(crashedTcs.Task, Task.Delay(5000));
+                Assert.Same(crashedTcs.Task, completed);
+
+                // Subsequent Open spawns a fresh worker process.
+                using var reopened = await host.OpenAsync(pdf2, password: null, workerExePath: workerExe);
+                Assert.NotNull(reopened.WorkerProcessId);
+                Assert.NotEqual(initialPid, reopened.WorkerProcessId);
+                using var afterRestart = await reopened.RenderPageAsync(1, 500, ReadingTheme.Light);
+                Assert.Equal((byte)255, afterRestart.Pixels[3]);
+            }
+            finally
+            {
+                s1.Dispose();
+                s2.Dispose();
+            }
+        }
+        finally
+        {
+            if (File.Exists(pdf1)) File.Delete(pdf1);
+            if (File.Exists(pdf2)) File.Delete(pdf2);
+        }
+    }
+
+    [Fact]
     public async Task JobWorker_ExportsTextFileOutOfProcess()
     {
         var workerExe = FindWorkerExe();

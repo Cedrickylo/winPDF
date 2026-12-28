@@ -8,6 +8,12 @@
     <PublishProfile>win-$(Platform).pubxml</PublishProfile>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <PublishAot>true</PublishAot>
+    <OptimizationPreference>Size</OptimizationPreference>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\WinPdf.Core\WinPdf.Core.csproj" />
   </ItemGroup>

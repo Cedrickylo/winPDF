@@ -31,13 +31,12 @@ if ($LASTEXITCODE -ne 0) {
 
 $WorkerProj = Join-Path $RepoRoot "src\WinPdf.Worker\WinPdf.Worker.csproj"
 if (Test-Path $WorkerProj) {
-    Write-Host "==> Publishing WinPdf.Worker (isolated PDF engine worker)..." -ForegroundColor Cyan
+    Write-Host "==> Publishing WinPdf.Worker (Native AOT PDF engine worker)..." -ForegroundColor Cyan
     $WorkerTempDir = Join-Path $RepoRoot "publish\worker-temp"
     if (Test-Path $WorkerTempDir) { Remove-Item -Recurse -Force $WorkerTempDir }
     dotnet publish $WorkerProj `
         -c $Configuration `
         -r $Runtime `
-        --no-self-contained `
         -p:DebugType=none `
         -p:DebugSymbols=false `
         -o $WorkerTempDir
@@ -48,6 +47,27 @@ if (Test-Path $WorkerProj) {
         Copy-Item -Force $_.FullName -Destination (Join-Path $FullPublishDir $_.Name)
     }
     Remove-Item -Recurse -Force $WorkerTempDir
+}
+
+$JobWorkerProj = Join-Path $RepoRoot "src\WinPdf.JobWorker\WinPdf.JobWorker.csproj"
+if (Test-Path $JobWorkerProj) {
+    Write-Host "==> Publishing WinPdf.JobWorker (framework-dependent export/OCR worker)..." -ForegroundColor Cyan
+    $JobWorkerTempDir = Join-Path $RepoRoot "publish\jobworker-temp"
+    if (Test-Path $JobWorkerTempDir) { Remove-Item -Recurse -Force $JobWorkerTempDir }
+    dotnet publish $JobWorkerProj `
+        -c $Configuration `
+        -r $Runtime `
+        --no-self-contained `
+        -p:DebugType=none `
+        -p:DebugSymbols=false `
+        -o $JobWorkerTempDir
+    if ($LASTEXITCODE -ne 0) {
+        throw "WinPdf.JobWorker publish failed with exit code $LASTEXITCODE"
+    }
+    Get-ChildItem -Path $JobWorkerTempDir -File | Where-Object { $_.Name -like "WinPdf.JobWorker*" } | ForEach-Object {
+        Copy-Item -Force $_.FullName -Destination (Join-Path $FullPublishDir $_.Name)
+    }
+    Remove-Item -Recurse -Force $JobWorkerTempDir
 }
 
 $ShellExtProj = Join-Path $RepoRoot "src\WinPdf.ShellExt\WinPdf.ShellExt.csproj"

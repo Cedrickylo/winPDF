@@ -111,6 +111,7 @@ public static class PdfWorkerCommand
     public const string ExtractPageText = "extractPageText";
     public const string Search = "search";
     public const string TrimMemory = "trimMemory";
+    public const string CloseDocument = "closeDocument";
     public const string Close = "close";
 
     // Short-lived heavy job commands (run via --job-pipe, then worker exits)
@@ -150,6 +151,7 @@ public sealed class WorkerJobMessage
 public sealed class WorkerRequest
 {
     public string Command { get; set; } = string.Empty;
+    public int DocumentId { get; set; }
     public string? FilePath { get; set; }
     public string? Password { get; set; }
     public int PageIndex { get; set; }
@@ -193,6 +195,7 @@ public sealed class WorkerResponse
 
 public sealed class WorkerOpenResult
 {
+    public int DocumentId { get; set; }
     public required PdfDocumentInfo Info { get; set; }
     public required List<PdfPageInfo> Pages { get; set; }
     public bool IsPasswordProtected { get; set; }

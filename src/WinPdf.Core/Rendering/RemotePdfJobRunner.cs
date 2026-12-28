@@ -150,6 +150,12 @@ public static class RemotePdfJobRunner
             workerExe = null;
             return false;
         }
+        var jobWorkerCandidate = Path.Combine(AppContext.BaseDirectory, "WinPdf.JobWorker.exe");
+        if (File.Exists(jobWorkerCandidate))
+        {
+            workerExe = jobWorkerCandidate;
+            return true;
+        }
         workerExe = RemotePdfDocumentSession.ResolveWorkerExecutablePath();
         return workerExe is not null;
     }
