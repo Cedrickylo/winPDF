@@ -198,7 +198,7 @@ public sealed class RemotePdfDocumentSession : IPdfDocumentSession
             isPooled: isPooled);
     }
 
-    public PdfTextSelectionResult GetTextSelection(int pageIndex, double normX1, double normY1, double normX2, double normY2)
+    public PdfTextSelectionResult GetTextSelection(int pageIndex, double normX1, double normY1, double normX2, double normY2, bool preserveLineBreaks = false, bool expandToWord = false)
     {
         if (_disposed || (uint)pageIndex >= (uint)Pages.Count)
             return new PdfTextSelectionResult([], string.Empty);
@@ -213,7 +213,9 @@ public sealed class RemotePdfDocumentSession : IPdfDocumentSession
                 NormX1 = normX1,
                 NormY1 = normY1,
                 NormX2 = normX2,
-                NormY2 = normY2
+                NormY2 = normY2,
+                PreserveLineBreaks = preserveLineBreaks,
+                ExpandToWord = expandToWord
             });
             return resp.TextSelectionResult ?? new PdfTextSelectionResult([], string.Empty);
         }

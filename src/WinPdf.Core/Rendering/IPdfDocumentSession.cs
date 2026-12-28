@@ -79,7 +79,9 @@ public interface IPdfDocumentSession : IDisposable
         double normX1,
         double normY1,
         double normX2,
-        double normY2);
+        double normY2,
+        bool preserveLineBreaks = false,
+        bool expandToWord = false);
 
     (PdfNormalizedRect Bounds, string Text, double EstimatedFontSize)? GetTextLineAtPoint(
         int pageIndex,

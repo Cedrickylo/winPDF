@@ -809,7 +809,9 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
         double normX1,
         double normY1,
         double normX2,
-        double normY2)
+        double normY2,
+        bool preserveLineBreaks = false,
+        bool expandToWord = false)
     {
         if (_disposed || (uint)pageIndex >= (uint)Pages.Count)
             return new PdfTextSelectionResult([], string.Empty);
@@ -849,8 +851,27 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
                     if (idx1 >= 0 && idx2 >= 0)
                     {
                         var start = Math.Min(idx1, idx2);
-                        var count = Math.Abs(idx2 - idx1) + 1;
-                        CollectTextRange(page, textPage, start, count, lineRects, textBuilder);
+                        var end = Math.Max(idx1, idx2);
+                        if (expandToWord)
+                        {
+                            static bool IsWordChar(char c) =>
+                                char.IsLetterOrDigit(c) || c is '_' or '\'' or '\u2019';
+
+                            var centerCh = (char)PdfiumNative.FPDFText_GetUnicode(textPage, start);
+                            if (IsWordChar(centerCh))
+                            {
+                                while (start > 0 && IsWordChar((char)PdfiumNative.FPDFText_GetUnicode(textPage, start - 1)))
+                                    start--;
+                                while (end + 1 < totalChars && IsWordChar((char)PdfiumNative.FPDFText_GetUnicode(textPage, end + 1)))
+                                    end++;
+                            }
+                            else if (char.IsWhiteSpace(centerCh))
+                            {
+                                return new PdfTextSelectionResult([], string.Empty);
+                            }
+                        }
+                        var count = (end - start) + 1;
+                        CollectTextRange(page, textPage, start, count, lineRects, textBuilder, preserveLineBreaks);
                     }
                     else
                     {
@@ -890,14 +911,14 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
                                     continue;
                                 }
 
-                                CollectTextRange(page, textPage, runStart, i - runStart, lineRects, textBuilder);
+                                CollectTextRange(page, textPage, runStart, i - runStart, lineRects, textBuilder, preserveLineBreaks);
                                 runStart = -1;
                             }
                         }
 
                         if (runStart >= 0)
                         {
-                            CollectTextRange(page, textPage, runStart, totalChars - runStart, lineRects, textBuilder);
+                            CollectTextRange(page, textPage, runStart, totalChars - runStart, lineRects, textBuilder, preserveLineBreaks);
                         }
                     }
 
@@ -1057,10 +1078,12 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
         int startIndex,
         int count,
         List<PdfNormalizedRect> targetRects,
-        System.Text.StringBuilder textBuilder)
+        System.Text.StringBuilder textBuilder,
+        bool preserveLineBreaks = false)
     {
         if (count <= 0) return;
 
+        var startRectCount = targetRects.Count;
         var rectCount = PdfiumNative.FPDFText_CountRects(textPage, startIndex, count);
         for (var r = 0; r < rectCount; r++)
         {
@@ -1073,7 +1096,7 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
             }
         }
 
-        if (targetRects.Count > 0)
+        if (targetRects.Count > startRectCount)
         {
             var buf = new ushort[count + 2];
             fixed (ushort* ptr = buf)
@@ -1081,12 +1104,33 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
                 var written = PdfiumNative.FPDFText_GetText(textPage, startIndex, count, ptr);
                 if (written > 1)
                 {
-                    if (textBuilder.Length > 0) textBuilder.Append(' ');
+                    if (textBuilder.Length > 0)
+                        textBuilder.Append(preserveLineBreaks ? Environment.NewLine : ' ');
                     for (var k = 0; k < written - 1; k++)
                     {
                         var c = (char)buf[k];
-                        if (c == '\r' || c == '\n') textBuilder.Append(' ');
-                        else textBuilder.Append(c);
+                        if (preserveLineBreaks)
+                        {
+                            if (c == '\r')
+                            {
+                                if (k + 1 < written - 1 && (char)buf[k + 1] == '\n')
+                                    k++;
+                                textBuilder.Append(Environment.NewLine);
+                            }
+                            else if (c == '\n')
+                            {
+                                textBuilder.Append(Environment.NewLine);
+                            }
+                            else
+                            {
+                                textBuilder.Append(c);
+                            }
+                        }
+                        else
+                        {
+                            if (c == '\r' || c == '\n') textBuilder.Append(' ');
+                            else textBuilder.Append(c);
+                        }
                     }
                 }
             }

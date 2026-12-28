@@ -34,6 +34,11 @@ public sealed class DocumentContextMenuActions
     public required Action ResetZoom { get; init; }
     public required Action CopyPageText { get; init; }
     public required Action CopyAllDocumentText { get; init; }
+    public bool HasTextSelection { get; init; }
+    public Action? CopySelectedText { get; init; }
+    public Action? HighlightSelectedText { get; init; }
+    public Action? UnderlineSelectedText { get; init; }
+    public Action? StrikethroughSelectedText { get; init; }
     public required Action AddBookmark { get; init; }
     public required Action Search { get; init; }
     public required Action ToggleFullScreen { get; init; }
@@ -171,6 +176,21 @@ public static class ContextMenuBuilder
             AppWorkspaceMode.Convert => BuildConvertModeMenu(vm, actions),
             _ => BuildReadModeMenu(vm, pageIndex, actions)
         };
+
+        if (actions.HasTextSelection)
+        {
+            var insertIdx = 0;
+            if (actions.CopySelectedText is { } copySel)
+                flyout.SecondaryCommands.Insert(insertIdx++, MakeBarItem(flyout, "\uE8C8", "Copy", copySel, "Ctrl+C"));
+            if (actions.HighlightSelectedText is { } hlSel)
+                flyout.SecondaryCommands.Insert(insertIdx++, MakeBarItem(flyout, "\uE7E6", "Highlight selection", hlSel));
+            if (actions.UnderlineSelectedText is { } ulSel)
+                flyout.SecondaryCommands.Insert(insertIdx++, MakeBarItem(flyout, "\uE8DC", "Underline selection", ulSel));
+            if (actions.StrikethroughSelectedText is { } stSel)
+                flyout.SecondaryCommands.Insert(insertIdx++, MakeBarItem(flyout, "\uEDE0", "Strikethrough selection", stSel));
+            if (insertIdx > 0)
+                flyout.SecondaryCommands.Insert(insertIdx, new AppBarSeparator());
+        }
 
         SystemEffectsService.ApplyToFlyout(flyout);
         return flyout;

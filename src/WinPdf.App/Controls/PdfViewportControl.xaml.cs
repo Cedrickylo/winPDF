@@ -141,6 +141,27 @@ public sealed partial class PdfViewportControl : UserControl
     private bool _draggingPinMoved;
     private Border? _draggingPinPreview;
 
+    // PDF text selection state (Read, Annotate/Edit Select tool, Convert; excluded in Organize)
+    private int _textSelectPageIndex = -1;
+    private NormalizedPoint _textSelectStartNorm;
+    private NormalizedPoint _textSelectEndNorm;
+    private List<PdfNormalizedRect> _textSelectLineRects = [];
+    private string _selectedText = string.Empty;
+    private PageSlot? _textSelectSlot;
+    private uint? _textSelectPointerId;
+    private Point _textSelectStartLocal;
+    private NormalizedPoint _textSelectDragStartNorm;
+    private NormalizedPoint _textSelectDragEndNorm;
+    private bool _textSelectDragging;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _textSelectThrottleTimer;
+    private long _lastTextSelectQueryTicks;
+    private bool _hasPendingTextSelectEnd;
+
+    public bool HasTextSelection => _textSelectPageIndex >= 0 && _textSelectLineRects.Count > 0 && !string.IsNullOrEmpty(_selectedText);
+    public int SelectedTextPageIndex => _textSelectPageIndex;
+    public string SelectedText => _selectedText;
+    public IReadOnlyList<PdfNormalizedRect> SelectedTextRects => _textSelectLineRects;
+
     public PdfViewportControl()
     {
         InitializeComponent();
@@ -158,6 +179,11 @@ public sealed partial class PdfViewportControl : UserControl
         _regionSettleTimer = DispatcherQueue.CreateTimer();
         _regionSettleTimer.Interval = TimeSpan.FromMilliseconds(130);
         _regionSettleTimer.IsRepeating = false;
+
+        _textSelectThrottleTimer = DispatcherQueue.CreateTimer();
+        _textSelectThrottleTimer.Interval = TimeSpan.FromMilliseconds(20);
+        _textSelectThrottleTimer.IsRepeating = false;
+        _textSelectThrottleTimer.Tick += (_, _) => FlushPendingTextSelection();
         _regionSettleTimer.Tick += (_, _) => _ = RefreshZoomedRegionsAsync();
 
         _idleTrimTimer = DispatcherQueue.CreateTimer();
@@ -423,8 +449,10 @@ public sealed partial class PdfViewportControl : UserControl
         _regionSettleTimer.Stop();
         _idleTrimTimer.Stop();
         _scrollbarHideTimer.Stop();
+        _textSelectThrottleTimer.Stop();
         CancelAndDisposeReflowCts();
         ResetDrawingState();
+        ClearTextSelection();
 
         if (_viewModel is not null)
         {
@@ -667,6 +695,13 @@ public sealed partial class PdfViewportControl : UserControl
             or nameof(DocumentTabViewModel.ActiveMode)
             or nameof(DocumentTabViewModel.HideAnnotations))
         {
+            if (_viewModel is { } vm &&
+                (vm.ActiveMode == AppWorkspaceMode.Organize ||
+                 vm.ActiveAnnotationTool != AnnotationToolKind.None ||
+                 vm.IsCommentToolActive))
+            {
+                ClearTextSelection();
+            }
             UpdateAllSlotTouchManipulationModes();
         }
     }
@@ -748,6 +783,7 @@ public sealed partial class PdfViewportControl : UserControl
         }
 
         // Fallback when page count changed: rebuild slots and restore the exact scroll offset/zoom.
+        ClearTextSelection();
         var savedH = ViewportScroll.HorizontalOffset;
         var savedV = ViewportScroll.VerticalOffset;
         var savedZoom = ViewportScroll.ZoomFactor;
@@ -790,6 +826,7 @@ public sealed partial class PdfViewportControl : UserControl
         {
             ViewportScroll.Visibility = Visibility.Collapsed;
             ReflowScroll.Visibility = Visibility.Visible;
+            ClearTextSelection();
             ClearAllSlots();
             _viewModel.Cache.InvalidateAll();
             _ = LoadReflowViewAsync();
@@ -801,6 +838,7 @@ public sealed partial class PdfViewportControl : UserControl
         ViewportScroll.Visibility = Visibility.Visible;
 
         RebuildPageSlots();
+        RedrawTextSelection();
         _ = RefreshVisiblePagesAsync(forceRerender: true);
     }
 
@@ -1093,6 +1131,7 @@ public sealed partial class PdfViewportControl : UserControl
         };
 
         var slotManipulationMode = GetDesiredSlotManipulationMode();
+        var textSelection = new Canvas { IsHitTestVisible = false, Width = width, Height = height };
         var highlights = new Canvas { IsHitTestVisible = false, Width = width, Height = height };
         var interactive = new Canvas { Width = width, Height = height, ManipulationMode = slotManipulationMode };
         var preview = new Canvas { IsHitTestVisible = false, Width = width, Height = height };
@@ -1106,6 +1145,7 @@ public sealed partial class PdfViewportControl : UserControl
         };
         grid.Children.Add(img);
         grid.Children.Add(regionSurface);
+        grid.Children.Add(textSelection);
         grid.Children.Add(highlights);
         grid.Children.Add(interactive);
         grid.Children.Add(preview);
@@ -1121,7 +1161,7 @@ public sealed partial class PdfViewportControl : UserControl
             Child = virtualize ? null : grid
         };
 
-        var slot = new PageSlot(pageIndex, leftX, topY, width, height, rotOdd, border, grid, img, regionSurface, highlights, interactive, preview);
+        var slot = new PageSlot(pageIndex, leftX, topY, width, height, rotOdd, border, grid, img, regionSurface, textSelection, highlights, interactive, preview);
 
         regionSurface.Loaded += (_, _) =>
         {
@@ -1245,17 +1285,17 @@ public sealed partial class PdfViewportControl : UserControl
         var normPt = ToUnrotatedNormalized(pos.X / slot.LogicalWidth, pos.Y / slot.LogicalHeight, vm.RotationSteps);
 
         // Select / Move / Resize added elements when using the Select tool in Annotate or Edit mode,
-        // OR open links on click in Read mode (and Ctrl+Click in Annotate/Edit)
+        // OR open links / select text in Read, Annotate, Edit (Select), and Convert modes
         if (tool == AnnotationToolKind.None)
         {
             var ctrlHeld = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
                 .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
 
+            if (vm.ActiveMode == AppWorkspaceMode.Organize)
+                return;
+
             if (vm.ActiveMode == AppWorkspaceMode.Read || ctrlHeld)
             {
-                _linkClickSlot = slot;
-                _linkClickScreenPos = e.GetCurrentPoint(ViewportScroll).Position;
-                _linkClickNorm = normPt;
                 if (ctrlHeld)
                 {
                     if (TryActivateLinkAt(vm, slot.PageIndex, normPt.X, normPt.Y))
@@ -1265,103 +1305,136 @@ public sealed partial class PdfViewportControl : UserControl
                         return;
                     }
                 }
-                if (vm.ActiveMode == AppWorkspaceMode.Read)
+                if (isTouch && vm.ActiveMode == AppWorkspaceMode.Read)
+                {
+                    _linkClickSlot = slot;
+                    _linkClickScreenPos = e.GetCurrentPoint(ViewportScroll).Position;
+                    _linkClickNorm = normPt;
                     return;
+                }
             }
 
-            if (vm.ActiveMode is not (AppWorkspaceMode.Annotate or AppWorkspaceMode.Edit) || vm.HideAnnotations)
-                return;
-
-            // 1. Check rotation handle & 4 corner resize handles of currently selected element first
-            if (vm.SelectedAnnotation is { } currentSel &&
-                currentSel.PageIndex == slot.PageIndex)
+            if (vm.ActiveMode is AppWorkspaceMode.Annotate or AppWorkspaceMode.Edit && !vm.HideAnnotations)
             {
-                if (AnnotationRotationMath.IsRotatableKind(currentSel.Kind) &&
-                    HitTestRotationHandle(slot, currentSel, pos, vm.RotationSteps, isTouch))
+                // 1. Check rotation handle & 4 corner resize handles of currently selected element first
+                if (vm.SelectedAnnotation is { } currentSel &&
+                    currentSel.PageIndex == slot.PageIndex)
                 {
-                    BeginRotateElement(slot, currentSel, pos, e.Pointer);
+                    if (AnnotationRotationMath.IsRotatableKind(currentSel.Kind) &&
+                        HitTestRotationHandle(slot, currentSel, pos, vm.RotationSteps, isTouch))
+                    {
+                        BeginRotateElement(slot, currentSel, pos, e.Pointer);
+                        e.Handled = true;
+                        return;
+                    }
+
+                    if (IsResizableKind(currentSel.Kind))
+                    {
+                        var corner = HitTestResizeHandle(slot, currentSel, pos, vm.RotationSteps, isTouch);
+                        if (corner >= 0)
+                        {
+                            BeginManipulateElement(slot, currentSel, corner, normPt, e.Pointer);
+                            e.Handled = true;
+                            return;
+                        }
+                    }
+                }
+
+                // 2. Hit-test embedded paperclip pins (click opens full manager; drag moves pin!)
+                var hitPin = HitTestEmbeddedAttachmentPin(vm, slot.PageIndex, normPt.X, normPt.Y);
+                if (hitPin is not null)
+                {
+                    _drawingSlot = slot;
+                    _activePointerId = e.Pointer.PointerId;
+                    _draggingPinFileName = ExtractAttachmentFileName(hitPin);
+                    _draggingPinStartLocal = pos;
+                    _draggingPinMoved = false;
+                    _draggingPinPreview = null;
+                    slot.Grid.CancelDirectManipulations();
+                    slot.Grid.CapturePointer(e.Pointer);
                     e.Handled = true;
                     return;
                 }
 
-                if (IsResizableKind(currentSel.Kind))
+                // 3. Hit-test existing added annotations (topmost first)
+                var hit = HitTestAnnotationAt(vm, slot.PageIndex, normPt.X, normPt.Y, isTouch);
+                if (hit is not null)
                 {
-                    var corner = HitTestResizeHandle(slot, currentSel, pos, vm.RotationSteps, isTouch);
-                    if (corner >= 0)
+                    var now = DateTimeOffset.UtcNow;
+                    var isDoubleClick = string.Equals(_lastClickedItemId, hit.Id, StringComparison.Ordinal) &&
+                        (now - _lastClickTime).TotalMilliseconds < 420;
+                    _lastClickTime = now;
+                    _lastClickedItemId = hit.Id;
+
+                    vm.SelectedAnnotation = hit;
+
+                    if (isDoubleClick && hit.Kind is AnnotationToolKind.AddText or AnnotationToolKind.TextBox or AnnotationToolKind.Stamp or AnnotationToolKind.StickyNote or AnnotationToolKind.Link)
                     {
-                        BeginManipulateElement(slot, currentSel, corner, normPt, e.Pointer);
+                        AnnotationDoubleClicked?.Invoke(hit);
+                        e.Handled = true;
+                        return;
+                    }
+
+                    if (IsMovableKind(hit.Kind))
+                    {
+                        BeginManipulateElement(slot, hit, -1, normPt, e.Pointer);
+                    }
+
+                    e.Handled = true;
+                    return;
+                }
+            }
+
+            // Double-click on page text:
+            // - In Edit mode: keep existing in-place text edit
+            // - In Read/Annotate/Convert: select clicked word
+            if (!isTouch)
+            {
+                var now = DateTimeOffset.UtcNow;
+                var clickKey = $"__text_p{slot.PageIndex}";
+                var isDoubleClick = string.Equals(_lastClickedItemId, clickKey, StringComparison.Ordinal) &&
+                    (now - _lastClickTime).TotalMilliseconds < 420;
+                _lastClickTime = now;
+                _lastClickedItemId = clickKey;
+
+                if (isDoubleClick)
+                {
+                    if (vm.ActiveMode == AppWorkspaceMode.Edit)
+                    {
+                        var lineHit = vm.Session.GetTextLineAtPoint(slot.PageIndex, normPt.X, normPt.Y);
+                        if (lineHit is { } lh)
+                        {
+                            ClearTextSelection();
+                            ExistingTextLineClicked?.Invoke(slot.PageIndex, lh.Bounds, lh.Text, lh.EstimatedFontSize);
+                            e.Handled = true;
+                            return;
+                        }
+                    }
+                    else if (TrySelectWordAt(slot, normPt))
+                    {
+                        vm.CurrentPageNumber = Math.Clamp(slot.PageIndex + 1, 1, Math.Max(1, vm.PageCount));
+                        if (vm.SelectedAnnotation is not null)
+                            vm.SelectedAnnotation = null;
                         e.Handled = true;
                         return;
                     }
                 }
-            }
 
-            // 2. Hit-test embedded paperclip pins (click opens full manager; drag moves pin!)
-            var hitPin = HitTestEmbeddedAttachmentPin(vm, slot.PageIndex, normPt.X, normPt.Y);
-            if (hitPin is not null)
-            {
-                _drawingSlot = slot;
-                _activePointerId = e.Pointer.PointerId;
-                _draggingPinFileName = ExtractAttachmentFileName(hitPin);
-                _draggingPinStartLocal = pos;
-                _draggingPinMoved = false;
-                _draggingPinPreview = null;
+                // Begin mouse/pen text-selection drag candidate (>=4px threshold on move)
+                _textSelectSlot = slot;
+                _textSelectPointerId = e.Pointer.PointerId;
+                _textSelectStartLocal = pos;
+                _textSelectDragStartNorm = normPt;
+                _textSelectDragEndNorm = normPt;
+                _textSelectDragging = false;
+                _hasPendingTextSelectEnd = false;
                 slot.Grid.CancelDirectManipulations();
                 slot.Grid.CapturePointer(e.Pointer);
                 e.Handled = true;
                 return;
             }
 
-            // 3. Hit-test existing added annotations (topmost first)
-            var hit = HitTestAnnotationAt(vm, slot.PageIndex, normPt.X, normPt.Y, isTouch);
-            if (hit is not null)
-            {
-                var now = DateTimeOffset.UtcNow;
-                var isDoubleClick = string.Equals(_lastClickedItemId, hit.Id, StringComparison.Ordinal) &&
-                    (now - _lastClickTime).TotalMilliseconds < 420;
-                _lastClickTime = now;
-                _lastClickedItemId = hit.Id;
-
-                vm.SelectedAnnotation = hit;
-
-                if (isDoubleClick && hit.Kind is AnnotationToolKind.AddText or AnnotationToolKind.TextBox or AnnotationToolKind.Stamp or AnnotationToolKind.StickyNote or AnnotationToolKind.Link)
-                {
-                    AnnotationDoubleClicked?.Invoke(hit);
-                    e.Handled = true;
-                    return;
-                }
-
-                if (IsMovableKind(hit.Kind))
-                {
-                    BeginManipulateElement(slot, hit, -1, normPt, e.Pointer);
-                }
-
-                e.Handled = true;
-                return;
-            }
-
-            // Clicked blank area: in Edit mode, allow double-clicking saved PDF text to edit it in place
-            if (vm.ActiveMode == AppWorkspaceMode.Edit)
-            {
-                var now = DateTimeOffset.UtcNow;
-                var isDoubleClick = string.Equals(_lastClickedItemId, $"__text_p{slot.PageIndex}", StringComparison.Ordinal) &&
-                    (now - _lastClickTime).TotalMilliseconds < 420;
-                _lastClickTime = now;
-                _lastClickedItemId = $"__text_p{slot.PageIndex}";
-
-                if (isDoubleClick)
-                {
-                    var lineHit = vm.Session.GetTextLineAtPoint(slot.PageIndex, normPt.X, normPt.Y);
-                    if (lineHit is { } lh)
-                    {
-                        ExistingTextLineClicked?.Invoke(slot.PageIndex, lh.Bounds, lh.Text, lh.EstimatedFontSize);
-                        e.Handled = true;
-                        return;
-                    }
-                }
-            }
-
-            // Clicked blank area: deselect cleanly and let ScrollViewer handle pan
+            // Clicked blank area on touch: deselect cleanly and let ScrollViewer handle pan
             if (vm.SelectedAnnotation is not null)
                 vm.SelectedAnnotation = null;
             return;
@@ -1507,7 +1580,53 @@ public sealed partial class PdfViewportControl : UserControl
     private void PageSlot_PointerMoved(PageSlot slot, PointerRoutedEventArgs e)
     {
         var vm = _viewModel;
-        if (vm is null || !ReferenceEquals(_drawingSlot, slot)) return;
+        if (vm is null) return;
+
+        if (ReferenceEquals(_textSelectSlot, slot) &&
+            _textSelectPointerId.HasValue &&
+            e.Pointer.PointerId == _textSelectPointerId.Value)
+        {
+            if (_isTwoFingerGesture || _touchContacts.Count >= 2)
+            {
+                slot.Grid.ReleasePointerCapture(e.Pointer);
+                ResetTextSelectionDragState();
+                return;
+            }
+
+            var cur = e.GetCurrentPoint(slot.Grid).Position;
+            cur = new Point(Math.Clamp(cur.X, 0, slot.LogicalWidth), Math.Clamp(cur.Y, 0, slot.LogicalHeight));
+            var dx = cur.X - _textSelectStartLocal.X;
+            var dy = cur.Y - _textSelectStartLocal.Y;
+            if (!_textSelectDragging)
+            {
+                if (dx * dx + dy * dy < 16.0)
+                {
+                    e.Handled = true;
+                    return;
+                }
+                _textSelectDragging = true;
+            }
+
+            var endNorm = ToUnrotatedNormalized(cur.X / slot.LogicalWidth, cur.Y / slot.LogicalHeight, vm.RotationSteps);
+            _textSelectDragEndNorm = endNorm;
+            var elapsedMs = System.Diagnostics.Stopwatch.GetElapsedTime(_lastTextSelectQueryTicks).TotalMilliseconds;
+            if (elapsedMs >= 20.0)
+            {
+                _textSelectThrottleTimer.Stop();
+                _hasPendingTextSelectEnd = false;
+                UpdateTextSelectionRange(slot, _textSelectDragStartNorm, endNorm);
+            }
+            else
+            {
+                _hasPendingTextSelectEnd = true;
+                if (!_textSelectThrottleTimer.IsRunning)
+                    _textSelectThrottleTimer.Start();
+            }
+            e.Handled = true;
+            return;
+        }
+
+        if (!ReferenceEquals(_drawingSlot, slot)) return;
         if (_activePointerId.HasValue && e.Pointer.PointerId != _activePointerId.Value) return;
 
         // Live drag-to-move for embedded paperclip pin
@@ -1654,7 +1773,18 @@ public sealed partial class PdfViewportControl : UserControl
     private void PageSlot_PointerCanceled(PageSlot slot, PointerRoutedEventArgs e)
     {
         var vm = _viewModel;
-        if (vm is null || !ReferenceEquals(_drawingSlot, slot)) return;
+        if (vm is null) return;
+
+        if (ReferenceEquals(_textSelectSlot, slot) &&
+            _textSelectPointerId.HasValue &&
+            e.Pointer.PointerId == _textSelectPointerId.Value)
+        {
+            slot.Grid.ReleasePointerCapture(e.Pointer);
+            ResetTextSelectionDragState();
+            return;
+        }
+
+        if (!ReferenceEquals(_drawingSlot, slot)) return;
         if (_activePointerId.HasValue && e.Pointer.PointerId != _activePointerId.Value) return;
 
         // If an in-progress ink stroke already captured real points before a cancel/capture-loss, keep it;
@@ -1691,7 +1821,45 @@ public sealed partial class PdfViewportControl : UserControl
     private void PageSlot_PointerReleased(PageSlot slot, PointerRoutedEventArgs e)
     {
         var vm = _viewModel;
-        if (vm is null || !ReferenceEquals(_drawingSlot, slot)) return;
+        if (vm is null) return;
+
+        if (ReferenceEquals(_textSelectSlot, slot) &&
+            _textSelectPointerId.HasValue &&
+            e.Pointer.PointerId == _textSelectPointerId.Value)
+        {
+            slot.Grid.ReleasePointerCapture(e.Pointer);
+            var wasDragging = _textSelectDragging;
+            var startNorm = _textSelectDragStartNorm;
+            var endPos = e.GetCurrentPoint(slot.Grid).Position;
+            endPos = new Point(Math.Clamp(endPos.X, 0, slot.LogicalWidth), Math.Clamp(endPos.Y, 0, slot.LogicalHeight));
+            var endNorm = ToUnrotatedNormalized(endPos.X / slot.LogicalWidth, endPos.Y / slot.LogicalHeight, vm.RotationSteps);
+            ResetTextSelectionDragState();
+
+            if (wasDragging)
+            {
+                UpdateTextSelectionRange(slot, startNorm, endNorm);
+                vm.CurrentPageNumber = Math.Clamp(slot.PageIndex + 1, 1, Math.Max(1, vm.PageCount));
+                if (HasTextSelection && vm.SelectedAnnotation is not null)
+                    vm.SelectedAnnotation = null;
+            }
+            else
+            {
+                // Crisp click (<4px): clear active text selection and fall through to link / sticky note / deselect
+                ClearTextSelection();
+                if (!TryActivateStickyNoteAt(vm, slot.PageIndex, endNorm.X, endNorm.Y) &&
+                    vm.ActiveMode == AppWorkspaceMode.Read)
+                {
+                    TryActivateLinkAt(vm, slot.PageIndex, endNorm.X, endNorm.Y);
+                }
+                if (vm.SelectedAnnotation is not null)
+                    vm.SelectedAnnotation = null;
+            }
+
+            e.Handled = true;
+            return;
+        }
+
+        if (!ReferenceEquals(_drawingSlot, slot)) return;
         if (_activePointerId.HasValue && e.Pointer.PointerId != _activePointerId.Value) return;
 
         slot.Grid.ReleasePointerCapture(e.Pointer);
@@ -4255,10 +4423,151 @@ public sealed partial class PdfViewportControl : UserControl
         var vm = _viewModel;
         if (vm is null || _slots.Count == 0 || vm.LayoutMode == PageLayoutMode.Reflow) return;
 
+        RedrawTextSelection();
         var version = ++_highlightsVersion;
         var (first, last) = GetVisiblePageRange();
         for (var i = Math.Max(0, first - 1); i <= Math.Min(_slots.Count - 1, last + 1); i++)
             DrawHighlightsForSlot(_slots[i], vm, version);
+    }
+
+    public void ClearTextSelection()
+    {
+        ResetTextSelectionDragState();
+        var prevPage = _textSelectPageIndex;
+        _textSelectPageIndex = -1;
+        _textSelectLineRects = [];
+        _selectedText = string.Empty;
+        if (prevPage >= 0 && prevPage < _slots.Count)
+            _slots[prevPage].TextSelection.Children.Clear();
+    }
+
+    public bool CopySelectedText()
+    {
+        if (!HasTextSelection) return false;
+        try
+        {
+            var dp = new Windows.ApplicationModel.DataTransfer.DataPackage();
+            dp.SetText(_selectedText);
+            Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public bool SelectAllTextOnCurrentPage()
+    {
+        var vm = _viewModel;
+        if (vm is null || vm.ActiveMode == AppWorkspaceMode.Organize || vm.LayoutMode == PageLayoutMode.Reflow)
+            return false;
+        var pageIndex = Math.Clamp(vm.CurrentPageNumber - 1, 0, Math.Max(0, vm.PageCount - 1));
+        if ((uint)pageIndex >= (uint)_slots.Count) return false;
+
+        var res = vm.Session.GetTextSelection(pageIndex, 0, 0, 1, 1, preserveLineBreaks: true);
+        if (res.LineRects.Count == 0 || string.IsNullOrEmpty(res.SelectedText))
+        {
+            ClearTextSelection();
+            return false;
+        }
+
+        ApplyTextSelection(pageIndex, new NormalizedPoint(0, 0), new NormalizedPoint(1, 1), res);
+        return true;
+    }
+
+    private void ResetTextSelectionDragState()
+    {
+        _textSelectThrottleTimer.Stop();
+        _hasPendingTextSelectEnd = false;
+        _textSelectSlot = null;
+        _textSelectPointerId = null;
+        _textSelectDragging = false;
+    }
+
+    private void FlushPendingTextSelection()
+    {
+        if (!_hasPendingTextSelectEnd || _textSelectSlot is null) return;
+        _hasPendingTextSelectEnd = false;
+        UpdateTextSelectionRange(_textSelectSlot, _textSelectDragStartNorm, _textSelectDragEndNorm);
+    }
+
+    private void UpdateTextSelectionRange(PageSlot slot, NormalizedPoint startNorm, NormalizedPoint endNorm)
+    {
+        var vm = _viewModel;
+        if (vm is null) return;
+        _lastTextSelectQueryTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        var res = vm.Session.GetTextSelection(slot.PageIndex, startNorm.X, startNorm.Y, endNorm.X, endNorm.Y, preserveLineBreaks: true);
+        if (res.LineRects.Count == 0 || string.IsNullOrEmpty(res.SelectedText))
+        {
+            if (_textSelectPageIndex >= 0 && _textSelectPageIndex < _slots.Count)
+                _slots[_textSelectPageIndex].TextSelection.Children.Clear();
+            _textSelectPageIndex = -1;
+            _textSelectLineRects = [];
+            _selectedText = string.Empty;
+            return;
+        }
+
+        ApplyTextSelection(slot.PageIndex, startNorm, endNorm, res);
+    }
+
+    private bool TrySelectWordAt(PageSlot slot, NormalizedPoint normPt)
+    {
+        var vm = _viewModel;
+        if (vm is null) return false;
+        var res = vm.Session.GetTextSelection(slot.PageIndex, normPt.X, normPt.Y, normPt.X, normPt.Y, preserveLineBreaks: true, expandToWord: true);
+        if (res.LineRects.Count == 0 || string.IsNullOrEmpty(res.SelectedText))
+            return false;
+
+        ApplyTextSelection(slot.PageIndex, normPt, normPt, res);
+        return true;
+    }
+
+    private void ApplyTextSelection(int pageIndex, NormalizedPoint startNorm, NormalizedPoint endNorm, PdfTextSelectionResult result)
+    {
+        var prevPage = _textSelectPageIndex;
+        if (prevPage >= 0 && prevPage != pageIndex && prevPage < _slots.Count)
+            _slots[prevPage].TextSelection.Children.Clear();
+
+        _textSelectPageIndex = pageIndex;
+        _textSelectStartNorm = startNorm;
+        _textSelectEndNorm = endNorm;
+        _textSelectLineRects = [.. result.LineRects];
+        _selectedText = result.SelectedText;
+        RedrawTextSelection();
+    }
+
+    private void RedrawTextSelection()
+    {
+        var vm = _viewModel;
+        if (vm is null || _textSelectPageIndex < 0 || _textSelectPageIndex >= _slots.Count)
+            return;
+
+        var slot = _slots[_textSelectPageIndex];
+        var canvas = slot.TextSelection;
+        canvas.Children.Clear();
+        if (_textSelectLineRects.Count == 0) return;
+
+        var accent = Color.FromArgb(255, 0, 120, 212);
+        if (Application.Current?.Resources.TryGetValue("SystemAccentColor", out var obj) == true && obj is Color c)
+            accent = c;
+        var fill = new SolidColorBrush(Color.FromArgb(82, accent.R, accent.G, accent.B));
+
+        foreach (var raw in _textSelectLineRects)
+        {
+            var tr = TransformRect(raw, vm.RotationSteps);
+            var rect = new Rectangle
+            {
+                Width = Math.Max(2, tr.Width * slot.LogicalWidth),
+                Height = Math.Max(4, tr.Height * slot.LogicalHeight),
+                Fill = fill,
+                RadiusX = 1.5,
+                RadiusY = 1.5
+            };
+            Canvas.SetLeft(rect, tr.X * slot.LogicalWidth);
+            Canvas.SetTop(rect, tr.Y * slot.LogicalHeight);
+            canvas.Children.Add(rect);
+        }
     }
 
     private static void DrawHighlightsForSlot(PageSlot slot, DocumentTabViewModel vm, long highlightsVersion)
@@ -4366,6 +4675,7 @@ public sealed partial class PdfViewportControl : UserControl
         Grid grid,
         Image image,
         PdfTiledPageSurface regionSurface,
+        Canvas textSelection,
         Canvas highlights,
         Canvas interactive,
         Canvas preview)
@@ -4380,6 +4690,7 @@ public sealed partial class PdfViewportControl : UserControl
         public Grid Grid { get; } = grid;
         public Image Image { get; } = image;
         public PdfTiledPageSurface RegionSurface { get; } = regionSurface;
+        public Canvas TextSelection { get; } = textSelection;
         public Canvas Highlights { get; } = highlights;
         public Canvas Interactive { get; } = interactive;
         public Canvas Preview { get; } = preview;
@@ -4629,6 +4940,12 @@ public sealed partial class PdfViewportControl : UserControl
             }
 
             ResetDrawingState();
+        }
+
+        if (_textSelectSlot is not null)
+        {
+            _textSelectSlot.Grid.ReleasePointerCaptures();
+            ResetTextSelectionDragState();
         }
 
         if (_preTouchSelectedAnnotation != vm.SelectedAnnotation &&

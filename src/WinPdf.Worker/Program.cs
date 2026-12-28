@@ -264,7 +264,14 @@ internal static class Program
                         return new WorkerResponse
                         {
                             Ok = true,
-                            TextSelectionResult = session.GetTextSelection(req.PageIndex, req.NormX1, req.NormY1, req.NormX2, req.NormY2)
+                            TextSelectionResult = session.GetTextSelection(
+                                req.PageIndex,
+                                req.NormX1,
+                                req.NormY1,
+                                req.NormX2,
+                                req.NormY2,
+                                req.PreserveLineBreaks,
+                                req.ExpandToWord)
                         };
                     }
 

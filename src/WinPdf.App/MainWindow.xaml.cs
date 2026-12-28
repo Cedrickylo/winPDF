@@ -1281,6 +1281,8 @@ public sealed partial class MainWindow : Window
         var now = DateTimeOffset.UtcNow;
         foreach (var removed in e.RemovedItems.OfType<TabViewItem>())
         {
+            if (removed.Content is DocumentTabView prevDocView)
+                prevDocView.ClearTextSelection();
             if (removed.Tag is DocumentTabViewModel prevDoc)
             {
                 prevDoc.LastActiveUtc = now;
@@ -1744,14 +1746,30 @@ public sealed partial class MainWindow : Window
                     e.Handled = true;
                 }
                 break;
+            case VirtualKey.A:
+                if (activeDocView is not null &&
+                    activeDocVm is not null &&
+                    activeDocVm.ActiveMode != AppWorkspaceMode.Organize &&
+                    FocusManager.GetFocusedElement(RootLayout.XamlRoot) is not TextBox and not PasswordBox and not RichEditBox)
+                {
+                    if (activeDocView.TrySelectAllText())
+                        e.Handled = true;
+                }
+                break;
             case VirtualKey.C:
                 if (activeDocView is not null &&
-                    InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
-                        .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down) &&
-                    FocusManager.GetFocusedElement(RootLayout.XamlRoot) is not TextBox and not PasswordBox)
+                    FocusManager.GetFocusedElement(RootLayout.XamlRoot) is not TextBox and not PasswordBox and not RichEditBox)
                 {
-                    activeDocView.TriggerCropPages();
-                    e.Handled = true;
+                    if (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
+                        .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down))
+                    {
+                        activeDocView.TriggerCropPages();
+                        e.Handled = true;
+                    }
+                    else if (activeDocView.TryCopySelectedText())
+                    {
+                        e.Handled = true;
+                    }
                 }
                 break;
             case VirtualKey.R:

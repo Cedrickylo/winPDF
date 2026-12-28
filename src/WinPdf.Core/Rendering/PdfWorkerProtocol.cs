@@ -172,6 +172,8 @@ public sealed class WorkerRequest
     public double NormY1 { get; set; }
     public double NormX2 { get; set; }
     public double NormY2 { get; set; }
+    public bool PreserveLineBreaks { get; set; }
+    public bool ExpandToWord { get; set; }
     public string? Query { get; set; }
     public bool MatchCase { get; set; }
     public bool MatchWholeWord { get; set; }

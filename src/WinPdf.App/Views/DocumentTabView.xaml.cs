@@ -587,9 +587,20 @@ public sealed partial class DocumentTabView : UserControl
             _vm.DeleteSelectedAnnotation();
     }
 
+    public bool TryCopySelectedText() => Viewport.CopySelectedText();
+
+    public bool TrySelectAllText() => Viewport.SelectAllTextOnCurrentPage();
+
+    public void ClearTextSelection() => Viewport.ClearTextSelection();
+
     public bool TryClearActiveTool()
     {
         if (_vm is null) return false;
+        if (Viewport.HasTextSelection)
+        {
+            Viewport.ClearTextSelection();
+            return true;
+        }
         if (_vm.SelectedAnnotation is not null)
         {
             _vm.SelectedAnnotation = null;
@@ -3174,6 +3185,11 @@ public sealed partial class DocumentTabView : UserControl
         ResetZoom = ResetZoom,
         CopyPageText = () => CopyPageTextToClipboard(pageIndex),
         CopyAllDocumentText = CopyAllDocumentTextToClipboard,
+        HasTextSelection = Viewport.HasTextSelection,
+        CopySelectedText = () => Viewport.CopySelectedText(),
+        HighlightSelectedText = () => ApplyMarkupToSelectedText(AnnotationToolKind.Highlight),
+        UnderlineSelectedText = () => ApplyMarkupToSelectedText(AnnotationToolKind.Underline),
+        StrikethroughSelectedText = () => ApplyMarkupToSelectedText(AnnotationToolKind.Strikethrough),
         AddBookmark = () => AddBookmark_Click(this, new RoutedEventArgs()),
         Search = OpenAndFocusSearch,
         ToggleFullScreen = () => ToggleFullScreenRequested?.Invoke(),
@@ -3224,6 +3240,32 @@ public sealed partial class DocumentTabView : UserControl
         ConvertToXml = () => ConvertToXml_Click(this, new RoutedEventArgs()),
         ConvertToText = () => ConvertToText_Click(this, new RoutedEventArgs())
     };
+
+    private void ApplyMarkupToSelectedText(AnnotationToolKind kind)
+    {
+        if (_vm is null || !Viewport.HasTextSelection) return;
+        var rects = Viewport.SelectedTextRects;
+        if (rects.Count == 0) return;
+
+        var minX = rects.Min(r => r.X);
+        var minY = rects.Min(r => r.Y);
+        var maxX = rects.Max(r => r.X + r.Width);
+        var maxY = rects.Max(r => r.Y + r.Height);
+
+        _vm.AnnotationsStore.Add(new AnnotationItem
+        {
+            PageIndex = Viewport.SelectedTextPageIndex,
+            Kind = kind,
+            Bounds = new PdfNormalizedRect(minX, minY, Math.Max(0.005, maxX - minX), Math.Max(0.005, maxY - minY)),
+            ColorArgb = _vm.ActiveAnnotationColorArgb,
+            StrokeWidth = _vm.ActiveStrokeWidth,
+            Opacity = _vm.ActiveAnnotationOpacity,
+            Text = Viewport.SelectedText,
+            TextRects = [.. rects]
+        });
+
+        Viewport.ClearTextSelection();
+    }
 
     private void CopyPageTextToClipboard(int pageIndex)
     {
