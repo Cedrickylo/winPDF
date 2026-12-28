@@ -126,9 +126,86 @@ begin
   Result := HasRuntimeInSubkeys(HKCU, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'WindowsAppRuntime', '');
 end;
 
+function HasDotNet11DesktopRuntime(): Boolean;
+var
+  FindRec: TFindRec;
+  SharedFxDir: String;
+  ValueNames: TArrayOfString;
+  I: Integer;
+begin
+  Result := False;
+
+  // Primary check: standard x64 dotnet shared framework folder for .NET 11 Desktop Runtime
+  SharedFxDir := ExpandConstant('{commonpf64}\dotnet\shared\Microsoft.WindowsDesktop.App');
+  if FindFirst(SharedFxDir + '\11.*', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+        begin
+          Result := True;
+          Exit;
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+
+  // Fallback check: dotnet Setup registry entries for x64 Microsoft.WindowsDesktop.App 11.x
+  if RegGetValueNames(
+    HKLM,
+    'SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.WindowsDesktop.App',
+    ValueNames) then
+  begin
+    for I := 0 to GetArrayLength(ValueNames) - 1 do
+    begin
+      if Pos('11.', ValueNames[I]) = 1 then
+      begin
+        Result := True;
+        Exit;
+      end;
+    end;
+  end;
+
+  // Fallback check: Programs and Features uninstall key
+  Result := HasRuntimeInSubkeys(
+    HKLM,
+    'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
+    'Microsoft Windows Desktop Runtime - 11.',
+    'x64');
+end;
+
+function HasWinget(): Boolean;
+var
+  ResultCode: Integer;
+begin
+  Result := FileExists(ExpandConstant('{localappdata}\Microsoft\WindowsApps\winget.exe'));
+  if Result then Exit;
+
+  Result := Exec('cmd.exe', '/c where winget.exe >nul 2>nul', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
+end;
+
+function InstallRuntimeWithWinget(const PackageId: String; const DisplayName: String): Boolean;
+var
+  ResultCode: Integer;
+  Params: String;
+begin
+  WizardForm.StatusLabel.Caption := 'Installing ' + DisplayName + '...';
+  WizardForm.FilenameLabel.Caption := 'Downloading from Microsoft via winget (this may take a moment)...';
+  Params := 'install --id ' + PackageId +
+    ' --exact --source winget --architecture x64' +
+    ' --accept-package-agreements --accept-source-agreements --silent';
+  Result := Exec('winget.exe', Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;
+  ErrorCode: Integer;
+  NeedDotNet11: Boolean;
+  NeedWinAppRt: Boolean;
+  FallbackMsg: String;
 begin
   // Release any COM Surrogate (dllhost.exe) instance holding WinPdf.ShellExt.dll loaded
   Exec(
@@ -138,23 +215,91 @@ begin
     SW_HIDE,
     ewWaitUntilTerminated,
     ResultCode);
+
+  NeedDotNet11 := not HasDotNet11DesktopRuntime();
+  NeedWinAppRt := not HasWindowsAppRuntime();
+
+  if NeedDotNet11 or NeedWinAppRt then
+  begin
+    if HasWinget() then
+    begin
+      if NeedDotNet11 then
+        InstallRuntimeWithWinget('Microsoft.DotNet.DesktopRuntime.11', '.NET 11 Desktop Runtime (x64)');
+      if NeedWinAppRt then
+        InstallRuntimeWithWinget('Microsoft.WindowsAppRuntime.2', 'Windows App Runtime 2.x (x64)');
+
+      // Re-verify after automatic installation
+      NeedDotNet11 := not HasDotNet11DesktopRuntime();
+      NeedWinAppRt := not HasWindowsAppRuntime();
+    end;
+
+    if NeedDotNet11 or NeedWinAppRt then
+    begin
+      FallbackMsg := 'Automatic installation could not finish for the following runtime(s):' + #13#10 + #13#10;
+      if NeedDotNet11 then
+        FallbackMsg := FallbackMsg + '  - .NET 11 Desktop Runtime (x64)' + #13#10;
+      if NeedWinAppRt then
+        FallbackMsg := FallbackMsg + '  - Microsoft Windows App Runtime 2.x (x64)' + #13#10;
+      FallbackMsg := FallbackMsg + #13#10 +
+        'Would you like to open the official Microsoft download page(s) to install them manually?' + #13#10 + #13#10 +
+        '(Click No to continue installing WinPDF anyway.)';
+
+      if MsgBox(FallbackMsg, mbConfirmation, MB_YESNO) = IDYES then
+      begin
+        if NeedDotNet11 then
+          ShellExec('open', 'https://dotnet.microsoft.com/en-us/download/dotnet/11.0', '', '', SW_SHOWNORMAL, ewNoWait, ErrorCode);
+        if NeedWinAppRt then
+          ShellExec('open', 'https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/downloads', '', '', SW_SHOWNORMAL, ewNoWait, ErrorCode);
+      end;
+    end;
+  end;
+
   Result := '';
 end;
 
 function InitializeSetup(): Boolean;
 var
   ErrorCode: Integer;
+  HasWinAppRt: Boolean;
+  HasDotNet11: Boolean;
+  Msg: String;
 begin
   Result := True;
-  if not HasWindowsAppRuntime() then
+  HasWinAppRt := HasWindowsAppRuntime();
+  HasDotNet11 := HasDotNet11DesktopRuntime();
+
+  if (not HasWinAppRt) or (not HasDotNet11) then
   begin
-    if MsgBox(
-      'WinPDF uses the Microsoft Windows App Runtime to stay lightweight.' + #13#10 + #13#10 +
-      'It was not detected on this device. Would you like to open Microsoft''s download page for Windows App Runtime now?' + #13#10 + #13#10 +
-      '(Click No to continue installing WinPDF anyway.)',
-      mbConfirmation, MB_YESNO) = IDYES then
+    if HasWinget() then
     begin
-      ShellExec('open', 'https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/downloads', '', '', SW_SHOWNORMAL, ewNoWait, ErrorCode);
+      Msg := 'WinPDF uses shared Microsoft runtimes to stay small (~70 MB on disk) with no duplicate storage.' + #13#10 + #13#10 +
+        'The following runtime(s) are not yet installed:' + #13#10;
+      if not HasDotNet11 then
+        Msg := Msg + '  - .NET 11 Desktop Runtime (x64)' + #13#10;
+      if not HasWinAppRt then
+        Msg := Msg + '  - Microsoft Windows App Runtime 2.x (x64)' + #13#10;
+      Msg := Msg + #13#10 +
+        'Setup will automatically install them for you during installation (internet required). Continue?';
+      Result := MsgBox(Msg, mbConfirmation, MB_YESNO) = IDYES;
+    end
+    else
+    begin
+      Msg := 'WinPDF requires the following shared Microsoft runtime(s) that were not detected on this device:' + #13#10 + #13#10;
+      if not HasDotNet11 then
+        Msg := Msg + '  - .NET 11 Desktop Runtime (x64)' + #13#10;
+      if not HasWinAppRt then
+        Msg := Msg + '  - Microsoft Windows App Runtime 2.x (x64)' + #13#10;
+      Msg := Msg + #13#10 +
+        'Would you like to open the official Microsoft download page(s) now?' + #13#10 + #13#10 +
+        '(Click No to continue installing WinPDF anyway.)';
+
+      if MsgBox(Msg, mbConfirmation, MB_YESNO) = IDYES then
+      begin
+        if not HasDotNet11 then
+          ShellExec('open', 'https://dotnet.microsoft.com/en-us/download/dotnet/11.0', '', '', SW_SHOWNORMAL, ewNoWait, ErrorCode);
+        if not HasWinAppRt then
+          ShellExec('open', 'https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/downloads', '', '', SW_SHOWNORMAL, ewNoWait, ErrorCode);
+      end;
     end;
   end;
 end;

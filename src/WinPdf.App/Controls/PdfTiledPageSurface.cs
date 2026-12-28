@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.Graphics.Canvas;
 using Microsoft.Graphics.Canvas.UI;
@@ -20,7 +21,7 @@ namespace WinPdf.App.Controls;
 /// GPU <see cref="CanvasBitmap"/> tiles sized to the active hardware tier / power mode, and passes
 /// all pointer/ink/annotation input through untouched (<see cref="UIElement.IsHitTestVisible"/> = false).
 /// </summary>
-public sealed class PdfTiledPageSurface : Grid
+public sealed class PdfTiledPageSurface : Canvas
 {
     public const int TileSizePx = 512;
 
@@ -65,7 +66,9 @@ public sealed class PdfTiledPageSurface : Grid
         public Task CompletionTask { get; set; } = completionTask;
     }
 
+    private readonly ScaleTransform _canvasScale = new();
     private readonly TranslateTransform _canvasTranslate = new();
+    private readonly TransformGroup _canvasTransform = new();
     private readonly Dictionary<TileKey, LinkedListNode<TileEntry>> _tileCache = new();
     private readonly LinkedList<TileEntry> _lruList = new();
     private readonly Dictionary<TileKey, InFlightTile> _inFlightTiles = new();
@@ -92,6 +95,7 @@ public sealed class PdfTiledPageSurface : Grid
     private double _canvasOriginDipY;
     private double _canvasDipWidth;
     private double _canvasDipHeight;
+    private double _canvasRenderScale = 1.0;
 
     public PdfTiledPageSurface()
     {
@@ -99,6 +103,9 @@ public sealed class PdfTiledPageSurface : Grid
         Background = null;
         HorizontalAlignment = HorizontalAlignment.Stretch;
         VerticalAlignment = VerticalAlignment.Stretch;
+
+        _canvasTransform.Children.Add(_canvasScale);
+        _canvasTransform.Children.Add(_canvasTranslate);
 
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
@@ -712,7 +719,7 @@ public sealed class PdfTiledPageSurface : Grid
             ClearColor = Colors.Transparent,
             HorizontalAlignment = _mapSurfaceToVisibleRect ? HorizontalAlignment.Stretch : HorizontalAlignment.Left,
             VerticalAlignment = _mapSurfaceToVisibleRect ? VerticalAlignment.Stretch : VerticalAlignment.Top,
-            RenderTransform = _mapSurfaceToVisibleRect ? null : _canvasTranslate
+            RenderTransform = _mapSurfaceToVisibleRect ? null : _canvasTransform
         };
 
         canvas.CreateResources += OnCanvasCreateResources;
@@ -822,8 +829,8 @@ public sealed class PdfTiledPageSurface : Grid
             canvas.HorizontalAlignment = HorizontalAlignment.Left;
         if (canvas.VerticalAlignment != VerticalAlignment.Top)
             canvas.VerticalAlignment = VerticalAlignment.Top;
-        if (!ReferenceEquals(canvas.RenderTransform, _canvasTranslate))
-            canvas.RenderTransform = _canvasTranslate;
+        if (!ReferenceEquals(canvas.RenderTransform, _canvasTransform))
+            canvas.RenderTransform = _canvasTransform;
 
         var rawLeft = Math.Floor(_visibleRect.X * hostW);
         var rawTop = Math.Floor(_visibleRect.Y * hostH);
@@ -842,22 +849,43 @@ public sealed class PdfTiledPageSurface : Grid
         var originX = Math.Clamp(rawLeft, 0.0, Math.Max(0.0, hostW - targetW));
         var originY = Math.Clamp(rawTop, 0.0, Math.Max(0.0, hostH - targetH));
 
+        // Win2D CanvasControl sizes its GPU backbuffer from (Width, Height) * DisplayScale and
+        // ignores ScrollViewer.ZoomFactor. Scale the backing CanvasControl up by the effective zoom
+        // and apply an inverse ScaleTransform so tiles render at crisp 1:1 physical screen pixels.
+        var displayScale = DisplayScaleHelper.GetScaleForElement(this);
+        var rawRenderScale = (_activeZoomBucketPx > 0 && hostW > 0.5)
+            ? (_activeZoomBucketPx / (hostW * displayScale))
+            : 1.0;
+        var maxScaleForExtent = MaxCanvasDipExtent / Math.Max(1.0, Math.Max(targetW, targetH));
+        var renderScale = Math.Clamp(rawRenderScale, 1.0, Math.Max(1.0, Math.Min(8.0, maxScaleForExtent)));
+        // Quantize slightly to avoid reallocating the DXGI backbuffer during tiny zoom jitter.
+        renderScale = Math.Round(renderScale * 20.0) / 20.0;
+
+        var backbufferDipW = Math.Clamp(Math.Ceiling(targetW * renderScale), 1.0, MaxCanvasDipExtent);
+        var backbufferDipH = Math.Clamp(Math.Ceiling(targetH * renderScale), 1.0, MaxCanvasDipExtent);
+
         var sizeChanged = double.IsNaN(canvas.Width) ||
                           double.IsNaN(canvas.Height) ||
-                          Math.Abs(canvas.Width - targetW) >= 1.0 ||
-                          Math.Abs(canvas.Height - targetH) >= 1.0;
+                          Math.Abs(canvas.Width - backbufferDipW) >= 1.0 ||
+                          Math.Abs(canvas.Height - backbufferDipH) >= 1.0;
 
         var originChanged = Math.Abs(originX - _canvasOriginDipX) >= 0.5 ||
                             Math.Abs(originY - _canvasOriginDipY) >= 0.5 ||
                             Math.Abs(hostW - _pageDipWidth) >= 0.5 ||
-                            Math.Abs(hostH - _pageDipHeight) >= 0.5;
+                            Math.Abs(hostH - _pageDipHeight) >= 0.5 ||
+                            Math.Abs(renderScale - _canvasRenderScale) >= 0.01;
 
         if (sizeChanged)
         {
-            canvas.Width = targetW;
-            canvas.Height = targetH;
+            canvas.Width = backbufferDipW;
+            canvas.Height = backbufferDipH;
         }
 
+        // Canvas gives children their desired Width/Height without clipping to parent Width/Height.
+        Canvas.SetLeft(canvas, 0);
+        Canvas.SetTop(canvas, 0);
+        _canvasScale.ScaleX = 1.0 / renderScale;
+        _canvasScale.ScaleY = 1.0 / renderScale;
         _canvasTranslate.X = originX;
         _canvasTranslate.Y = originY;
 
@@ -867,6 +895,7 @@ public sealed class PdfTiledPageSurface : Grid
         _canvasOriginDipY = originY;
         _canvasDipWidth = targetW;
         _canvasDipHeight = targetH;
+        _canvasRenderScale = renderScale;
 
         var anyChanged = sizeChanged || originChanged;
         if (anyChanged && invalidateIfChanged && _tileCache.Count > 0)
@@ -946,6 +975,10 @@ public sealed class PdfTiledPageSurface : Grid
         // Disable edge anti-aliasing for axis-aligned opaque tiles so adjacent tile boundaries
         // never exhibit translucent hairline seams at fractional DPI scales (125%, 150%, 175%).
         ds.Antialiasing = CanvasAntialiasing.Aliased;
+        if (!_mapSurfaceToVisibleRect && Math.Abs(_canvasRenderScale - 1.0) > 0.001)
+        {
+            ds.Transform = Matrix3x2.CreateScale((float)_canvasRenderScale);
+        }
 
         var hasFallbackBuckets = false;
         for (var node = _lruList.First; node is not null; node = node.Next)
