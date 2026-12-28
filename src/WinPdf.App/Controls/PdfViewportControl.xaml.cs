@@ -52,6 +52,7 @@ public sealed partial class PdfViewportControl : UserControl
     private XamlRoot? _subscribedXamlRoot;
     private float? _preferredZoomBeforeShrink;
     private bool _applyingAutoShrink;
+    private bool _wasSuspended;
     private long _renderEpoch;
     private long _highlightsVersion;
     private int _lastScrollFirstVisible = -1;
@@ -189,6 +190,14 @@ public sealed partial class PdfViewportControl : UserControl
         Unloaded += PdfViewportControl_Unloaded;
         RootGrid.RightTapped += RootGrid_RightTapped;
 
+        if (PowerEfficiencyService.IsLowEndHardware)
+        {
+            OverlayVerticalBarHost.OpacityTransition = null;
+            OverlayHorizontalBarHost.OpacityTransition = null;
+            OverlayVerticalThumb.BackgroundTransition = null;
+            OverlayHorizontalThumb.BackgroundTransition = null;
+        }
+
         // Intercept touch contacts at RootGrid (including handled events) for rock-solid multi-touch arbitration
         RootGrid.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(RootGrid_PointerPressed_MultiTouch), true);
         RootGrid.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(RootGrid_PointerMoved_MultiTouch), true);
@@ -215,10 +224,18 @@ public sealed partial class PdfViewportControl : UserControl
     {
         SubscribeToXamlRoot();
         var scale = DisplayScaleHelper.GetScaleForElement(this);
-        if (_viewModel is not null && Math.Abs(scale - _lastRasterizationScale) > 0.01)
+        if (_viewModel is not null && (_wasSuspended || Math.Abs(scale - _lastRasterizationScale) > 0.01))
         {
             _lastRasterizationScale = scale;
-            _ = RefreshVisiblePagesAsync(forceRerender: true);
+            if (_wasSuspended && PowerEfficiencyService.CurrentMode != AppPowerMode.Suspended)
+            {
+                _wasSuspended = false;
+                ResumeIfNeeded();
+            }
+            else if (!_wasSuspended)
+            {
+                _ = RefreshVisiblePagesAsync(forceRerender: true);
+            }
         }
     }
 
@@ -300,7 +317,7 @@ public sealed partial class PdfViewportControl : UserControl
 
     public void ResumeIfNeeded()
     {
-        if (_viewModel is null) return;
+        if (_viewModel is null || _viewModel.IsSleeping) return;
         if (_viewModel.LayoutMode == PageLayoutMode.Reflow)
         {
             if (ReflowHost.Children.Count == 0)
@@ -308,9 +325,11 @@ public sealed partial class PdfViewportControl : UserControl
             return;
         }
 
+        _lastScrollFirstVisible = -1;
+        _lastScrollLastVisible = -1;
         if (_slots.Count == 0 && _viewModel.PageCount > 0)
             RebuildPageSlots();
-        _ = RefreshVisiblePagesAsync(forceRerender: true);
+        _ = RefreshVisiblePagesAsync(forceRerender: true, allowHighRes: true);
     }
 
     public (double HorizontalOffset, double VerticalOffset, float ZoomFactor, double ReflowOffset) CaptureScrollState()
@@ -374,8 +393,24 @@ public sealed partial class PdfViewportControl : UserControl
 
         if (PowerEfficiencyService.CurrentMode == AppPowerMode.Suspended)
         {
+            _wasSuspended = true;
             ReleaseAllBitmaps();
             vm.Cache.InvalidateAll();
+            return;
+        }
+
+        if (_wasSuspended && !vm.IsSleeping && IsLoaded && Visibility == Visibility.Visible)
+        {
+            _wasSuspended = false;
+            // Enqueue on the UI dispatcher so the restored window's ViewportWidth/ViewportHeight
+            // are updated before computing the visible page range and high-res regions.
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (_viewModel == vm && !vm.IsSleeping && PowerEfficiencyService.CurrentMode != AppPowerMode.Suspended)
+                {
+                    ResumeIfNeeded();
+                }
+            });
         }
     }
 
@@ -1073,6 +1108,7 @@ public sealed partial class PdfViewportControl : UserControl
         grid.Children.Add(interactive);
         grid.Children.Add(preview);
 
+        var virtualize = (_viewModel?.Session.Pages.Count ?? 0) > 16;
         var border = new Border
         {
             Width = width,
@@ -1080,7 +1116,7 @@ public sealed partial class PdfViewportControl : UserControl
             Background = paperBrush,
             BorderBrush = borderBrush,
             BorderThickness = new Thickness(1),
-            Child = grid
+            Child = virtualize ? null : grid
         };
 
         var slot = new PageSlot(pageIndex, leftX, topY, width, height, rotOdd, border, grid, img, regionImg, highlights, interactive, preview);
@@ -2841,6 +2877,8 @@ public sealed partial class PdfViewportControl : UserControl
                 slot.Highlights.Children.Clear();
                 slot.Interactive.Children.Clear();
                 slot.InteractivePopulated = false;
+                if (_slots.Count > 16 && slot.PaperBorder.Child is not null)
+                    slot.PaperBorder.Child = null;
             }
         }
 
@@ -2859,6 +2897,8 @@ public sealed partial class PdfViewportControl : UserControl
             if (_viewModel != vm) return;
 
             var slot = _slots[idx];
+            if (slot.PaperBorder.Child is null)
+                slot.PaperBorder.Child = slot.Grid;
             var rawTargetWidthPx = DisplayScaleMath.ComputePdfRenderWidthPx(
                 slot.LogicalWidth,
                 zoom,

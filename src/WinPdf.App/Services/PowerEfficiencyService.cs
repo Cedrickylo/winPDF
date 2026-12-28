@@ -13,6 +13,13 @@ public enum AppPowerMode
     Suspended = 2
 }
 
+public enum HardwareTier
+{
+    Low = 0,
+    Standard = 1,
+    High = 2
+}
+
 /// <summary>
 /// Manages Windows EcoQoS (Efficiency Mode), process priority, working set trimming,
 /// and automatic resource-pressure / idle / battery triggers with hysteresis.
@@ -83,6 +90,9 @@ public static partial class PowerEfficiencyService
     private static bool _appAppliedEco;
     private static string _currentReason = string.Empty;
 
+    public static HardwareTier DetectedTier { get; } = DetectHardwareTier();
+    public static bool IsLowEndHardware => DetectedTier == HardwareTier.Low;
+
     public static AppPowerMode CurrentMode { get; private set; } = AppPowerMode.Normal;
     public static string CurrentReason => _currentReason;
     public static long LastWorkingSetBytes { get; private set; }
@@ -91,27 +101,62 @@ public static partial class PowerEfficiencyService
     public static event Action<AppPowerMode, string>? ModeChanged;
     public static event Action? MonitorTick;
 
+    private static HardwareTier DetectHardwareTier()
+    {
+        try
+        {
+            var totalBytes = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+            var totalGb = totalBytes / (1024.0 * 1024.0 * 1024.0);
+            var cores = Environment.ProcessorCount;
+            if (totalGb <= 8.5 || cores <= 4)
+                return HardwareTier.Low;
+            if (totalGb > 17.0 && cores >= 8)
+                return HardwareTier.High;
+            return HardwareTier.Standard;
+        }
+        catch
+        {
+            return HardwareTier.Standard;
+        }
+    }
+
     public static int ActivePrefetchMargin => CurrentMode switch
     {
         AppPowerMode.Suspended => 0,
         AppPowerMode.Efficiency => 0,
-        _ => 1
+        _ => DetectedTier switch
+        {
+            HardwareTier.Low => 0,
+            HardwareTier.High => 2,
+            _ => 1
+        }
     };
 
     public static long ActiveCacheBudgetBytes => CurrentMode switch
     {
         AppPowerMode.Suspended => 0,
         AppPowerMode.Efficiency => 24L * 1024 * 1024,
-        _ => 64L * 1024 * 1024
+        _ => DetectedTier switch
+        {
+            HardwareTier.Low => 24L * 1024 * 1024,
+            HardwareTier.High => 96L * 1024 * 1024,
+            _ => 64L * 1024 * 1024
+        }
     };
 
-    public static int ActiveMaxRenderWidthPx => CurrentMode == AppPowerMode.Normal ? 2560 : 2048;
-    public static double ActiveMaxRenderMegapixels => CurrentMode == AppPowerMode.Normal ? 8.0 : 5.0;
+    public static int ActiveMaxRenderWidthPx => CurrentMode != AppPowerMode.Normal
+        ? 2048
+        : DetectedTier == HardwareTier.Low ? 1920 : 2560;
+
+    public static double ActiveMaxRenderMegapixels => CurrentMode != AppPowerMode.Normal
+        ? 5.0
+        : DetectedTier == HardwareTier.Low ? 4.0 : 8.0;
+
     public static int ActiveMaxRenderConcurrency => CurrentMode switch
     {
         AppPowerMode.Suspended => 0,
         AppPowerMode.Efficiency => 1,
-        _ => 2
+        _ => DetectedTier == HardwareTier.Low ? 1 : 2
     };
 
     public static int ActiveMaxConversionConcurrency => CurrentMode == AppPowerMode.Normal
@@ -123,7 +168,9 @@ public static partial class PowerEfficiencyService
         get
         {
             var configured = Math.Clamp(AppSettingsStore.Current.BackgroundTabSleepSeconds, 5, 3600);
-            return CurrentMode == AppPowerMode.Normal ? configured : Math.Min(configured, 15);
+            if (CurrentMode != AppPowerMode.Normal)
+                return Math.Min(configured, 15);
+            return DetectedTier == HardwareTier.Low ? Math.Min(configured, 20) : configured;
         }
     }
 
