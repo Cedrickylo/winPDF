@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using WinPdf.App.Services;
 using WinPdf.App.ViewModels;
 using WinPdf.Core.Services;
 
@@ -37,6 +38,52 @@ public sealed partial class HomeTabView : UserControl
         viewModel.RecoverableEntries.CollectionChanged += (_, _) => UpdateRecoveryUi();
         UpdateHistoryUi();
         UpdateRecoveryUi();
+        RightTapped += HomeTabView_RightTapped;
+    }
+
+    private void HomeTabView_RightTapped(object sender, Microsoft.UI.Xaml.Input.RightTappedRoutedEventArgs e)
+    {
+        if (e.Handled) return;
+        var mf = ContextMenuBuilder.BuildHomeBackgroundMenu(
+            openPdf: () => OpenFileRequested?.Invoke(),
+            createPdf: () => CreatePdfRequested?.Invoke(),
+            openBatch: () => BatchToolRequested?.Invoke(BatchToolKind.MergePdf),
+            clearRecent: () => _viewModel?.ClearRecent(),
+            openSettings: () => OpenSettingsRequested?.Invoke());
+        mf.ShowAt(this, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { Position = e.GetPosition(this) });
+        e.Handled = true;
+    }
+
+    private void RecentItem_RightTapped(object sender, Microsoft.UI.Xaml.Input.RightTappedRoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.Tag is not string path) return;
+        var mf = ContextMenuBuilder.BuildRecentFileMenu(
+            open: () => OpenPathRequested?.Invoke(path),
+            openInNewWindow: () => _ = App.OpenInNewWindowAsync(path),
+            showInExplorer: () =>
+            {
+                if (File.Exists(path))
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true });
+            },
+            copyPath: () =>
+            {
+                var dp = new Windows.ApplicationModel.DataTransfer.DataPackage();
+                dp.SetText(path);
+                Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+            },
+            remove: () => _viewModel?.RemoveRecent(path));
+        mf.ShowAt(fe, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { Position = e.GetPosition(fe) });
+        e.Handled = true;
+    }
+
+    private void RecoveryItem_RightTapped(object sender, Microsoft.UI.Xaml.Input.RightTappedRoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.Tag is not string id) return;
+        var mf = ContextMenuBuilder.BuildRecoveryItemMenu(
+            recover: () => RecoverEntryRequested?.Invoke(id),
+            discard: () => DiscardRecoveryEntryRequested?.Invoke(id));
+        mf.ShowAt(fe, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { Position = e.GetPosition(fe) });
+        e.Handled = true;
     }
 
     private void UpdateRecoveryUi()

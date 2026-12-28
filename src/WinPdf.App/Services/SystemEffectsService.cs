@@ -20,6 +20,7 @@ public static class SystemEffectsService
 {
     private static readonly UISettings _uiSettings = new();
     private static readonly ConditionalWeakTable<MenuFlyout, MenuFlyoutBackdropWatcher> _menuWatchers = new();
+    private static readonly ConditionalWeakTable<CommandBarFlyout, CommandBarFlyoutBackdropWatcher> _commandBarWatchers = new();
     private static readonly ConditionalWeakTable<ComboBox, ComboBoxBackdropHook> _comboHooks = new();
     private static bool _initialized;
 
@@ -257,6 +258,14 @@ public static class SystemEffectsService
                 f.SystemBackdrop = backdrop;
                 f.FlyoutPresenterStyle = CreateFlyoutPresenterStyle(theme, isDark, backdrop is not null);
             }
+            else if (flyout is CommandBarFlyout cbf)
+            {
+                cbf.SystemBackdrop = backdrop;
+                if (!_commandBarWatchers.TryGetValue(cbf, out _))
+                {
+                    _commandBarWatchers.Add(cbf, new CommandBarFlyoutBackdropWatcher(cbf));
+                }
+            }
             else if (flyout is MenuFlyout mf)
             {
                 mf.SystemBackdrop = backdrop;
@@ -336,6 +345,22 @@ public static class SystemEffectsService
                     fp.BorderThickness = new Thickness(1);
                     fp.CornerRadius = new CornerRadius(8);
                 }
+                else if (popup.Child is FrameworkElement fe)
+                {
+                    var cmdBar = fe as CommandBarFlyoutCommandBar ?? FindCommandBarFlyoutPresenter(fe);
+                    if (cmdBar is not null)
+                    {
+                        var wantsBackdrop = CreateSystemBackdrop() is not null && !popup.ShouldConstrainToRootBounds;
+                        if (!popup.ShouldConstrainToRootBounds && !BackdropMatchesCurrentPreference(popup.SystemBackdrop))
+                            popup.SystemBackdrop = CreateSystemBackdrop();
+
+                        fe.RequestedTheme = theme;
+                        cmdBar.RequestedTheme = theme;
+                        cmdBar.Background = wantsBackdrop
+                            ? new SolidColorBrush(Colors.Transparent)
+                            : CreateSolidPopupBrush(isDark);
+                    }
+                }
             }
         }
         catch
@@ -382,6 +407,18 @@ public static class SystemEffectsService
         catch
         {
         }
+    }
+
+    private static CommandBarFlyoutCommandBar? FindCommandBarFlyoutPresenter(DependencyObject root)
+    {
+        if (root is CommandBarFlyoutCommandBar cb) return cb;
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var found = FindCommandBarFlyoutPresenter(VisualTreeHelper.GetChild(root, i));
+            if (found is not null) return found;
+        }
+        return null;
     }
 
     private static Border? FindNamedBorder(DependencyObject root, string name)
@@ -475,6 +512,47 @@ public static class SystemEffectsService
                         return;
                     }
                     ApplyToOpenMenuPopups(_menuFlyout.XamlRoot);
+                };
+            }
+
+            _subMenuPollTimer?.Start();
+        }
+
+        private void OnClosed(object? sender, object e)
+        {
+            _subMenuPollTimer?.Stop();
+        }
+    }
+
+    private sealed class CommandBarFlyoutBackdropWatcher
+    {
+        private readonly CommandBarFlyout _flyout;
+        private Microsoft.UI.Dispatching.DispatcherQueueTimer? _subMenuPollTimer;
+
+        public CommandBarFlyoutBackdropWatcher(CommandBarFlyout flyout)
+        {
+            _flyout = flyout;
+            _flyout.Opened += OnOpened;
+            _flyout.Closed += OnClosed;
+        }
+
+        private void OnOpened(object? sender, object e)
+        {
+            ApplyToOpenMenuPopups(_flyout.XamlRoot);
+
+            if (_subMenuPollTimer is null && _flyout.DispatcherQueue is not null)
+            {
+                _subMenuPollTimer = _flyout.DispatcherQueue.CreateTimer();
+                _subMenuPollTimer.Interval = TimeSpan.FromMilliseconds(90);
+                _subMenuPollTimer.IsRepeating = true;
+                _subMenuPollTimer.Tick += (_, _) =>
+                {
+                    if (!_flyout.IsOpen)
+                    {
+                        _subMenuPollTimer.Stop();
+                        return;
+                    }
+                    ApplyToOpenMenuPopups(_flyout.XamlRoot);
                 };
             }
 

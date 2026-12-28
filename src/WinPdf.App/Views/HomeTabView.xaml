@@ -196,7 +196,9 @@
                                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                                         BorderThickness="1"
                                         CornerRadius="6"
-                                        Padding="10,8">
+                                        Padding="10,8"
+                                        Tag="{x:Bind RecoveryId}"
+                                        RightTapped="RecoveryItem_RightTapped">
                                         <Grid ColumnSpacing="10">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="Auto" />
@@ -496,7 +498,7 @@
                                     ItemClick="RecentListView_ItemClick">
                                     <ListView.ItemTemplate>
                                         <DataTemplate x:DataType="services:RecentFileEntry">
-                                            <Grid Padding="8,10" ColumnSpacing="12">
+                                            <Grid Padding="8,10" ColumnSpacing="12" Background="Transparent" Tag="{x:Bind FilePath}" RightTapped="RecentItem_RightTapped">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="Auto" />
                                                     <ColumnDefinition Width="*" />
@@ -563,7 +565,9 @@
                                                 CornerRadius="8"
                                                 Background="{ThemeResource LayerFillColorDefaultBrush}"
                                                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                                BorderThickness="1">
+                                                BorderThickness="1"
+                                                Tag="{x:Bind FilePath}"
+                                                RightTapped="RecentItem_RightTapped">
                                                 <Grid>
                                                     <Grid.RowDefinitions>
                                                         <RowDefinition Height="Auto" />

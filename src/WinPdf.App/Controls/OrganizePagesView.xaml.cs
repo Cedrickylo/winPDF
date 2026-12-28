@@ -130,6 +130,7 @@ public sealed partial class OrganizePagesView : UserControl
         PagesGridView.ItemsSource = _cards;
         _cards.CollectionChanged += Cards_CollectionChanged;
         OrganizeRootGrid.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(PagesGridView_PointerWheelChanged), handledEventsToo: false);
+        OrganizeRootGrid.RightTapped += OrganizeRootGrid_RightTapped;
 
         Loaded += OrganizePagesView_Loaded;
         Unloaded += OrganizePagesView_Unloaded;
@@ -386,6 +387,14 @@ public sealed partial class OrganizePagesView : UserControl
     public event Action<int>? InsertBlankAtRequested;
     public event Action<IReadOnlyList<int>>? ExtractRequested;
     public event Action<int>? OpenPageInReadModeRequested;
+    public event Action? InsertPdfRequested;
+    public event Action? CropRequested;
+    public event Action? ResizeRequested;
+    public event Action? CompressRequested;
+    public event Action? MergeRequested;
+    public event Action? UndoRequested;
+    public event Action? RedoRequested;
+    public event Action? PrintRequested;
 
     public IReadOnlyList<int> GetSelectedPageIndices()
     {
@@ -676,6 +685,51 @@ public sealed partial class OrganizePagesView : UserControl
     {
         if (sender is MenuFlyout flyout)
             SystemEffectsService.ApplyToFlyout(flyout);
+    }
+
+    private void PageCard_RightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        if (_vm is null || sender is not FrameworkElement fe || fe.Tag is not int idx) return;
+        var targets = ResolveActionTargets(idx);
+        var flyout = ContextMenuBuilder.BuildOrganizeCardMenu(
+            _vm,
+            openInRead: () => OpenPageInReadModeRequested?.Invoke(idx),
+            rotateLeft: () => RotateRequested?.Invoke(targets, -90),
+            rotateRight: () => RotateRequested?.Invoke(targets, 90),
+            duplicate: () => DuplicateRequested?.Invoke(targets),
+            delete: () => DeleteRequested?.Invoke(targets),
+            insertBefore: () => InsertBlankAtRequested?.Invoke(idx),
+            insertAfter: () => InsertBlankAtRequested?.Invoke(idx + 1),
+            insertPdf: () => InsertPdfRequested?.Invoke(),
+            extractSelected: () => ExtractRequested?.Invoke(targets),
+            cropPages: () => CropRequested?.Invoke(),
+            resizePages: () => ResizeRequested?.Invoke(),
+            compressPdf: () => CompressRequested?.Invoke(),
+            selectAll: SelectAll,
+            clearSelection: ClearSelection,
+            undo: () => UndoRequested?.Invoke(),
+            redo: () => RedoRequested?.Invoke(),
+            print: () => PrintRequested?.Invoke());
+
+        flyout.ShowAt(fe, new FlyoutShowOptions { Position = e.GetPosition(fe) });
+        e.Handled = true;
+    }
+
+    private void OrganizeRootGrid_RightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        if (e.Handled || _vm is null) return;
+        var flyout = ContextMenuBuilder.BuildOrganizeBackgroundMenu(
+            _vm,
+            insertBlank: () => InsertBlankAtRequested?.Invoke(_cards.Count),
+            insertPdf: () => InsertPdfRequested?.Invoke(),
+            mergeSplit: () => MergeRequested?.Invoke(),
+            selectAll: SelectAll,
+            clearSelection: ClearSelection,
+            undo: () => UndoRequested?.Invoke(),
+            redo: () => RedoRequested?.Invoke());
+
+        flyout.ShowAt(OrganizeRootGrid, new FlyoutShowOptions { Position = e.GetPosition(OrganizeRootGrid) });
+        e.Handled = true;
     }
 
     private void PageCard_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)

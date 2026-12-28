@@ -70,6 +70,9 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         App.RegisterWindow(this);
+        var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "winpdf.ico");
+        if (File.Exists(iconPath))
+            AppWindow.SetIcon(iconPath);
 
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleBarDragRegion);
@@ -396,6 +399,60 @@ public sealed partial class MainWindow : Window
         Title = "Batch Tools — WinPDF";
     }
 
+    private void TabItem_RightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        if (sender is not TabViewItem tab) return;
+        var idx = MainTabView.TabItems.IndexOf(tab);
+        if (idx < 0) return;
+
+        var total = MainTabView.TabItems.Count;
+        var docVm = tab.Tag as DocumentTabViewModel;
+        var hasSavedFile = docVm is not null && !docVm.IsUnsavedDraft && File.Exists(docVm.ActiveFilePath);
+
+        var mf = ContextMenuBuilder.BuildTabHeaderMenu(
+            canCloseOthers: total > 1,
+            canCloseRight: idx < total - 1,
+            hasSavedFile: hasSavedFile,
+            close: () => _ = RequestCloseTabAsync(tab),
+            closeOthers: () =>
+            {
+                foreach (var other in MainTabView.TabItems.OfType<TabViewItem>().Where(t => !ReferenceEquals(t, tab)).ToArray())
+                    _ = RequestCloseTabAsync(other);
+            },
+            closeRight: () =>
+            {
+                for (var i = MainTabView.TabItems.Count - 1; i > idx; i--)
+                {
+                    if (MainTabView.TabItems[i] is TabViewItem rightTab)
+                        _ = RequestCloseTabAsync(rightTab);
+                }
+            },
+            openInNewWindow: () =>
+            {
+                var newWin = new MainWindow();
+                MainTabView.TabItems.Remove(tab);
+                newWin.AttachTransferredTab(tab);
+                newWin.Activate();
+                if (MainTabView.TabItems.Count == 0 && !_isSettingsOpen)
+                    SelectHomeTab();
+            },
+            showInExplorer: () =>
+            {
+                if (docVm is not null && File.Exists(docVm.ActiveFilePath))
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"/select,\"{docVm.ActiveFilePath}\"") { UseShellExecute = true });
+            },
+            copyPath: () =>
+            {
+                if (docVm is null) return;
+                var dp = new DataPackage();
+                dp.SetText(docVm.ActiveFilePath);
+                Clipboard.SetContent(dp);
+            });
+
+        mf.ShowAt(tab, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { Position = e.GetPosition(tab) });
+        e.Handled = true;
+    }
+
     private void WireBatchTabEvents(TabViewItem tab, BatchToolsView view)
     {
         ToolTipService.SetToolTip(tab, "Batch Tools — drag out to open in a new window");
@@ -405,6 +462,8 @@ public sealed partial class MainWindow : Window
         view.FillFormRequested += () => _ = PickAndFillFormAsync();
         tab.PointerPressed -= TabItem_PointerPressed;
         tab.PointerPressed += TabItem_PointerPressed;
+        tab.RightTapped -= TabItem_RightTapped;
+        tab.RightTapped += TabItem_RightTapped;
     }
 
     private void SelectDocumentTabVisual()
@@ -801,6 +860,8 @@ public sealed partial class MainWindow : Window
 
         tab.PointerPressed -= TabItem_PointerPressed;
         tab.PointerPressed += TabItem_PointerPressed;
+        tab.RightTapped -= TabItem_RightTapped;
+        tab.RightTapped += TabItem_RightTapped;
 
         docView.SaveRequested += vm => _ = SaveDocumentAsync(vm);
         docView.SaveAsRequested += vm => _ = SaveDocumentAsAsync(vm);
@@ -1404,7 +1465,17 @@ public sealed partial class MainWindow : Window
                 e.Handled = true;
                 break;
             case VirtualKey.O:
-                _ = PickAndOpenFilesAsync();
+                if (activeDocView is not null &&
+                    InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
+                        .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down) &&
+                    FocusManager.GetFocusedElement(RootLayout.XamlRoot) is not TextBox and not PasswordBox)
+                {
+                    activeDocView.TriggerOcrPages();
+                }
+                else
+                {
+                    _ = PickAndOpenFilesAsync();
+                }
                 e.Handled = true;
                 break;
             case VirtualKey.N:
@@ -1474,6 +1545,55 @@ public sealed partial class MainWindow : Window
             case VirtualKey.NumberPad0:
                 activeDocView?.ResetZoom();
                 e.Handled = true;
+                break;
+            case VirtualKey.B:
+                if (activeDocView is not null &&
+                    FocusManager.GetFocusedElement(RootLayout.XamlRoot) is not TextBox and not PasswordBox)
+                {
+                    activeDocView.TriggerAddBookmark();
+                    e.Handled = true;
+                }
+                break;
+            case VirtualKey.D:
+                if (activeDocView is not null &&
+                    FocusManager.GetFocusedElement(RootLayout.XamlRoot) is not TextBox and not PasswordBox)
+                {
+                    var shiftD = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
+                        .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+                    if (shiftD) activeDocView.TriggerDeleteCurrentPage();
+                    else activeDocView.TriggerDocumentProperties();
+                    e.Handled = true;
+                }
+                break;
+            case VirtualKey.E:
+                if (activeDocView is not null &&
+                    InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
+                        .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down) &&
+                    FocusManager.GetFocusedElement(RootLayout.XamlRoot) is not TextBox and not PasswordBox)
+                {
+                    activeDocView.TriggerExtractPages();
+                    e.Handled = true;
+                }
+                break;
+            case VirtualKey.C:
+                if (activeDocView is not null &&
+                    InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
+                        .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down) &&
+                    FocusManager.GetFocusedElement(RootLayout.XamlRoot) is not TextBox and not PasswordBox)
+                {
+                    activeDocView.TriggerCropPages();
+                    e.Handled = true;
+                }
+                break;
+            case VirtualKey.R:
+                if (activeDocView is not null &&
+                    InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
+                        .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down) &&
+                    FocusManager.GetFocusedElement(RootLayout.XamlRoot) is not TextBox and not PasswordBox)
+                {
+                    activeDocView.TriggerResizePages();
+                    e.Handled = true;
+                }
                 break;
         }
     }

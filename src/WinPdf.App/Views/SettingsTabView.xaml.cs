@@ -22,6 +22,26 @@ public sealed partial class SettingsTabView : UserControl
         Loaded += (_, _) => Refresh();
         SystemEffectsService.PreferencesChanged += OnSystemPreferencesChanged;
         Unloaded += (_, _) => SystemEffectsService.PreferencesChanged -= OnSystemPreferencesChanged;
+        RightTapped += SettingsTabView_RightTapped;
+    }
+
+    private void SettingsTabView_RightTapped(object sender, Microsoft.UI.Xaml.Input.RightTappedRoutedEventArgs e)
+    {
+        if (e.Handled) return;
+        var mf = ContextMenuBuilder.BuildSettingsMenu(
+            openSettingsFolder: () =>
+            {
+                var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WinPDF");
+                Directory.CreateDirectory(dir);
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true });
+            },
+            resetDefaults: () =>
+            {
+                AppSettingsStore.Save(new AppSettings());
+                Refresh();
+            });
+        mf.ShowAt(this, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { Position = e.GetPosition(this) });
+        e.Handled = true;
     }
 
     public event Action? HistoryCleared;

@@ -53,44 +53,8 @@
                         CornerRadius="8"
                         Padding="10,10,10,8"
                         DoubleTapped="PageCard_DoubleTapped"
+                        RightTapped="PageCard_RightTapped"
                         Tag="{x:Bind OriginalPageIndex}">
-                        <Border.ContextFlyout>
-                            <MenuFlyout Opening="CardContextFlyout_Opening">
-                                <MenuFlyoutItem Text="Open page in Read mode" Tag="{x:Bind OriginalPageIndex}" Click="ContextOpenPage_Click">
-                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8A5;" /></MenuFlyoutItem.Icon>
-                                </MenuFlyoutItem>
-                                <MenuFlyoutSeparator />
-                                <MenuFlyoutItem Text="Rotate left 90°" Tag="{x:Bind OriginalPageIndex}" Click="CardRotateLeft_Click">
-                                    <MenuFlyoutItem.Icon>
-                                        <FontIcon Glyph="&#xE7AD;" RenderTransformOrigin="0.5,0.5">
-                                            <FontIcon.RenderTransform>
-                                                <ScaleTransform ScaleX="-1" />
-                                            </FontIcon.RenderTransform>
-                                        </FontIcon>
-                                    </MenuFlyoutItem.Icon>
-                                </MenuFlyoutItem>
-                                <MenuFlyoutItem Text="Rotate right 90°" Tag="{x:Bind OriginalPageIndex}" Click="CardRotateRight_Click">
-                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE7AD;" /></MenuFlyoutItem.Icon>
-                                </MenuFlyoutItem>
-                                <MenuFlyoutItem Text="Duplicate page" Tag="{x:Bind OriginalPageIndex}" Click="CardDuplicate_Click">
-                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8C8;" /></MenuFlyoutItem.Icon>
-                                </MenuFlyoutItem>
-                                <MenuFlyoutSeparator />
-                                <MenuFlyoutItem Text="Insert blank page before" Tag="{x:Bind OriginalPageIndex}" Click="ContextInsertBefore_Click">
-                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE710;" /></MenuFlyoutItem.Icon>
-                                </MenuFlyoutItem>
-                                <MenuFlyoutItem Text="Insert blank page after" Tag="{x:Bind OriginalPageIndex}" Click="ContextInsertAfter_Click">
-                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE710;" /></MenuFlyoutItem.Icon>
-                                </MenuFlyoutItem>
-                                <MenuFlyoutItem Text="Extract selected..." Tag="{x:Bind OriginalPageIndex}" Click="ContextExtract_Click">
-                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8A7;" /></MenuFlyoutItem.Icon>
-                                </MenuFlyoutItem>
-                                <MenuFlyoutSeparator />
-                                <MenuFlyoutItem Text="Delete page" Tag="{x:Bind OriginalPageIndex}" Click="CardDelete_Click">
-                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE74D;" /></MenuFlyoutItem.Icon>
-                                </MenuFlyoutItem>
-                            </MenuFlyout>
-                        </Border.ContextFlyout>
 
                         <StackPanel Spacing="8">
                             <!-- Uniform Recessed Preview Stage (keeps grid cleanly aligned while paper sheet shows true page aspect ratio!) -->

@@ -379,6 +379,10 @@ public sealed partial class DocumentTabView : UserControl
         Viewport.AttachmentPinMoved += Viewport_AttachmentPinMoved;
         Viewport.AttachmentPinDeleteRequested -= Viewport_AttachmentPinDeleteRequested;
         Viewport.AttachmentPinDeleteRequested += Viewport_AttachmentPinDeleteRequested;
+        Viewport.PageContextMenuRequested -= Viewport_PageContextMenuRequested;
+        Viewport.PageContextMenuRequested += Viewport_PageContextMenuRequested;
+        Viewport.AnnotationContextMenuRequested -= Viewport_AnnotationContextMenuRequested;
+        Viewport.AnnotationContextMenuRequested += Viewport_AnnotationContextMenuRequested;
         SyncAnnotationToolUi();
         WireOrganizeEvents();
         OrganizePagesGrid.Attach(_vm);
@@ -410,6 +414,8 @@ public sealed partial class DocumentTabView : UserControl
         Viewport.AttachmentPinClicked -= Viewport_AttachmentPinClicked;
         Viewport.AttachmentPinMoved -= Viewport_AttachmentPinMoved;
         Viewport.AttachmentPinDeleteRequested -= Viewport_AttachmentPinDeleteRequested;
+        Viewport.PageContextMenuRequested -= Viewport_PageContextMenuRequested;
+        Viewport.AnnotationContextMenuRequested -= Viewport_AnnotationContextMenuRequested;
 
         _saveFeedbackTimer.Stop();
         ResetSaveFeedbackUi();
@@ -457,15 +463,13 @@ public sealed partial class DocumentTabView : UserControl
     public void Undo()
     {
         if (_vm is null) return;
-        if (_vm.ActiveMode is AppWorkspaceMode.Organize or AppWorkspaceMode.Convert) _ = _vm.UndoDocumentTransformAsync();
-        else if (_vm.ActiveMode is AppWorkspaceMode.Annotate or AppWorkspaceMode.Edit) _vm.UndoAnnotation();
+        _vm.UndoUnified();
     }
 
     public void Redo()
     {
         if (_vm is null) return;
-        if (_vm.ActiveMode is AppWorkspaceMode.Organize or AppWorkspaceMode.Convert) _ = _vm.RedoDocumentTransformAsync();
-        else if (_vm.ActiveMode is AppWorkspaceMode.Annotate or AppWorkspaceMode.Edit) _vm.RedoAnnotation();
+        _vm.RedoUnified();
     }
 
     public bool TryDeleteSelectedAnnotation()
@@ -1361,8 +1365,10 @@ public sealed partial class DocumentTabView : UserControl
                 t is AnnotationToolKind.Link or AnnotationToolKind.Redact;
             SetDropdownButtonActive(EditOverflowBtn, editOverflowActive, null);
 
-            UndoAnnotBtn.IsEnabled = _vm.ActiveMode is AppWorkspaceMode.Organize or AppWorkspaceMode.Convert ? _vm.CanUndoDocument : _vm.CanUndo;
-            RedoAnnotBtn.IsEnabled = _vm.ActiveMode is AppWorkspaceMode.Organize or AppWorkspaceMode.Convert ? _vm.CanRedoDocument : _vm.CanRedo;
+            UndoAnnotBtn.IsEnabled = _vm.CanUndoAny;
+            RedoAnnotBtn.IsEnabled = _vm.CanRedoAny;
+            ToolTipService.SetToolTip(UndoAnnotBtn, _vm.NextUndoLabel is string ul ? $"Undo {ul} (Ctrl+Z)" : "Undo (Ctrl+Z)");
+            ToolTipService.SetToolTip(RedoAnnotBtn, _vm.NextRedoLabel is string rl ? $"Redo {rl} (Ctrl+Y)" : "Redo (Ctrl+Y)");
 
             // Contextual Inspector Panels (show only relevant controls for active tool or selected element)
             var hasColor = effectiveKind is not (AnnotationToolKind.Image or AnnotationToolKind.Redact or AnnotationToolKind.Eraser);
@@ -1637,8 +1643,9 @@ public sealed partial class DocumentTabView : UserControl
             var res = await dlg.ShowAsync();
             if (res == ContentDialogResult.Primary)
             {
+                var before = AnnotationStore.CaptureSnapshot(editableNote);
                 editableNote.Text = editor.Text.Trim();
-                _vm.AnnotationsStore.NotifyItemMutated();
+                _vm.AnnotationsStore.RecordMutation(editableNote, before, "Edit Sticky Note");
             }
             else if (res == ContentDialogResult.Secondary)
             {
@@ -1726,6 +1733,7 @@ public sealed partial class DocumentTabView : UserControl
     private void ScaleSelectedElement(double factor)
     {
         if (_vm?.SelectedAnnotation is not { } sel) return;
+        var before = AnnotationStore.CaptureSnapshot(sel);
         var b = sel.Bounds;
         var cx = b.X + b.Width * 0.5;
         var cy = b.Y + b.Height * 0.5;
@@ -1754,7 +1762,7 @@ public sealed partial class DocumentTabView : UserControl
         }
 
         sel.Bounds = new PdfNormalizedRect(nx, ny, nw, nh);
-        _vm.AnnotationsStore.NotifyItemMutated();
+        _vm.AnnotationsStore.RecordMutation(sel, before, $"Resize {sel.DisplayKind}");
         SyncAnnotationToolUi();
     }
 
@@ -2979,6 +2987,176 @@ public sealed partial class DocumentTabView : UserControl
             _vm.AddComment(pageIndex, rect, input.Text);
         }
     }
+
+    private void Viewport_PageContextMenuRequested(int pageIndex, UIElement target, Windows.Foundation.Point position)
+    {
+        if (_vm is null) return;
+        var flyout = ContextMenuBuilder.BuildDocumentPageMenu(_vm, pageIndex, CreateDocumentContextMenuActions(pageIndex));
+        flyout.ShowAt(target, new FlyoutShowOptions { Position = position });
+    }
+
+    private void Viewport_AnnotationContextMenuRequested(AnnotationItem item, UIElement target, Windows.Foundation.Point position)
+    {
+        if (_vm is null) return;
+        var flyout = ContextMenuBuilder.BuildAnnotationMenu(_vm, item, CreateDocumentContextMenuActions(item.PageIndex));
+        flyout.ShowAt(target, new FlyoutShowOptions { Position = position });
+    }
+
+    private DocumentContextMenuActions CreateDocumentContextMenuActions(int pageIndex) => new()
+    {
+        Undo = Undo,
+        Redo = Redo,
+        DeleteSelected = () => TryDeleteSelectedAnnotation(),
+        DuplicateSelected = () =>
+        {
+            if (_vm?.SelectedAnnotation is { } sel)
+            {
+                _vm.DuplicateAnnotation(sel);
+                SyncAnnotationToolUi();
+            }
+        },
+        EditSelectedText = () =>
+        {
+            if (_vm?.SelectedAnnotation is { } sel)
+                Viewport_AnnotationDoubleClicked(sel);
+        },
+        SetSelectedColor = argb =>
+        {
+            _vm?.UpdateSelectedAnnotationColor(argb);
+            SyncAnnotationToolUi();
+        },
+        SetSelectedOpacity = opacity =>
+        {
+            _vm?.UpdateSelectedAnnotationOpacity(opacity);
+            SyncAnnotationToolUi();
+        },
+        SetSelectedFontSize = fontSize =>
+        {
+            _vm?.UpdateSelectedAnnotationFontSize(fontSize);
+            SyncAnnotationToolUi();
+        },
+        SelectTool = tool =>
+        {
+            if (_vm is null) return;
+            _vm.SelectAnnotationTool(tool);
+            SyncAnnotationToolUi();
+        },
+        SwitchMode = ApplyWorkspaceMode,
+        RotatePageLeft = () => _ = ExecuteRotatePagesAsync(new[] { pageIndex }, -90),
+        RotatePageRight = () => _ = ExecuteRotatePagesAsync(new[] { pageIndex }, 90),
+        Print = () => Print_Click(this, new RoutedEventArgs()),
+        ResetZoom = ResetZoom,
+        CopyPageText = () => CopyPageTextToClipboard(pageIndex),
+        CopyAllDocumentText = CopyAllDocumentTextToClipboard,
+        AddBookmark = () => AddBookmark_Click(this, new RoutedEventArgs()),
+        Search = OpenAndFocusSearch,
+        ToggleFullScreen = () => ToggleFullScreenRequested?.Invoke(),
+        StartSlideshow = () => StartSlideshowRequested?.Invoke(),
+        DocumentProperties = () => DocumentProperties_Click(this, new RoutedEventArgs()),
+        MergePdfs = () => OrganizeMerge_Click(this, new RoutedEventArgs()),
+        SplitPdf = () => OrganizeSplit_Click(this, new RoutedEventArgs()),
+        CompressPdf = () => OrganizeCompress_Click(this, new RoutedEventArgs()),
+        InsertBlankPage = () => OrganizeInsertBlank_Click(this, new RoutedEventArgs()),
+        InsertFromPdf = () => OrganizeInsertPdf_Click(this, new RoutedEventArgs()),
+        DeleteCurrentPage = () => _ = ExecuteDeletePagesAsync(new[] { pageIndex }),
+        ExtractPages = () => _ = ShowExtractDialogAsync(new[] { pageIndex }),
+        CropPages = () => OrganizeCrop_Click(this, new RoutedEventArgs()),
+        ResizePages = () => OrganizeResize_Click(this, new RoutedEventArgs()),
+        OcrExtract = () => ConvertOcrExtract_Click(this, new RoutedEventArgs()),
+        OcrMakeSearchable = () => ConvertMakeSearchable_Click(this, new RoutedEventArgs()),
+        AddTextTool = () =>
+        {
+            if (_vm is null) return;
+            ApplyWorkspaceMode(AppWorkspaceMode.Edit);
+            _vm.SelectAnnotationTool(AnnotationToolKind.AddText);
+            SyncAnnotationToolUi();
+        },
+        AddImageTool = () => ToolAddImageBtn_Click(this, new RoutedEventArgs()),
+        AddLinkTool = () =>
+        {
+            if (_vm is null) return;
+            ApplyWorkspaceMode(AppWorkspaceMode.Edit);
+            _vm.SelectAnnotationTool(AnnotationToolKind.Link);
+            SyncAnnotationToolUi();
+        },
+        AddSignatureTool = () => ToolSignatureBtn_Click(this, new RoutedEventArgs()),
+        AddRedactTool = () =>
+        {
+            if (_vm is null) return;
+            ApplyWorkspaceMode(AppWorkspaceMode.Edit);
+            _vm.SelectAnnotationTool(AnnotationToolKind.Redact);
+            SyncAnnotationToolUi();
+        },
+        AttachFile = () => AttachFile_Click(this, new RoutedEventArgs()),
+        ConvertToWord = () => ConvertToWord_Click(this, new RoutedEventArgs()),
+        ConvertToExcel = () => ConvertToExcel_Click(this, new RoutedEventArgs()),
+        ConvertToPowerPoint = () => ConvertToPowerPoint_Click(this, new RoutedEventArgs()),
+        ConvertToPng = () => ConvertToPng_Click(this, new RoutedEventArgs()),
+        ConvertToJpeg = () => ConvertToJpeg_Click(this, new RoutedEventArgs()),
+        ConvertToRtf = () => ConvertToRtf_Click(this, new RoutedEventArgs()),
+        ConvertToHtml = () => ConvertToHtml_Click(this, new RoutedEventArgs()),
+        ConvertToXml = () => ConvertToXml_Click(this, new RoutedEventArgs()),
+        ConvertToText = () => ConvertToText_Click(this, new RoutedEventArgs())
+    };
+
+    private void CopyPageTextToClipboard(int pageIndex)
+    {
+        if (_vm is null || pageIndex < 0 || pageIndex >= _vm.PageCount) return;
+        try
+        {
+            var res = _vm.Session.GetTextSelection(pageIndex, 0, 0, 1, 1);
+            if (!string.IsNullOrWhiteSpace(res.SelectedText))
+            {
+                var dp = new Windows.ApplicationModel.DataTransfer.DataPackage();
+                dp.SetText(res.SelectedText);
+                Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+            }
+        }
+        catch { }
+    }
+
+    private void CopyAllDocumentTextToClipboard()
+    {
+        if (_vm is null || _vm.PageCount == 0) return;
+        try
+        {
+            var sb = new System.Text.StringBuilder();
+            for (var i = 0; i < _vm.PageCount; i++)
+            {
+                var res = _vm.Session.GetTextSelection(i, 0, 0, 1, 1);
+                if (!string.IsNullOrWhiteSpace(res.SelectedText))
+                {
+                    if (sb.Length > 0) sb.AppendLine().AppendLine();
+                    sb.AppendLine(res.SelectedText);
+                }
+            }
+            if (sb.Length > 0)
+            {
+                var dp = new Windows.ApplicationModel.DataTransfer.DataPackage();
+                dp.SetText(sb.ToString());
+                Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+            }
+        }
+        catch { }
+    }
+
+    public void TriggerAddBookmark() => AddBookmark_Click(this, new RoutedEventArgs());
+    public void TriggerDocumentProperties() => DocumentProperties_Click(this, new RoutedEventArgs());
+    public void TriggerDeleteCurrentPage()
+    {
+        if (_vm is null || _vm.PageCount == 0) return;
+        var pageIdx = Math.Clamp(_vm.CurrentPageNumber - 1, 0, _vm.PageCount - 1);
+        _ = ExecuteDeletePagesAsync(new[] { pageIdx });
+    }
+    public void TriggerExtractPages()
+    {
+        if (_vm is null || _vm.PageCount == 0) return;
+        var pageIdx = Math.Clamp(_vm.CurrentPageNumber - 1, 0, _vm.PageCount - 1);
+        _ = ShowExtractDialogAsync(new[] { pageIdx });
+    }
+    public void TriggerCropPages() => OrganizeCrop_Click(this, new RoutedEventArgs());
+    public void TriggerResizePages() => OrganizeResize_Click(this, new RoutedEventArgs());
+    public void TriggerOcrPages() => ConvertMakeSearchable_Click(this, new RoutedEventArgs());
 
     private void SaveAs_Click(object sender, RoutedEventArgs e) { if (_vm is not null) SaveAsRequested?.Invoke(_vm); }
     private void DeleteDraft_Click(object sender, RoutedEventArgs e) { if (_vm is not null) DeleteDraftRequested?.Invoke(_vm); }

@@ -59,6 +59,7 @@ public sealed partial class PdfViewportControl : UserControl
     private PdfNormalizedRect _origBounds;
     private List<List<NormalizedPoint>>? _origStrokes;
     private double _origFontSize;
+    private AnnotationSnapshot? _origSnapshot;
     private NormalizedPoint _dragStartNorm;
     private bool _manipulatedMoved;
     private DateTimeOffset _lastClickTime;
@@ -86,6 +87,16 @@ public sealed partial class PdfViewportControl : UserControl
 
         Loaded += PdfViewportControl_Loaded;
         Unloaded += PdfViewportControl_Unloaded;
+        RootGrid.RightTapped += RootGrid_RightTapped;
+    }
+
+    private void RootGrid_RightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        if (e.Handled || _viewModel is null) return;
+        var pageIdx = Math.Clamp(_viewModel.CurrentPageNumber - 1, 0, Math.Max(0, _viewModel.PageCount - 1));
+        var pos = e.GetPosition(RootGrid);
+        PageContextMenuRequested?.Invoke(pageIdx, RootGrid, pos);
+        e.Handled = true;
     }
 
     private void PdfViewportControl_Loaded(object sender, RoutedEventArgs e)
@@ -153,6 +164,8 @@ public sealed partial class PdfViewportControl : UserControl
     public event Action<string>? AttachmentPinClicked;
     public event Action<string, int, double, double>? AttachmentPinMoved;
     public event Action<string>? AttachmentPinDeleteRequested;
+    public event Action<int, UIElement, Point>? PageContextMenuRequested;
+    public event Action<AnnotationItem, UIElement, Point>? AnnotationContextMenuRequested;
 
     public void Attach(DocumentTabViewModel viewModel)
     {
@@ -751,8 +764,42 @@ public sealed partial class PdfViewportControl : UserControl
         grid.PointerReleased += (_, e) => PageSlot_PointerReleased(slot, e);
         grid.PointerCanceled += (_, e) => PageSlot_PointerCanceled(slot, e);
         grid.PointerCaptureLost += (_, e) => PageSlot_PointerCanceled(slot, e);
+        grid.RightTapped += (_, e) => PageSlot_RightTapped(slot, e);
 
         return slot;
+    }
+
+    private void PageSlot_RightTapped(PageSlot slot, RightTappedRoutedEventArgs e)
+    {
+        var vm = _viewModel;
+        if (vm is null) return;
+
+        // Leave native text-box menus alone inside interactive AcroForm fields
+        if (IsInsideInteractiveFormControl(e.OriginalSource as DependencyObject, slot.Interactive))
+            return;
+
+        var pos = e.GetPosition(slot.Grid);
+        var normPt = ToUnrotatedNormalized(
+            Math.Clamp(pos.X / Math.Max(1.0, slot.LogicalWidth), 0, 1),
+            Math.Clamp(pos.Y / Math.Max(1.0, slot.LogicalHeight), 0, 1),
+            vm.RotationSteps);
+
+        vm.CurrentPageNumber = Math.Clamp(slot.PageIndex + 1, 1, Math.Max(1, vm.PageCount));
+
+        if (!vm.HideAnnotations)
+        {
+            var hit = HitTestAnnotationAt(vm, slot.PageIndex, normPt.X, normPt.Y, isTouch: e.PointerDeviceType == PointerDeviceType.Touch);
+            if (hit is not null)
+            {
+                vm.SelectedAnnotation = hit;
+                AnnotationContextMenuRequested?.Invoke(hit, slot.Grid, pos);
+                e.Handled = true;
+                return;
+            }
+        }
+
+        PageContextMenuRequested?.Invoke(slot.PageIndex, slot.Grid, pos);
+        e.Handled = true;
     }
 
     // =========================================================================
@@ -980,6 +1027,7 @@ public sealed partial class PdfViewportControl : UserControl
             _drawingSlot = slot;
             _activePointerId = e.Pointer.PointerId;
             _isErasing = true;
+            vm.AnnotationsStore.BeginBatch("Erase");
             slot.Grid.CancelDirectManipulations();
             slot.Grid.CapturePointer(e.Pointer);
             TryEraseAt(slot, normPt.X, normPt.Y, isTouch);
@@ -1167,13 +1215,21 @@ public sealed partial class PdfViewportControl : UserControl
         if (_manipulatingItem is not null && _manipulatedMoved)
         {
             var item = _manipulatingItem;
+            var origSnapshot = _origSnapshot;
+            var label = _resizeCorner < 0 ? $"Move {item.DisplayKind}" : $"Resize {item.DisplayKind}";
             slot.Grid.ReleasePointerCapture(e.Pointer);
             ResetDrawingState();
-            vm.AnnotationsStore.NotifyItemMutated();
+            if (origSnapshot is not null)
+                vm.AnnotationsStore.RecordMutation(item, origSnapshot, label);
+            else
+                vm.AnnotationsStore.NotifyItemMutated(item);
             if (ReferenceEquals(vm.SelectedAnnotation, item))
                 vm.ActiveFontSize = item.FontSize;
             return;
         }
+
+        if (_isErasing)
+            vm.AnnotationsStore.CommitBatch();
 
         slot.Grid.ReleasePointerCapture(e.Pointer);
         ResetDrawingState();
@@ -1209,10 +1265,15 @@ public sealed partial class PdfViewportControl : UserControl
         {
             var moved = _manipulatedMoved;
             var item = _manipulatingItem;
+            var origSnapshot = _origSnapshot;
+            var label = _resizeCorner < 0 ? $"Move {item.DisplayKind}" : $"Resize {item.DisplayKind}";
             ResetDrawingState();
             if (moved)
             {
-                vm.AnnotationsStore.NotifyItemMutated();
+                if (origSnapshot is not null)
+                    vm.AnnotationsStore.RecordMutation(item, origSnapshot, label);
+                else
+                    vm.AnnotationsStore.NotifyItemMutated(item);
                 if (ReferenceEquals(vm.SelectedAnnotation, item))
                     vm.ActiveFontSize = item.FontSize;
             }
@@ -1224,6 +1285,7 @@ public sealed partial class PdfViewportControl : UserControl
 
         if (_isErasing)
         {
+            vm.AnnotationsStore.CommitBatch();
             ResetDrawingState();
             e.Handled = true;
             return;
@@ -1540,6 +1602,7 @@ public sealed partial class PdfViewportControl : UserControl
         _manipulatingItem = null;
         _resizeCorner = -1;
         _origStrokes = null;
+        _origSnapshot = null;
         _manipulatedMoved = false;
         _draggingPinFileName = null;
         _draggingPinMoved = false;
@@ -1618,6 +1681,7 @@ public sealed partial class PdfViewportControl : UserControl
         _resizeCorner = resizeCorner;
         _origBounds = item.Bounds;
         _origFontSize = item.FontSize;
+        _origSnapshot = AnnotationStore.CaptureSnapshot(item);
         _dragStartNorm = startNorm;
         _manipulatedMoved = false;
         _origStrokes = item.Strokes.Count > 0

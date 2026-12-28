@@ -9,6 +9,7 @@
     <EnableMsixTooling>true</EnableMsixTooling>
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained>false</WindowsAppSDKSelfContained>
+    <ApplicationIcon>Assets\winpdf.ico</ApplicationIcon>
     <PublishProfile>win-$(Platform).pubxml</PublishProfile>
   </PropertyGroup>
 
@@ -25,5 +26,6 @@
 
   <ItemGroup>
     <Manifest Include="$(ApplicationManifest)" />
+    <Content Include="Assets\winpdf.ico" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -221,6 +221,108 @@ public sealed class CoreEngineTests
     }
 
     [Fact]
+    public void AnnotationStore_SupportsMoveResizePropertyEditBatchAndNoOpMutations()
+    {
+        var store = new AnnotationStore();
+        var ink = new AnnotationItem
+        {
+            PageIndex = 0,
+            Kind = AnnotationToolKind.Ink,
+            Bounds = new PdfNormalizedRect(0.10, 0.20, 0.20, 0.10),
+            ColorArgb = 0xFFD93025,
+            StrokeWidth = 2.5,
+            Opacity = 1.0,
+            FontSize = 13.0,
+            Text = "Initial",
+            Strokes = [[new NormalizedPoint(0.10, 0.20), new NormalizedPoint(0.30, 0.30)]]
+        };
+        store.Add(ink);
+
+        // No-op mutation must not push onto Undo stack
+        var noopSnap = AnnotationStore.CaptureSnapshot(ink);
+        Assert.False(store.RecordMutation(ink, noopSnap, "No-op"));
+        Assert.Equal($"Add {ink.DisplayKind}", store.UndoDescription);
+
+        // Move (bounds + stroke points)
+        var beforeMove = AnnotationStore.CaptureSnapshot(ink);
+        ink.Bounds = new PdfNormalizedRect(0.40, 0.50, 0.20, 0.10);
+        ink.Strokes[0][0] = new NormalizedPoint(0.40, 0.50);
+        ink.Strokes[0][1] = new NormalizedPoint(0.60, 0.60);
+        Assert.True(store.RecordMutation(ink, beforeMove, "Move Ink"));
+        Assert.Equal("Move Ink", store.UndoDescription);
+
+        // Resize + FontSize
+        var beforeResize = AnnotationStore.CaptureSnapshot(ink);
+        ink.Bounds = new PdfNormalizedRect(0.40, 0.50, 0.35, 0.20);
+        ink.FontSize = 20.0;
+        Assert.True(store.RecordMutation(ink, beforeResize, "Resize Ink"));
+
+        // Color / Opacity / Text
+        var beforeStyle = AnnotationStore.CaptureSnapshot(ink);
+        ink.ColorArgb = 0xFF0078D4;
+        ink.Opacity = 0.5;
+        ink.Text = "Updated";
+        Assert.True(store.RecordMutation(ink, beforeStyle, "Edit Style"));
+
+        // Undo style
+        Assert.True(store.Undo());
+        Assert.Equal(0xFFD93025u, ink.ColorArgb);
+        Assert.Equal(1.0, ink.Opacity);
+        Assert.Equal("Initial", ink.Text);
+
+        // Undo resize
+        Assert.True(store.Undo());
+        Assert.Equal(new PdfNormalizedRect(0.40, 0.50, 0.20, 0.10), ink.Bounds);
+        Assert.Equal(13.0, ink.FontSize);
+
+        // Undo move (both bounds AND stroke points revert cleanly)
+        Assert.True(store.Undo());
+        Assert.Equal(new PdfNormalizedRect(0.10, 0.20, 0.20, 0.10), ink.Bounds);
+        Assert.Equal(new NormalizedPoint(0.10, 0.20), ink.Strokes[0][0]);
+        Assert.Equal(new NormalizedPoint(0.30, 0.30), ink.Strokes[0][1]);
+
+        // Redo move -> verify re-applies cleanly
+        Assert.True(store.Redo());
+        Assert.Equal(new PdfNormalizedRect(0.40, 0.50, 0.20, 0.10), ink.Bounds);
+        Assert.Equal(new NormalizedPoint(0.40, 0.50), ink.Strokes[0][0]);
+
+        // New action after Undo clears Redo stack
+        var beforeColor = AnnotationStore.CaptureSnapshot(ink);
+        ink.ColorArgb = 0xFF1E7E34;
+        Assert.True(store.RecordMutation(ink, beforeColor, "Change Color"));
+        Assert.False(store.CanRedo);
+
+        // Coalesced text edits collapse into a single undo entry
+        var beforeT1 = AnnotationStore.CaptureSnapshot(ink);
+        ink.Text = "A";
+        store.RecordMutation(ink, beforeT1, "Edit Text", coalesceKey: "text");
+        var beforeT2 = AnnotationStore.CaptureSnapshot(ink);
+        ink.Text = "AB";
+        store.RecordMutation(ink, beforeT2, "Edit Text", coalesceKey: "text");
+        Assert.True(store.Undo());
+        Assert.Equal("Initial", ink.Text);
+
+        // Batch eraser delete undoes all erased items in a single Undo call
+        var extra1 = new AnnotationItem { PageIndex = 0, Kind = AnnotationToolKind.Rectangle, Bounds = new PdfNormalizedRect(0.1, 0.1, 0.1, 0.1) };
+        var extra2 = new AnnotationItem { PageIndex = 0, Kind = AnnotationToolKind.Ellipse, Bounds = new PdfNormalizedRect(0.2, 0.2, 0.1, 0.1) };
+        store.Add(extra1);
+        store.Add(extra2);
+        Assert.Equal(3, store.Count);
+
+        store.BeginBatch("Erase");
+        store.RemoveById(extra1.Id);
+        store.RemoveById(extra2.Id);
+        store.CommitBatch();
+        Assert.Single(store.Items);
+        Assert.Equal("Erase", store.UndoDescription);
+
+        Assert.True(store.Undo());
+        Assert.Equal(3, store.Count);
+        Assert.True(store.Redo());
+        Assert.Single(store.Items);
+    }
+
+    [Fact]
     public async Task PdfAnnotationSaver_SavesAndFlattensAllM2AnnotationsCleanly()
     {
         var draft = PdfCreatorService.CreateBlankDraft(new CreateBlankPdfOptions(

@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
 using Windows.Storage.Pickers;
+using WinPdf.App.Services;
 using WinPdf.App.ViewModels;
 using WinPdf.Core.Models;
 using WinPdf.Core.Rendering;
@@ -29,6 +30,18 @@ public sealed partial class BatchToolsView : UserControl
         InitializeOcrLanguages();
         InitializeOutputSettings();
         SelectTool(BatchToolKind.WordToPdf);
+        RightTapped += BatchToolsView_RightTapped;
+    }
+
+    private void BatchToolsView_RightTapped(object sender, Microsoft.UI.Xaml.Input.RightTappedRoutedEventArgs e)
+    {
+        if (e.Handled) return;
+        var mf = ContextMenuBuilder.BuildBatchBackgroundMenu(
+            addFiles: () => AddFilesBtn_Click(this, new RoutedEventArgs()),
+            clearQueue: () => ClearQueueBtn_Click(this, new RoutedEventArgs()),
+            backToHome: () => BackToHomeRequested?.Invoke());
+        mf.ShowAt(this, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { Position = e.GetPosition(this) });
+        e.Handled = true;
     }
 
     public event Action? BackToHomeRequested;

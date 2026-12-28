@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="paperGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#F2F4F7"/>
+    </linearGradient>
+    <linearGradient id="crimsonGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#CF3A34"/>
+      <stop offset="100%" stop-color="#A62520"/>
+    </linearGradient>
+    <linearGradient id="foldGrad" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#E2E6EC"/>
+      <stop offset="100%" stop-color="#F8F9FB"/>
+    </linearGradient>
+    <filter id="elevation" x="-15%" y="-10%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000000" flood-opacity="0.16"/>
+    </filter>
+  </defs>
+
+  <!-- Main document sheet with top-right dog-ear fold -->
+  <g filter="url(#elevation)">
+    <path d="M58 24 H160 L212 76 V218 A16 16 0 0 1 196 234 H58 A16 16 0 0 1 42 218 V40 A16 16 0 0 1 58 24 Z"
+          fill="url(#paperGrad)" stroke="#CBD2DC" stroke-width="2"/>
+  </g>
+
+  <!-- Refined crimson vertical spine -->
+  <path d="M58 24 H76 V234 H58 A16 16 0 0 1 42 218 V40 A16 16 0 0 1 58 24 Z"
+        fill="url(#crimsonGrad)"/>
+
+  <!-- Dog-ear folded corner -->
+  <path d="M160 24 V60 A16 16 0 0 0 176 76 H212 Z"
+        fill="url(#foldGrad)" stroke="#CBD2DC" stroke-width="2" stroke-linejoin="round"/>
+
+  <!-- Subtle folded-edge shadow -->
+  <path d="M160 76 H212 L212 84 H172 A12 12 0 0 1 160 76 Z"
+        fill="#000000" fill-opacity="0.06"/>
+
+  <!-- Crisp crimson title bar rule -->
+  <rect x="98" y="96" width="66" height="12" rx="6" fill="url(#crimsonGrad)"/>
+
+  <!-- Clean neutral body text rule lines -->
+  <rect x="98" y="128" width="88" height="10" rx="5" fill="#9AA4B2"/>
+  <rect x="98" y="152" width="88" height="10" rx="5" fill="#B0B9C6"/>
+  <rect x="98" y="176" width="62" height="10" rx="5" fill="#C4CCD8"/>
+</svg>

@@ -15,6 +15,14 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
     private readonly List<PdfAnnotationSummary> _existingPdfAnnotations = [];
     private readonly Stack<string> _docUndoStack = new();
     private readonly Stack<string> _docRedoStack = new();
+    private readonly Stack<UndoSource> _unifiedUndoOrder = new();
+    private readonly Stack<UndoSource> _unifiedRedoOrder = new();
+
+    private enum UndoSource
+    {
+        Annotation,
+        Document
+    }
     private readonly object _recoverySync = new();
     private CancellationTokenSource? _recoveryDebounceCts;
     private List<RecoveryFormFieldValue>? _pendingRecoveredFormValues;
@@ -80,6 +88,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         }
 
         AnnotationsStore.Changed += OnAnnotationStoreChanged;
+        AnnotationsStore.ActionRecorded += OnAnnotationActionRecorded;
 
         LoadUserBookmarks();
         _ = LoadDocumentMetadataAsync();
@@ -174,6 +183,40 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
     public bool CanRedo => AnnotationsStore.CanRedo;
     public bool CanUndoDocument => _docUndoStack.Count > 0;
     public bool CanRedoDocument => _docRedoStack.Count > 0;
+    public bool CanUndoAny => _unifiedUndoOrder.Count > 0 || AnnotationsStore.CanUndo || _docUndoStack.Count > 0;
+    public bool CanRedoAny => _unifiedRedoOrder.Count > 0 || AnnotationsStore.CanRedo || _docRedoStack.Count > 0;
+
+    public string? NextUndoLabel
+    {
+        get
+        {
+            if (_unifiedUndoOrder.Count > 0)
+            {
+                return _unifiedUndoOrder.Peek() == UndoSource.Document
+                    ? "Document Edit"
+                    : (AnnotationsStore.UndoDescription ?? "Annotation Edit");
+            }
+            if (AnnotationsStore.CanUndo) return AnnotationsStore.UndoDescription ?? "Annotation Edit";
+            if (_docUndoStack.Count > 0) return "Document Edit";
+            return null;
+        }
+    }
+
+    public string? NextRedoLabel
+    {
+        get
+        {
+            if (_unifiedRedoOrder.Count > 0)
+            {
+                return _unifiedRedoOrder.Peek() == UndoSource.Document
+                    ? "Document Edit"
+                    : (AnnotationsStore.RedoDescription ?? "Annotation Edit");
+            }
+            if (AnnotationsStore.CanRedo) return AnnotationsStore.RedoDescription ?? "Annotation Edit";
+            if (_docRedoStack.Count > 0) return "Document Edit";
+            return null;
+        }
+    }
 
     [ObservableProperty]
     public partial string DisplayTitle { get; set; } = string.Empty;
@@ -289,6 +332,26 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         OnPropertyChanged(nameof(HasUnsavedChanges));
     }
 
+    private void OnAnnotationActionRecorded()
+    {
+        if (_suppressDirtyTracking) return;
+        _unifiedUndoOrder.Push(UndoSource.Annotation);
+        _unifiedRedoOrder.Clear();
+        NotifyUndoRedoProperties();
+    }
+
+    private void NotifyUndoRedoProperties()
+    {
+        OnPropertyChanged(nameof(CanUndo));
+        OnPropertyChanged(nameof(CanRedo));
+        OnPropertyChanged(nameof(CanUndoDocument));
+        OnPropertyChanged(nameof(CanRedoDocument));
+        OnPropertyChanged(nameof(CanUndoAny));
+        OnPropertyChanged(nameof(CanRedoAny));
+        OnPropertyChanged(nameof(NextUndoLabel));
+        OnPropertyChanged(nameof(NextRedoLabel));
+    }
+
     private void OnAnnotationStoreChanged()
     {
         if (_suppressDirtyTracking) return;
@@ -296,8 +359,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         if (SelectedAnnotation is not null && !AnnotationsStore.Items.Contains(SelectedAnnotation))
             SelectedAnnotation = null;
         RebuildAnnotationsList();
-        OnPropertyChanged(nameof(CanUndo));
-        OnPropertyChanged(nameof(CanRedo));
+        NotifyUndoRedoProperties();
         InteractiveOverlaysChanged?.Invoke();
         ScheduleRecoverySnapshot();
     }
@@ -344,8 +406,9 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         ActiveAnnotationColorArgb = argb;
         if (SelectedAnnotation is not null)
         {
+            var before = AnnotationStore.CaptureSnapshot(SelectedAnnotation);
             SelectedAnnotation.ColorArgb = argb;
-            AnnotationsStore.NotifyItemMutated();
+            AnnotationsStore.RecordMutation(SelectedAnnotation, before, "Change Color");
         }
     }
 
@@ -354,8 +417,9 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         ActiveStrokeWidth = width;
         if (SelectedAnnotation is not null)
         {
+            var before = AnnotationStore.CaptureSnapshot(SelectedAnnotation);
             SelectedAnnotation.StrokeWidth = width;
-            AnnotationsStore.NotifyItemMutated();
+            AnnotationsStore.RecordMutation(SelectedAnnotation, before, "Change Stroke Width", coalesceKey: "stroke");
         }
     }
 
@@ -364,8 +428,9 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         ActiveAnnotationOpacity = opacity;
         if (SelectedAnnotation is not null)
         {
+            var before = AnnotationStore.CaptureSnapshot(SelectedAnnotation);
             SelectedAnnotation.Opacity = opacity;
-            AnnotationsStore.NotifyItemMutated();
+            AnnotationsStore.RecordMutation(SelectedAnnotation, before, "Change Opacity", coalesceKey: "opacity");
         }
     }
 
@@ -376,6 +441,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         ActiveFontSize = fontSize;
         if (SelectedAnnotation is not null)
         {
+            var before = AnnotationStore.CaptureSnapshot(SelectedAnnotation);
             SelectedAnnotation.FontSize = fontSize;
             if (SelectedAnnotation.Kind is AnnotationToolKind.AddText or AnnotationToolKind.TextBox)
             {
@@ -398,13 +464,14 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
                     fontSize,
                     isCalloutBox: false);
             }
-            AnnotationsStore.NotifyItemMutated();
+            AnnotationsStore.RecordMutation(SelectedAnnotation, before, "Change Font Size", coalesceKey: "fontsize");
         }
     }
 
     public void UpdateSelectedAnnotationText(string text)
     {
         if (SelectedAnnotation is null) return;
+        var before = AnnotationStore.CaptureSnapshot(SelectedAnnotation);
         SelectedAnnotation.Text = SelectedAnnotation.Kind == AnnotationToolKind.Stamp
             ? text.Trim().ToUpperInvariant()
             : text;
@@ -418,23 +485,25 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
                 SelectedAnnotation.FontSize,
                 isCalloutBox: SelectedAnnotation.Kind == AnnotationToolKind.TextBox);
         }
-        AnnotationsStore.NotifyItemMutated();
+        AnnotationsStore.RecordMutation(SelectedAnnotation, before, "Edit Text", coalesceKey: "text");
     }
 
     public void UpdateSelectedAnnotationLink(string? url, int? pageIndex)
     {
         if (SelectedAnnotation is null || SelectedAnnotation.Kind != AnnotationToolKind.Link) return;
+        var before = AnnotationStore.CaptureSnapshot(SelectedAnnotation);
         SelectedAnnotation.LinkUrl = string.IsNullOrWhiteSpace(url) ? null : url.Trim();
         SelectedAnnotation.LinkPageIndex = pageIndex;
         SelectedAnnotation.Text = !string.IsNullOrWhiteSpace(url)
             ? url.Trim()
             : pageIndex.HasValue ? $"Page {pageIndex.Value + 1}" : "Link";
-        AnnotationsStore.NotifyItemMutated();
+        AnnotationsStore.RecordMutation(SelectedAnnotation, before, "Edit Link", coalesceKey: "link");
     }
 
     public void UpdateSelectedAnnotationLinkDisplayText(string? displayText)
     {
         if (SelectedAnnotation is null || SelectedAnnotation.Kind != AnnotationToolKind.Link) return;
+        var before = AnnotationStore.CaptureSnapshot(SelectedAnnotation);
         var clean = string.IsNullOrWhiteSpace(displayText) ? null : displayText.Trim();
         SelectedAnnotation.LinkDisplayText = clean;
         if (!string.IsNullOrWhiteSpace(clean))
@@ -447,7 +516,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
                 SelectedAnnotation.FontSize,
                 isCalloutBox: false);
         }
-        AnnotationsStore.NotifyItemMutated();
+        AnnotationsStore.RecordMutation(SelectedAnnotation, before, "Edit Link Text", coalesceKey: "linktext");
     }
 
     public bool DeleteSelectedAnnotation()
@@ -703,6 +772,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
 
         PushDocumentUndo(undoSnapshot);
         _docRedoStack.Clear();
+        RebuildUnifiedHistoryFromDocumentStacks();
 
         Session = newSession;
         Cache = new ViewportPageCache(newSession, prefetchMargin: 2);
@@ -725,10 +795,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         oldCache.Dispose();
         oldSession.Dispose();
 
-        OnPropertyChanged(nameof(CanUndo));
-        OnPropertyChanged(nameof(CanRedo));
-        OnPropertyChanged(nameof(CanUndoDocument));
-        OnPropertyChanged(nameof(CanRedoDocument));
+        NotifyUndoRedoProperties();
         OnPropertyChanged(nameof(FileSizeDisplay));
 
         await LoadDocumentMetadataAsync();
@@ -744,7 +811,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         var targetSnapshot = _docUndoStack.Pop();
         if (!File.Exists(targetSnapshot))
         {
-            OnPropertyChanged(nameof(CanUndoDocument));
+            NotifyUndoRedoProperties();
             return false;
         }
 
@@ -764,7 +831,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         var targetSnapshot = _docRedoStack.Pop();
         if (!File.Exists(targetSnapshot))
         {
-            OnPropertyChanged(nameof(CanRedoDocument));
+            NotifyUndoRedoProperties();
             return false;
         }
 
@@ -800,20 +867,29 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         HasBakedDocumentEdits = true;
         IsDirty = true;
         RebuildThumbnails();
+        RebuildUnifiedHistoryFromDocumentStacks();
 
         oldCache.Dispose();
         oldSession.Dispose();
 
-        OnPropertyChanged(nameof(CanUndo));
-        OnPropertyChanged(nameof(CanRedo));
-        OnPropertyChanged(nameof(CanUndoDocument));
-        OnPropertyChanged(nameof(CanRedoDocument));
+        NotifyUndoRedoProperties();
         OnPropertyChanged(nameof(FileSizeDisplay));
 
         await LoadDocumentMetadataAsync();
         LayoutOptionsChanged?.Invoke();
         DocumentPagesChanged?.Invoke();
         ScheduleRecoverySnapshot(immediate: true, forceBasePdf: true);
+    }
+
+    private void RebuildUnifiedHistoryFromDocumentStacks()
+    {
+        _unifiedUndoOrder.Clear();
+        for (var i = 0; i < _docUndoStack.Count; i++)
+            _unifiedUndoOrder.Push(UndoSource.Document);
+
+        _unifiedRedoOrder.Clear();
+        for (var i = 0; i < _docRedoStack.Count; i++)
+            _unifiedRedoOrder.Push(UndoSource.Document);
     }
 
     private void PushDocumentUndo(string snapshotPath)
@@ -878,6 +954,100 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
 
     public bool UndoAnnotation() => AnnotationsStore.Undo();
     public bool RedoAnnotation() => AnnotationsStore.Redo();
+
+    public void UndoUnified()
+    {
+        if (_unifiedUndoOrder.Count > 0)
+        {
+            var src = _unifiedUndoOrder.Pop();
+            if (src == UndoSource.Annotation && AnnotationsStore.Undo())
+            {
+                _unifiedRedoOrder.Push(UndoSource.Annotation);
+                NotifyUndoRedoProperties();
+                return;
+            }
+            if (src == UndoSource.Document && _docUndoStack.Count > 0)
+            {
+                _ = UndoDocumentTransformAsync();
+                return;
+            }
+        }
+
+        if (AnnotationsStore.Undo())
+        {
+            NotifyUndoRedoProperties();
+            return;
+        }
+        if (_docUndoStack.Count > 0)
+            _ = UndoDocumentTransformAsync();
+    }
+
+    public void RedoUnified()
+    {
+        if (_unifiedRedoOrder.Count > 0)
+        {
+            var src = _unifiedRedoOrder.Pop();
+            if (src == UndoSource.Annotation && AnnotationsStore.Redo())
+            {
+                _unifiedUndoOrder.Push(UndoSource.Annotation);
+                NotifyUndoRedoProperties();
+                return;
+            }
+            if (src == UndoSource.Document && _docRedoStack.Count > 0)
+            {
+                _ = RedoDocumentTransformAsync();
+                return;
+            }
+        }
+
+        if (AnnotationsStore.Redo())
+        {
+            NotifyUndoRedoProperties();
+            return;
+        }
+        if (_docRedoStack.Count > 0)
+            _ = RedoDocumentTransformAsync();
+    }
+
+    public AnnotationItem? DuplicateAnnotation(AnnotationItem item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        const double dx = 0.02;
+        const double dy = 0.02;
+        var nx = Math.Clamp(item.Bounds.X + dx, 0.005, Math.Max(0.005, 0.995 - item.Bounds.Width));
+        var ny = Math.Clamp(item.Bounds.Y + dy, 0.005, Math.Max(0.005, 0.995 - item.Bounds.Height));
+        var actualDx = nx - item.Bounds.X;
+        var actualDy = ny - item.Bounds.Y;
+
+        var copy = new AnnotationItem
+        {
+            PageIndex = item.PageIndex,
+            Kind = item.Kind,
+            Bounds = new PdfNormalizedRect(nx, ny, item.Bounds.Width, item.Bounds.Height),
+            ColorArgb = item.ColorArgb,
+            StrokeWidth = item.StrokeWidth,
+            Opacity = item.Opacity,
+            FontSize = item.FontSize,
+            Text = item.Text,
+            Author = item.Author,
+            ImagePath = item.ImagePath,
+            AttachmentFilePath = item.AttachmentFilePath,
+            LinkUrl = item.LinkUrl,
+            LinkPageIndex = item.LinkPageIndex,
+            LinkDisplayText = item.LinkDisplayText,
+            FormMarkSymbol = item.FormMarkSymbol,
+            BackgroundCoverArgb = item.BackgroundCoverArgb
+        };
+
+        foreach (var s in item.Strokes)
+            copy.Strokes.Add(s.Select(p => new NormalizedPoint(p.X + actualDx, p.Y + actualDy, p.Pressure)).ToList());
+        foreach (var tr in item.TextRects)
+            copy.TextRects.Add(new PdfNormalizedRect(tr.X + actualDx, tr.Y + actualDy, tr.Width, tr.Height));
+
+        AnnotationsStore.Add(copy, $"Duplicate {item.DisplayKind}");
+        SelectedAnnotation = copy;
+        return copy;
+    }
 
     public async Task SaveToPathAsync(string destinationPath, bool flatten = false, CancellationToken ct = default)
     {
@@ -978,6 +1148,8 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
             HasBakedDocumentEdits = false;
             _docUndoStack.Clear();
             _docRedoStack.Clear();
+            _unifiedUndoOrder.Clear();
+            _unifiedRedoOrder.Clear();
             RebuildThumbnails();
 
             // Remove old temp cache files that are no longer needed
@@ -1504,6 +1676,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
 
         _disposed = true;
         AnnotationsStore.Changed -= OnAnnotationStoreChanged;
+        AnnotationsStore.ActionRecorded -= OnAnnotationActionRecorded;
         CancelAndDisposeCts(ref _searchCts);
         lock (_recoverySync)
         {

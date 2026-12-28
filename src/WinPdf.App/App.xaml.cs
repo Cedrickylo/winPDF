@@ -20,6 +20,14 @@ public partial class App : Application
     public static IReadOnlyList<MainWindow> ActiveWindows => _windows;
     public static MainWindow? CurrentMainWindow => _windows.FirstOrDefault();
 
+    public static async Task OpenInNewWindowAsync(string filePath)
+    {
+        var win = new MainWindow();
+        win.Activate();
+        if (!string.IsNullOrWhiteSpace(filePath) && File.Exists(filePath))
+            await win.OpenFileAsync(filePath);
+    }
+
     public static IReadOnlyList<string> GetAllActiveRecoveryIds()
     {
         var ids = new List<string>();

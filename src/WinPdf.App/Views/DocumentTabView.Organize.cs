@@ -38,6 +38,22 @@ public sealed partial class DocumentTabView
         OrganizePagesGrid.ExtractRequested += OrganizePagesGrid_ExtractRequested;
         OrganizePagesGrid.OpenPageInReadModeRequested -= OrganizePagesGrid_OpenPageInReadModeRequested;
         OrganizePagesGrid.OpenPageInReadModeRequested += OrganizePagesGrid_OpenPageInReadModeRequested;
+        OrganizePagesGrid.InsertPdfRequested -= OrganizePagesGrid_InsertPdfRequested;
+        OrganizePagesGrid.InsertPdfRequested += OrganizePagesGrid_InsertPdfRequested;
+        OrganizePagesGrid.CropRequested -= OrganizePagesGrid_CropRequested;
+        OrganizePagesGrid.CropRequested += OrganizePagesGrid_CropRequested;
+        OrganizePagesGrid.ResizeRequested -= OrganizePagesGrid_ResizeRequested;
+        OrganizePagesGrid.ResizeRequested += OrganizePagesGrid_ResizeRequested;
+        OrganizePagesGrid.CompressRequested -= OrganizePagesGrid_CompressRequested;
+        OrganizePagesGrid.CompressRequested += OrganizePagesGrid_CompressRequested;
+        OrganizePagesGrid.MergeRequested -= OrganizePagesGrid_MergeRequested;
+        OrganizePagesGrid.MergeRequested += OrganizePagesGrid_MergeRequested;
+        OrganizePagesGrid.UndoRequested -= OrganizePagesGrid_UndoRequested;
+        OrganizePagesGrid.UndoRequested += OrganizePagesGrid_UndoRequested;
+        OrganizePagesGrid.RedoRequested -= OrganizePagesGrid_RedoRequested;
+        OrganizePagesGrid.RedoRequested += OrganizePagesGrid_RedoRequested;
+        OrganizePagesGrid.PrintRequested -= OrganizePagesGrid_PrintRequested;
+        OrganizePagesGrid.PrintRequested += OrganizePagesGrid_PrintRequested;
     }
 
     private void UnwireOrganizeEvents()
@@ -50,7 +66,24 @@ public sealed partial class DocumentTabView
         OrganizePagesGrid.InsertBlankAtRequested -= OrganizePagesGrid_InsertBlankAtRequested;
         OrganizePagesGrid.ExtractRequested -= OrganizePagesGrid_ExtractRequested;
         OrganizePagesGrid.OpenPageInReadModeRequested -= OrganizePagesGrid_OpenPageInReadModeRequested;
+        OrganizePagesGrid.InsertPdfRequested -= OrganizePagesGrid_InsertPdfRequested;
+        OrganizePagesGrid.CropRequested -= OrganizePagesGrid_CropRequested;
+        OrganizePagesGrid.ResizeRequested -= OrganizePagesGrid_ResizeRequested;
+        OrganizePagesGrid.CompressRequested -= OrganizePagesGrid_CompressRequested;
+        OrganizePagesGrid.MergeRequested -= OrganizePagesGrid_MergeRequested;
+        OrganizePagesGrid.UndoRequested -= OrganizePagesGrid_UndoRequested;
+        OrganizePagesGrid.RedoRequested -= OrganizePagesGrid_RedoRequested;
+        OrganizePagesGrid.PrintRequested -= OrganizePagesGrid_PrintRequested;
     }
+
+    private void OrganizePagesGrid_InsertPdfRequested() => OrganizeInsertPdf_Click(this, new RoutedEventArgs());
+    private void OrganizePagesGrid_CropRequested() => OrganizeCrop_Click(this, new RoutedEventArgs());
+    private void OrganizePagesGrid_ResizeRequested() => OrganizeResize_Click(this, new RoutedEventArgs());
+    private void OrganizePagesGrid_CompressRequested() => OrganizeCompress_Click(this, new RoutedEventArgs());
+    private void OrganizePagesGrid_MergeRequested() => OrganizeMerge_Click(this, new RoutedEventArgs());
+    private void OrganizePagesGrid_UndoRequested() => Undo();
+    private void OrganizePagesGrid_RedoRequested() => Redo();
+    private void OrganizePagesGrid_PrintRequested() => Print_Click(this, new RoutedEventArgs());
 
     private void OrganizePagesGrid_SelectionChanged() => UpdateOrganizeUiState();
 
