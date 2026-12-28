@@ -3035,6 +3035,21 @@ public sealed partial class DocumentTabView : UserControl
             _vm?.UpdateSelectedAnnotationFontSize(fontSize);
             SyncAnnotationToolUi();
         },
+        RotateSelectedBy = delta =>
+        {
+            if (_vm?.SelectedAnnotation is not { } sel || !AnnotationRotationMath.IsRotatableKind(sel.Kind)) return;
+            var snap = AnnotationStore.CaptureSnapshot(sel);
+            sel.RotationDegrees = AnnotationRotationMath.NormalizeAngle(sel.RotationDegrees + delta);
+            _vm.AnnotationsStore.RecordMutation(sel, snap, $"Rotate {sel.DisplayKind}");
+        },
+        ResetSelectedRotation = () =>
+        {
+            if (_vm?.SelectedAnnotation is not { } sel || !AnnotationRotationMath.IsRotatableKind(sel.Kind)) return;
+            if (Math.Abs(sel.RotationDegrees) < 0.05) return;
+            var snap = AnnotationStore.CaptureSnapshot(sel);
+            sel.RotationDegrees = 0.0;
+            _vm.AnnotationsStore.RecordMutation(sel, snap, $"Reset {sel.DisplayKind} rotation");
+        },
         SelectTool = tool =>
         {
             if (_vm is null) return;

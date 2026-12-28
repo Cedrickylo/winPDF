@@ -22,7 +22,8 @@ public sealed class RenderedPageBitmap : IDisposable
         bool cropMargins,
         byte[] pooledBuffer,
         int byteLength,
-        bool hideAnnotations = false)
+        bool hideAnnotations = false,
+        PageLuminanceGrid? luminanceGrid = null)
     {
         PageIndex = pageIndex;
         PixelWidth = pixelWidth;
@@ -32,6 +33,7 @@ public sealed class RenderedPageBitmap : IDisposable
         RotationSteps = rotationSteps;
         CropMargins = cropMargins;
         HideAnnotations = hideAnnotations;
+        LuminanceGrid = luminanceGrid;
         _buffer = pooledBuffer;
         _byteLength = byteLength;
     }
@@ -44,6 +46,7 @@ public sealed class RenderedPageBitmap : IDisposable
     public int RotationSteps { get; }
     public bool CropMargins { get; }
     public bool HideAnnotations { get; }
+    public PageLuminanceGrid? LuminanceGrid { get; }
     public int ByteLength => _byteLength;
     public bool IsDisposed => _buffer is null;
 

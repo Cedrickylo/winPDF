@@ -11,10 +11,10 @@
             ZoomMode="Enabled"
             MinZoomFactor="0.25"
             MaxZoomFactor="5.0"
-            HorizontalScrollMode="Auto"
-            VerticalScrollMode="Auto"
-            HorizontalScrollBarVisibility="Auto"
-            VerticalScrollBarVisibility="Auto"
+            HorizontalScrollMode="Enabled"
+            VerticalScrollMode="Enabled"
+            HorizontalScrollBarVisibility="Hidden"
+            VerticalScrollBarVisibility="Hidden"
             IsHorizontalRailEnabled="False"
             IsVerticalRailEnabled="False"
             ViewChanged="ViewportScroll_ViewChanged"
@@ -37,7 +37,10 @@
         <ScrollViewer
             x:Name="ReflowScroll"
             Visibility="Collapsed"
-            VerticalScrollBarVisibility="Auto"
+            VerticalScrollMode="Enabled"
+            VerticalScrollBarVisibility="Hidden"
+            ViewChanged="ReflowScroll_ViewChanged"
+            SizeChanged="ReflowScroll_SizeChanged"
             Padding="32,24">
             <StackPanel
                 x:Name="ReflowHost"
@@ -45,5 +48,101 @@
                 HorizontalAlignment="Center"
                 Spacing="24" />
         </ScrollViewer>
+
+        <!-- Auto-inverting luminance-aware overlay Vertical ScrollBar -->
+        <Grid
+            x:Name="OverlayVerticalBarHost"
+            Width="26"
+            HorizontalAlignment="Right"
+            VerticalAlignment="Stretch"
+            Margin="0,4,0,12"
+            Background="Transparent"
+            Opacity="0"
+            Visibility="Collapsed"
+            PointerEntered="OverlayBarHost_PointerEntered"
+            PointerExited="OverlayBarHost_PointerExited"
+            PointerPressed="OverlayVerticalBarHost_PointerPressed"
+            PointerMoved="OverlayVerticalBarHost_PointerMoved"
+            PointerReleased="OverlayVerticalBarHost_PointerReleased"
+            PointerCanceled="OverlayVerticalBarHost_PointerReleased"
+            PointerCaptureLost="OverlayVerticalBarHost_PointerReleased">
+            <Grid.OpacityTransition>
+                <ScalarTransition Duration="0:0:0.18" />
+            </Grid.OpacityTransition>
+            <Border
+                x:Name="OverlayVerticalThumb"
+                Width="6"
+                Height="48"
+                CornerRadius="3"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Top"
+                Margin="0,0,4,0"
+                BorderThickness="1"
+                Background="#B8141418"
+                BorderBrush="#55FFFFFF"
+                IsHitTestVisible="False">
+                <Border.BackgroundTransition>
+                    <BrushTransition Duration="0:0:0.12" />
+                </Border.BackgroundTransition>
+            </Border>
+        </Grid>
+
+        <!-- Auto-inverting luminance-aware overlay Horizontal ScrollBar -->
+        <Grid
+            x:Name="OverlayHorizontalBarHost"
+            Height="26"
+            HorizontalAlignment="Stretch"
+            VerticalAlignment="Bottom"
+            Margin="12,0,28,0"
+            Background="Transparent"
+            Opacity="0"
+            Visibility="Collapsed"
+            PointerEntered="OverlayBarHost_PointerEntered"
+            PointerExited="OverlayBarHost_PointerExited"
+            PointerPressed="OverlayHorizontalBarHost_PointerPressed"
+            PointerMoved="OverlayHorizontalBarHost_PointerMoved"
+            PointerReleased="OverlayHorizontalBarHost_PointerReleased"
+            PointerCanceled="OverlayHorizontalBarHost_PointerReleased"
+            PointerCaptureLost="OverlayHorizontalBarHost_PointerReleased">
+            <Grid.OpacityTransition>
+                <ScalarTransition Duration="0:0:0.18" />
+            </Grid.OpacityTransition>
+            <Border
+                x:Name="OverlayHorizontalThumb"
+                Width="48"
+                Height="6"
+                CornerRadius="3"
+                HorizontalAlignment="Left"
+                VerticalAlignment="Bottom"
+                Margin="0,0,0,4"
+                BorderThickness="1"
+                Background="#B8141418"
+                BorderBrush="#55FFFFFF"
+                IsHitTestVisible="False">
+                <Border.BackgroundTransition>
+                    <BrushTransition Duration="0:0:0.12" />
+                </Border.BackgroundTransition>
+            </Border>
+        </Grid>
+
+        <!-- Live Rotation Angle Badge (shown briefly while dragging rotation knob) -->
+        <Border
+            x:Name="RotationBadge"
+            Visibility="Collapsed"
+            IsHitTestVisible="False"
+            HorizontalAlignment="Left"
+            VerticalAlignment="Top"
+            Padding="7,3"
+            CornerRadius="10"
+            Background="#E6141418"
+            BorderBrush="#40FFFFFF"
+            BorderThickness="1">
+            <TextBlock
+                x:Name="RotationBadgeText"
+                Text="0°"
+                FontSize="11.5"
+                FontWeight="SemiBold"
+                Foreground="White" />
+        </Border>
     </Grid>
 </UserControl>

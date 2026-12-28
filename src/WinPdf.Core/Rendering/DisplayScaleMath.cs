@@ -232,6 +232,32 @@ public static class DisplayScaleMath
     }
 
     /// <summary>
+    /// Computes aspect-preserving PDFium bitmap dimensions capped by both maximum edge lengths
+    /// and a total megapixel memory budget to prevent OOM crashes during deep zoom gestures.
+    /// </summary>
+    public static (int WidthPx, int HeightPx) ComputeBoundedPdfBitmapSize(
+        double pageWidthPts,
+        double pageHeightPts,
+        int targetWidthPx,
+        int minDimPx = 32,
+        int maxWidthPx = 3200,
+        int maxHeightPx = 4800,
+        double maxMegapixels = 12.0)
+    {
+        var (w, h) = ComputeAspectPreservingBitmapSize(pageWidthPts, pageHeightPts, targetWidthPx, minDimPx, maxWidthPx, maxHeightPx);
+        var maxPixels = Math.Max(100_000.0, maxMegapixels * 1_000_000.0);
+        var totalPixels = (double)w * h;
+        if (totalPixels > maxPixels)
+        {
+            var scale = Math.Sqrt(maxPixels / totalPixels);
+            w = Math.Max(minDimPx, (int)Math.Floor(w * scale));
+            h = Math.Max(minDimPx, (int)Math.Floor(h * scale));
+        }
+
+        return (w, h);
+    }
+
+    /// <summary>
     /// Computes safe ScrollViewer MinZoomFactor / MaxZoomFactor bounds around 1.0 for live pinch-to-zoom
     /// card resizing so DirectManipulation always spans the full [minCardWidth, maxCardWidth] range
     /// while strictly satisfying MinZoomFactor &lt; 1.0f &lt; MaxZoomFactor.

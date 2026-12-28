@@ -8,6 +8,8 @@ namespace WinPdf.Core.Rendering;
 /// </summary>
 public sealed class ViewportPageCache : IDisposable
 {
+    public const int RenderWidthTolerancePx = 48;
+
     private readonly PdfiumDocumentSession _session;
     private readonly int _prefetchMargin;
     private readonly Lock _gate = new();
@@ -82,7 +84,7 @@ public sealed class ViewportPageCache : IDisposable
         {
             if (_cached.TryGetValue(pageIndex, out var existing) &&
                 !existing.IsDisposed &&
-                Math.Abs(existing.PixelWidth - targetWidthPx) <= 24 &&
+                Math.Abs(existing.PixelWidth - targetWidthPx) <= RenderWidthTolerancePx &&
                 existing.Theme == theme &&
                 existing.RotationSteps == ((rotationSteps % 4) + 4) % 4 &&
                 existing.CropMargins == cropMargins &&

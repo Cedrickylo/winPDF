@@ -89,14 +89,14 @@
                                 </StackPanel>
 
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
-                                    <Button Width="24" Height="24" Padding="0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" Tag="{x:Bind OriginalPageIndex}" ToolTipService.ToolTip="Rotate right 90°" Click="CardRotateRight_Click">
-                                        <FontIcon Glyph="&#xE7AD;" FontSize="11" />
+                                    <Button Width="32" Height="32" Padding="0" CornerRadius="6" Style="{StaticResource SubtleButtonStyle}" Tag="{x:Bind OriginalPageIndex}" ToolTipService.ToolTip="Rotate right 90°" Click="CardRotateRight_Click">
+                                        <FontIcon Glyph="&#xE7AD;" FontSize="12" />
                                     </Button>
-                                    <Button Width="24" Height="24" Padding="0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" Tag="{x:Bind OriginalPageIndex}" ToolTipService.ToolTip="Duplicate page" Click="CardDuplicate_Click">
-                                        <FontIcon Glyph="&#xE8C8;" FontSize="11" />
+                                    <Button Width="32" Height="32" Padding="0" CornerRadius="6" Style="{StaticResource SubtleButtonStyle}" Tag="{x:Bind OriginalPageIndex}" ToolTipService.ToolTip="Duplicate page" Click="CardDuplicate_Click">
+                                        <FontIcon Glyph="&#xE8C8;" FontSize="12" />
                                     </Button>
-                                    <Button Width="24" Height="24" Padding="0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" Tag="{x:Bind OriginalPageIndex}" ToolTipService.ToolTip="Delete page" Click="CardDelete_Click">
-                                        <FontIcon Glyph="&#xE74D;" FontSize="11" />
+                                    <Button Width="32" Height="32" Padding="0" CornerRadius="6" Style="{StaticResource SubtleButtonStyle}" Tag="{x:Bind OriginalPageIndex}" ToolTipService.ToolTip="Delete page" Click="CardDelete_Click">
+                                        <FontIcon Glyph="&#xE74D;" FontSize="12" />
                                     </Button>
                                 </StackPanel>
                             </Grid>

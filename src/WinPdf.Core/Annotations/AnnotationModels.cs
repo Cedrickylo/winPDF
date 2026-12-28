@@ -51,6 +51,7 @@ public sealed class AnnotationItem
     public string? LinkDisplayText { get; set; }
     public string? FormMarkSymbol { get; set; }
     public uint? BackgroundCoverArgb { get; set; }
+    public double RotationDegrees { get; set; }
     public int? SourceAnnotIndex { get; set; }
     public bool IsFromPdf { get; set; }
     public bool IsModified { get; set; }
@@ -104,5 +105,90 @@ public sealed class AnnotationItem
                         ? $"Form mark ({FormMarkSymbol})"
                         : DisplayKind;
         return new PdfAnnotationSummary(PageIndex, -1, DisplayKind, summary, Author, Bounds, ColorArgb);
+    }
+}
+
+/// <summary>
+/// Pure rotation and local-space hit-testing math shared by the interactive viewport, undo store,
+/// PDF annotation saver, and unit tests.
+/// </summary>
+public static class AnnotationRotationMath
+{
+    public static bool IsRotatableKind(AnnotationToolKind kind) =>
+        kind is not (AnnotationToolKind.Highlight or AnnotationToolKind.Underline or AnnotationToolKind.Strikethrough
+            or AnnotationToolKind.StickyNote or AnnotationToolKind.FileAttachment);
+
+    /// <summary>
+    /// Normalizes an angle in degrees to the range (-180, 180].
+    /// </summary>
+    public static double NormalizeAngle(double degrees)
+    {
+        if (double.IsNaN(degrees) || double.IsInfinity(degrees))
+            return 0.0;
+        var a = degrees % 360.0;
+        if (a <= -180.0) a += 360.0;
+        else if (a > 180.0) a -= 360.0;
+        return Math.Abs(a) < 0.0001 ? 0.0 : a;
+    }
+
+    /// <summary>
+    /// Applies smart angle snapping: snaps strictly to 15° increments when <paramref name="snapToStep15"/> is true,
+    /// or softly snaps within ±4° of cardinal angles (0°, ±90°, 180°) otherwise.
+    /// </summary>
+    public static double SnapAngle(double degrees, bool snapToStep15, double cardinalSnapTolerance = 4.0)
+    {
+        var norm = NormalizeAngle(degrees);
+        if (snapToStep15)
+            return NormalizeAngle(Math.Round(norm / 15.0) * 15.0);
+
+        ReadOnlySpan<double> cardinals = [0.0, 90.0, -90.0, 180.0, -180.0];
+        foreach (var c in cardinals)
+        {
+            if (Math.Abs(norm - c) <= cardinalSnapTolerance)
+                return NormalizeAngle(c);
+        }
+
+        return norm;
+    }
+
+    /// <summary>
+    /// Rotates point (px, py) around center (cx, cy) by <paramref name="angleDegrees"/> clockwise (screen Y-down).
+    /// </summary>
+    public static (double X, double Y) RotatePoint(double px, double py, double cx, double cy, double angleDegrees)
+    {
+        if (Math.Abs(angleDegrees) < 0.001)
+            return (px, py);
+
+        var rad = angleDegrees * Math.PI / 180.0;
+        var cos = Math.Cos(rad);
+        var sin = Math.Sin(rad);
+        var dx = px - cx;
+        var dy = py - cy;
+        return (cx + dx * cos - dy * sin, cy + dx * sin + dy * cos);
+    }
+
+    /// <summary>
+    /// Computes the axis-aligned bounding box (x, y, width, height) of a rectangle rotated around its center.
+    /// </summary>
+    public static (double X, double Y, double Width, double Height) ComputeRotatedAabb(
+        double x,
+        double y,
+        double width,
+        double height,
+        double angleDegrees)
+    {
+        if (Math.Abs(angleDegrees) < 0.001)
+            return (x, y, width, height);
+
+        var cx = x + width * 0.5;
+        var cy = y + height * 0.5;
+        var hw = width * 0.5;
+        var hh = height * 0.5;
+        var rad = Math.Abs(angleDegrees) * Math.PI / 180.0;
+        var cos = Math.Abs(Math.Cos(rad));
+        var sin = Math.Abs(Math.Sin(rad));
+        var rotW = width * cos + height * sin;
+        var rotH = width * sin + height * cos;
+        return (cx - rotW * 0.5, cy - rotH * 0.5, rotW, rotH);
     }
 }

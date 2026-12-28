@@ -27,6 +27,7 @@ internal sealed class WinPdfAnnotMetaPayload
     public string? LinkDisplayText { get; set; }
     public string? FormMarkSymbol { get; set; }
     public uint? BackgroundCoverArgb { get; set; }
+    public double RotationDegrees { get; set; }
     public List<List<NormalizedPoint>>? Strokes { get; set; }
     public List<PdfNormalizedRect>? TextRects { get; set; }
 }
@@ -73,6 +74,7 @@ public static partial class PdfEditableAnnotationService
             LinkDisplayText = item.LinkDisplayText,
             FormMarkSymbol = item.FormMarkSymbol,
             BackgroundCoverArgb = item.BackgroundCoverArgb,
+            RotationDegrees = item.RotationDegrees,
             Strokes = item.Strokes.Count > 0 ? item.Strokes : null,
             TextRects = item.TextRects.Count > 0 ? item.TextRects : null
         };
@@ -205,6 +207,7 @@ public static partial class PdfEditableAnnotationService
                 LinkDisplayText = meta.LinkDisplayText,
                 FormMarkSymbol = meta.FormMarkSymbol,
                 BackgroundCoverArgb = meta.BackgroundCoverArgb,
+                RotationDegrees = AnnotationRotationMath.NormalizeAngle(meta.RotationDegrees),
                 SourceAnnotIndex = annotIndex,
                 IsFromPdf = true,
                 IsModified = false

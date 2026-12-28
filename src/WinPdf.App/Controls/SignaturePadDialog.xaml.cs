@@ -17,6 +17,8 @@ public sealed partial class SignaturePadDialog : ContentDialog
     private readonly List<List<Vector2>> _rawStrokes = [];
     private List<Vector2>? _activeStroke;
     private uint? _activePointerId;
+    private bool _activePenDown;
+    private uint? _activePenPointerId;
     private uint _inkColorArgb = 0xFF141416;
     private float _strokeWidth = 2.5f;
     private bool _isSavedTab;
@@ -27,6 +29,8 @@ public sealed partial class SignaturePadDialog : ContentDialog
         InitializeComponent();
         LoadSavedSignatures();
         UpdateTabState();
+        SignatureCanvas.PointerCanceled += SignatureCanvas_PointerReleased;
+        SignatureCanvas.PointerCaptureLost += SignatureCanvas_PointerReleased;
         Closed += (_, _) =>
         {
             SignatureCanvas.RemoveFromVisualTree();
@@ -115,6 +119,17 @@ public sealed partial class SignaturePadDialog : ContentDialog
         if (e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse && !pt.Properties.IsLeftButtonPressed)
             return;
 
+        if (e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Pen)
+        {
+            _activePenDown = true;
+            _activePenPointerId = e.Pointer.PointerId;
+        }
+        else if (e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Touch && _activePenDown)
+        {
+            // Palm rejection while stylus is active
+            return;
+        }
+
         if (_activePointerId.HasValue && _activePointerId.Value != e.Pointer.PointerId)
             return;
 
@@ -151,6 +166,13 @@ public sealed partial class SignaturePadDialog : ContentDialog
 
     private void SignatureCanvas_PointerReleased(object sender, PointerRoutedEventArgs e)
     {
+        if (e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Pen &&
+            (!_activePenPointerId.HasValue || _activePenPointerId.Value == e.Pointer.PointerId))
+        {
+            _activePenDown = false;
+            _activePenPointerId = null;
+        }
+
         if (_activeStroke is null) return;
         if (_activePointerId.HasValue && e.Pointer.PointerId != _activePointerId.Value) return;
         _activeStroke = null;

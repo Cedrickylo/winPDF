@@ -20,6 +20,7 @@ public sealed record AnnotationSnapshot(
     string? LinkDisplayText,
     string? FormMarkSymbol,
     uint? BackgroundCoverArgb,
+    double RotationDegrees,
     bool IsModified,
     IReadOnlyList<IReadOnlyList<NormalizedPoint>> Strokes,
     IReadOnlyList<PdfNormalizedRect> TextRects)
@@ -49,6 +50,7 @@ public sealed record AnnotationSnapshot(
             item.LinkDisplayText,
             item.FormMarkSymbol,
             item.BackgroundCoverArgb,
+            item.RotationDegrees,
             item.IsModified,
             strokesCopy,
             textRectsCopy);
@@ -71,6 +73,7 @@ public sealed record AnnotationSnapshot(
         item.LinkDisplayText = LinkDisplayText;
         item.FormMarkSymbol = FormMarkSymbol;
         item.BackgroundCoverArgb = BackgroundCoverArgb;
+        item.RotationDegrees = RotationDegrees;
         item.IsModified = IsModified;
 
         item.Strokes.Clear();
@@ -98,6 +101,7 @@ public sealed record AnnotationSnapshot(
             !string.Equals(LinkDisplayText, other.LinkDisplayText, StringComparison.Ordinal) ||
             !string.Equals(FormMarkSymbol, other.FormMarkSymbol, StringComparison.Ordinal) ||
             BackgroundCoverArgb != other.BackgroundCoverArgb ||
+            Math.Abs(RotationDegrees - other.RotationDegrees) > 0.01 ||
             Strokes.Count != other.Strokes.Count ||
             TextRects.Count != other.TextRects.Count)
         {

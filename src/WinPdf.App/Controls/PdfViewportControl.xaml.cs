@@ -43,27 +43,75 @@ public sealed partial class PdfViewportControl : UserControl
     private bool _applyingAutoShrink;
     private long _renderEpoch;
     private CancellationTokenSource? _reflowCts;
+    private readonly SemaphoreSlim _renderThrottle = new(2, 2);
 
     // Active M2 drawing & element manipulation state (zero overhead in Read mode)
     private PageSlot? _drawingSlot;
     private uint? _activePointerId;
+    private PointerDeviceType _activePointerDeviceType = PointerDeviceType.Mouse;
     private Point _dragStartLocal;
     private List<NormalizedPoint>? _activeInkStroke;
     private Polyline? _activeInkPolyline;
     private UIElement? _activeShapePreview;
     private bool _isErasing;
 
-    // Element selection, move, and corner-resize state
+    // Element selection, move, corner-resize, and rotation state
     private AnnotationItem? _manipulatingItem;
-    private int _resizeCorner = -1; // -1 = move, 0 = NW, 1 = NE, 2 = SW, 3 = SE
+    private int _resizeCorner = -1; // -2 = rotate, -1 = move, 0 = NW, 1 = NE, 2 = SW, 3 = SE
     private PdfNormalizedRect _origBounds;
     private List<List<NormalizedPoint>>? _origStrokes;
     private double _origFontSize;
+    private double _origRotationDegrees;
+    private double _rotateStartAngleDeg;
     private AnnotationSnapshot? _origSnapshot;
     private NormalizedPoint _dragStartNorm;
     private bool _manipulatedMoved;
     private DateTimeOffset _lastClickTime;
     private string? _lastClickedItemId;
+
+    // Multi-touch gesture coordinator state (Read, Annotate, Edit, and Reflow)
+    private enum TouchGestureState { Idle, PendingTouch, SingleTouchActive, TwoFingerGesture }
+    private sealed class TouchContact(Point startPos, Point curPos, DateTimeOffset downTime)
+    {
+        public Point StartPos { get; } = startPos;
+        public Point CurrentPos { get; set; } = curPos;
+        public DateTimeOffset DownTime { get; } = downTime;
+    }
+
+    private readonly Dictionary<uint, TouchContact> _touchContacts = [];
+    private TouchGestureState _touchState = TouchGestureState.Idle;
+    private Point _pinchPrevMid;
+    private double _pinchPrevDist;
+    private bool _isTwoFingerGesture;
+    private float _reflowPinchStartZoom = 1.0f;
+    private double _reflowPinchStartDist;
+    private bool _activePenDown;
+    private uint? _activePenPointerId;
+    private AnnotationItem? _preTouchSelectedAnnotation;
+    private bool _touchEraseBatchActive;
+    private PageSlot? _pendingSpotSlot;
+    private AnnotationToolKind _pendingSpotTool;
+    private NormalizedPoint _pendingSpotNorm;
+    private Point _pendingSpotStartPos;
+    private uint? _pendingSpotPointerId;
+    private DateTimeOffset _lastReadTapTime;
+    private Point _lastReadTapPos;
+
+    // Auto-inverting overlay scrollbar state
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _scrollbarHideTimer;
+    private bool _pointerOverScrollbar;
+    private bool _draggingVerticalThumb;
+    private bool _draggingHorizontalThumb;
+    private double _thumbDragStartPos;
+    private double _thumbDragStartOffset;
+    private bool _verticalThumbUseLight;
+    private bool _horizontalThumbUseLight;
+    private bool _verticalThumbInitialized;
+    private bool _horizontalThumbInitialized;
+    private static readonly SolidColorBrush LightThumbFill = new(Color.FromArgb(217, 255, 255, 255));
+    private static readonly SolidColorBrush LightThumbBorder = new(Color.FromArgb(102, 0, 0, 0));
+    private static readonly SolidColorBrush DarkThumbFill = new(Color.FromArgb(184, 20, 20, 24));
+    private static readonly SolidColorBrush DarkThumbBorder = new(Color.FromArgb(85, 255, 255, 255));
 
     // Click-to-open link tracking (distinguishes crisp click from pan drag)
     private PageSlot? _linkClickSlot;
@@ -81,13 +129,32 @@ public sealed partial class PdfViewportControl : UserControl
         InitializeComponent();
 
         _zoomSettleTimer = DispatcherQueue.CreateTimer();
-        _zoomSettleTimer.Interval = TimeSpan.FromMilliseconds(90);
+        _zoomSettleTimer.Interval = TimeSpan.FromMilliseconds(105);
         _zoomSettleTimer.IsRepeating = false;
         _zoomSettleTimer.Tick += (_, _) => _ = RefreshVisiblePagesAsync(forceRerender: true);
+
+        _scrollbarHideTimer = DispatcherQueue.CreateTimer();
+        _scrollbarHideTimer.Interval = TimeSpan.FromMilliseconds(1600);
+        _scrollbarHideTimer.IsRepeating = false;
+        _scrollbarHideTimer.Tick += (_, _) =>
+        {
+            if (!_pointerOverScrollbar && !_draggingVerticalThumb && !_draggingHorizontalThumb)
+            {
+                OverlayVerticalBarHost.Opacity = 0.0;
+                OverlayHorizontalBarHost.Opacity = 0.0;
+            }
+        };
 
         Loaded += PdfViewportControl_Loaded;
         Unloaded += PdfViewportControl_Unloaded;
         RootGrid.RightTapped += RootGrid_RightTapped;
+
+        // Intercept touch contacts at RootGrid (including handled events) for rock-solid multi-touch arbitration
+        RootGrid.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(RootGrid_PointerPressed_MultiTouch), true);
+        RootGrid.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(RootGrid_PointerMoved_MultiTouch), true);
+        RootGrid.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(RootGrid_PointerReleased_MultiTouch), true);
+        RootGrid.AddHandler(UIElement.PointerCanceledEvent, new PointerEventHandler(RootGrid_PointerReleased_MultiTouch), true);
+        RootGrid.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(RootGrid_PointerReleased_MultiTouch), true);
     }
 
     private void RootGrid_RightTapped(object sender, RightTappedRoutedEventArgs e)
@@ -239,10 +306,15 @@ public sealed partial class PdfViewportControl : UserControl
         if (Math.Abs(clamped - prevZoom) < 0.001f) return;
 
         var ratio = clamped / prevZoom;
-        var centerH = (ViewportScroll.HorizontalOffset + ViewportScroll.ViewportWidth * 0.5) * ratio - ViewportScroll.ViewportWidth * 0.5;
-        var centerV = (ViewportScroll.VerticalOffset + ViewportScroll.ViewportHeight * 0.5) * ratio - ViewportScroll.ViewportHeight * 0.5;
+        var centerH = PageLuminanceGrid.ClampScrollOffset(
+            (ViewportScroll.HorizontalOffset + ViewportScroll.ViewportWidth * 0.5) * ratio - ViewportScroll.ViewportWidth * 0.5,
+            Math.Max(0, ViewportScroll.ExtentWidth * ratio - ViewportScroll.ViewportWidth));
+        var centerV = PageLuminanceGrid.ClampScrollOffset(
+            (ViewportScroll.VerticalOffset + ViewportScroll.ViewportHeight * 0.5) * ratio - ViewportScroll.ViewportHeight * 0.5,
+            Math.Max(0, ViewportScroll.ExtentHeight * ratio - ViewportScroll.ViewportHeight));
 
-        ViewportScroll.ChangeView(Math.Max(0, centerH), Math.Max(0, centerV), clamped, disableAnimation: false);
+        ViewportScroll.ChangeView(centerH, centerV, clamped, disableAnimation: false);
+        UpdatePagesHostHorizontalAlignment(clamped);
     }
 
     public void StepZoom(float delta)
@@ -392,7 +464,8 @@ public sealed partial class PdfViewportControl : UserControl
 
         var hasActiveTool = vm.ActiveAnnotationTool != AnnotationToolKind.None || vm.IsCommentToolActive;
         // Disable DirectManipulation on page surfaces while an annotation/edit tool is active so
-        // touch input draws, highlights, erases, and places items cleanly instead of scrolling the page.
+        // single-finger touch draws, highlights, erases, and places items cleanly while our RootGrid
+        // multi-touch coordinator handles 2-finger scroll & pinch-to-zoom seamlessly in every mode.
         return hasActiveTool ? ManipulationModes.None : ManipulationModes.System;
     }
 
@@ -819,6 +892,19 @@ public sealed partial class PdfViewportControl : UserControl
         if (e.Pointer.PointerDeviceType == PointerDeviceType.Mouse && !pt.Properties.IsLeftButtonPressed)
             return;
 
+        // Track active Pen for palm rejection
+        if (e.Pointer.PointerDeviceType == PointerDeviceType.Pen)
+        {
+            _activePenDown = true;
+            _activePenPointerId = e.Pointer.PointerId;
+        }
+        else if (e.Pointer.PointerDeviceType == PointerDeviceType.Touch)
+        {
+            // Palm rejection while stylus is down, and ignore all single-finger actions during 2-finger gesture
+            if (_activePenDown || _isTwoFingerGesture || _touchContacts.Count >= 2)
+                return;
+        }
+
         // Ignore secondary touch/palm contacts while an active pointer stroke or drag is in progress
         if (_activePointerId.HasValue && _activePointerId.Value != e.Pointer.PointerId)
             return;
@@ -828,6 +914,8 @@ public sealed partial class PdfViewportControl : UserControl
             return;
 
         var isTouch = e.Pointer.PointerDeviceType == PointerDeviceType.Touch;
+        if (isTouch)
+            _preTouchSelectedAnnotation = vm.SelectedAnnotation;
         var pos = pt.Position;
         var normPt = ToUnrotatedNormalized(pos.X / slot.LogicalWidth, pos.Y / slot.LogicalHeight, vm.RotationSteps);
 
@@ -859,17 +947,27 @@ public sealed partial class PdfViewportControl : UserControl
             if (vm.ActiveMode is not (AppWorkspaceMode.Annotate or AppWorkspaceMode.Edit) || vm.HideAnnotations)
                 return;
 
-            // 1. Check 4 corner resize handles of currently selected element first
+            // 1. Check rotation handle & 4 corner resize handles of currently selected element first
             if (vm.SelectedAnnotation is { } currentSel &&
-                currentSel.PageIndex == slot.PageIndex &&
-                IsResizableKind(currentSel.Kind))
+                currentSel.PageIndex == slot.PageIndex)
             {
-                var corner = HitTestResizeHandle(slot, currentSel, pos, vm.RotationSteps, isTouch);
-                if (corner >= 0)
+                if (AnnotationRotationMath.IsRotatableKind(currentSel.Kind) &&
+                    HitTestRotationHandle(slot, currentSel, pos, vm.RotationSteps, isTouch))
                 {
-                    BeginManipulateElement(slot, currentSel, corner, normPt, e.Pointer);
+                    BeginRotateElement(slot, currentSel, pos, e.Pointer);
                     e.Handled = true;
                     return;
+                }
+
+                if (IsResizableKind(currentSel.Kind))
+                {
+                    var corner = HitTestResizeHandle(slot, currentSel, pos, vm.RotationSteps, isTouch);
+                    if (corner >= 0)
+                    {
+                        BeginManipulateElement(slot, currentSel, corner, normPt, e.Pointer);
+                        e.Handled = true;
+                        return;
+                    }
                 }
             }
 
@@ -941,6 +1039,19 @@ public sealed partial class PdfViewportControl : UserControl
             // Clicked blank area: deselect cleanly and let ScrollViewer handle pan
             if (vm.SelectedAnnotation is not null)
                 vm.SelectedAnnotation = null;
+            return;
+        }
+
+        // Defer spot-placement tools on touch until confirmed single-finger release so a 2-finger pinch never drops a stray item
+        if (isTouch && tool is AnnotationToolKind.StickyNote or AnnotationToolKind.TextBox or AnnotationToolKind.AddText
+            or AnnotationToolKind.Stamp or AnnotationToolKind.FormMark or AnnotationToolKind.Signature or AnnotationToolKind.FileAttachment)
+        {
+            _pendingSpotSlot = slot;
+            _pendingSpotTool = tool;
+            _pendingSpotNorm = normPt;
+            _pendingSpotStartPos = pos;
+            _pendingSpotPointerId = e.Pointer.PointerId;
+            e.Handled = true;
             return;
         }
 
@@ -1026,7 +1137,9 @@ public sealed partial class PdfViewportControl : UserControl
         {
             _drawingSlot = slot;
             _activePointerId = e.Pointer.PointerId;
+            _activePointerDeviceType = e.Pointer.PointerDeviceType;
             _isErasing = true;
+            _touchEraseBatchActive = isTouch;
             vm.AnnotationsStore.BeginBatch("Erase");
             slot.Grid.CancelDirectManipulations();
             slot.Grid.CapturePointer(e.Pointer);
@@ -1038,6 +1151,7 @@ public sealed partial class PdfViewportControl : UserControl
         // Drag-based tools: Ink, Highlight, Underline, Strikethrough, Rectangle, Ellipse, Line, Arrow
         _drawingSlot = slot;
         _activePointerId = e.Pointer.PointerId;
+        _activePointerDeviceType = e.Pointer.PointerDeviceType;
         _dragStartLocal = pos;
         slot.Preview.Children.Clear();
         slot.Grid.CancelDirectManipulations();
@@ -1094,14 +1208,27 @@ public sealed partial class PdfViewportControl : UserControl
             return;
         }
 
-        // Live move / corner-resize of selected element
+        // Live move / corner-resize / rotation of selected element
         if (_manipulatingItem is not null)
         {
             var cur = e.GetCurrentPoint(slot.Grid).Position;
             cur = new Point(Math.Clamp(cur.X, 0, slot.LogicalWidth), Math.Clamp(cur.Y, 0, slot.LogicalHeight));
             var norm = ToUnrotatedNormalized(cur.X / slot.LogicalWidth, cur.Y / slot.LogicalHeight, vm.RotationSteps);
 
-            if (_resizeCorner < 0)
+            if (_resizeCorner == -2)
+            {
+                _manipulatedMoved = true;
+                var tr = TransformRect(_origBounds, vm.RotationSteps);
+                var cx = (tr.X + tr.Width * 0.5) * slot.LogicalWidth;
+                var cy = (tr.Y + tr.Height * 0.5) * slot.LogicalHeight;
+                var curAngle = Math.Atan2(cur.Y - cy, cur.X - cx) * 180.0 / Math.PI;
+                var shiftHeld = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
+                    .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+                var snapped = AnnotationRotationMath.SnapAngle(_origRotationDegrees + (curAngle - _rotateStartAngleDeg), shiftHeld);
+                _manipulatingItem.RotationDegrees = snapped;
+                ShowRotationBadge(slot, cur, snapped);
+            }
+            else if (_resizeCorner < 0)
             {
                 var dx = norm.X - _dragStartNorm.X;
                 var dy = norm.Y - _dragStartNorm.Y;
@@ -1128,7 +1255,7 @@ public sealed partial class PdfViewportControl : UserControl
             else
             {
                 _manipulatedMoved = true;
-                var newRect = ComputeResizedRect(_origBounds, _resizeCorner, norm);
+                var newRect = ComputeResizedRect(_origBounds, _resizeCorner, norm, _origRotationDegrees);
                 _manipulatingItem.Bounds = newRect;
 
                 if (_origStrokes is not null && _manipulatingItem.Strokes.Count == _origStrokes.Count &&
@@ -1216,7 +1343,7 @@ public sealed partial class PdfViewportControl : UserControl
         {
             var item = _manipulatingItem;
             var origSnapshot = _origSnapshot;
-            var label = _resizeCorner < 0 ? $"Move {item.DisplayKind}" : $"Resize {item.DisplayKind}";
+            var label = _resizeCorner == -2 ? $"Rotate {item.DisplayKind}" : _resizeCorner < 0 ? $"Move {item.DisplayKind}" : $"Resize {item.DisplayKind}";
             slot.Grid.ReleasePointerCapture(e.Pointer);
             ResetDrawingState();
             if (origSnapshot is not null)
@@ -1266,7 +1393,7 @@ public sealed partial class PdfViewportControl : UserControl
             var moved = _manipulatedMoved;
             var item = _manipulatingItem;
             var origSnapshot = _origSnapshot;
-            var label = _resizeCorner < 0 ? $"Move {item.DisplayKind}" : $"Resize {item.DisplayKind}";
+            var label = _resizeCorner == -2 ? $"Rotate {item.DisplayKind}" : _resizeCorner < 0 ? $"Move {item.DisplayKind}" : $"Resize {item.DisplayKind}";
             ResetDrawingState();
             if (moved)
             {
@@ -1599,6 +1726,7 @@ public sealed partial class PdfViewportControl : UserControl
         _activeInkPolyline = null;
         _activeShapePreview = null;
         _isErasing = false;
+        _touchEraseBatchActive = false;
         _manipulatingItem = null;
         _resizeCorner = -1;
         _origStrokes = null;
@@ -1607,6 +1735,7 @@ public sealed partial class PdfViewportControl : UserControl
         _draggingPinFileName = null;
         _draggingPinMoved = false;
         _draggingPinPreview = null;
+        HideRotationBadge();
     }
 
     private static bool IsEmbeddedAttachment(PdfAnnotationSummary annot) =>
@@ -1677,10 +1806,12 @@ public sealed partial class PdfViewportControl : UserControl
     {
         _drawingSlot = slot;
         _activePointerId = pointer.PointerId;
+        _activePointerDeviceType = pointer.PointerDeviceType;
         _manipulatingItem = item;
         _resizeCorner = resizeCorner;
         _origBounds = item.Bounds;
         _origFontSize = item.FontSize;
+        _origRotationDegrees = item.RotationDegrees;
         _origSnapshot = AnnotationStore.CaptureSnapshot(item);
         _dragStartNorm = startNorm;
         _manipulatedMoved = false;
@@ -1689,6 +1820,50 @@ public sealed partial class PdfViewportControl : UserControl
             : null;
         slot.Grid.CancelDirectManipulations();
         slot.Grid.CapturePointer(pointer);
+    }
+
+    private void BeginRotateElement(PageSlot slot, AnnotationItem item, Point localPos, Pointer pointer)
+    {
+        var vm = _viewModel;
+        if (vm is null) return;
+
+        var tr = TransformRect(item.Bounds, vm.RotationSteps);
+        var cx = (tr.X + tr.Width * 0.5) * slot.LogicalWidth;
+        var cy = (tr.Y + tr.Height * 0.5) * slot.LogicalHeight;
+
+        _drawingSlot = slot;
+        _activePointerId = pointer.PointerId;
+        _activePointerDeviceType = pointer.PointerDeviceType;
+        _manipulatingItem = item;
+        _resizeCorner = -2;
+        _origBounds = item.Bounds;
+        _origFontSize = item.FontSize;
+        _origRotationDegrees = item.RotationDegrees;
+        _rotateStartAngleDeg = Math.Atan2(localPos.Y - cy, localPos.X - cx) * 180.0 / Math.PI;
+        _origSnapshot = AnnotationStore.CaptureSnapshot(item);
+        _origStrokes = item.Strokes.Count > 0
+            ? item.Strokes.Select(s => new List<NormalizedPoint>(s)).ToList()
+            : null;
+        _manipulatedMoved = false;
+        slot.Grid.CancelDirectManipulations();
+        slot.Grid.CapturePointer(pointer);
+        ShowRotationBadge(slot, localPos, item.RotationDegrees);
+    }
+
+    private void ShowRotationBadge(PageSlot slot, Point slotPos, double degrees)
+    {
+        var rootPos = slot.Grid.TransformToVisual(RootGrid).TransformPoint(slotPos);
+        RotationBadgeText.Text = $"{Math.Round(degrees):0}°";
+        RotationBadge.Margin = new Thickness(
+            Math.Clamp(rootPos.X + 16, 8, Math.Max(8, RootGrid.ActualWidth - 56)),
+            Math.Clamp(rootPos.Y - 32, 8, Math.Max(8, RootGrid.ActualHeight - 32)),
+            0, 0);
+        RotationBadge.Visibility = Visibility.Visible;
+    }
+
+    private void HideRotationBadge()
+    {
+        RotationBadge.Visibility = Visibility.Collapsed;
     }
 
     private static AnnotationItem? HitTestAnnotationAt(DocumentTabViewModel vm, int pageIndex, double nx, double ny, bool isTouch = false)
@@ -1712,8 +1887,12 @@ public sealed partial class PdfViewportControl : UserControl
             var b = item.Bounds;
             var hitW = Math.Max(0.032, b.Width);
             var hitH = Math.Max(0.026, b.Height);
-            if (nx >= b.X - pad && nx <= b.X + hitW + pad &&
-                ny >= b.Y - pad && ny <= b.Y + hitH + pad)
+            var (tx, ty) = Math.Abs(item.RotationDegrees) > 0.05 && AnnotationRotationMath.IsRotatableKind(item.Kind)
+                ? AnnotationRotationMath.RotatePoint(nx, ny, b.X + hitW * 0.5, b.Y + hitH * 0.5, -item.RotationDegrees)
+                : (nx, ny);
+
+            if (tx >= b.X - pad && tx <= b.X + hitW + pad &&
+                ty >= b.Y - pad && ty <= b.Y + hitH + pad)
             {
                 return item;
             }
@@ -1721,13 +1900,39 @@ public sealed partial class PdfViewportControl : UserControl
         return null;
     }
 
+    private static bool HitTestRotationHandle(PageSlot slot, AnnotationItem item, Point localPos, int rotationSteps, bool isTouch = false)
+    {
+        var tr = TransformRect(item.Bounds, rotationSteps);
+        var w = Math.Max(14, tr.Width * slot.LogicalWidth);
+        var h = Math.Max(14, tr.Height * slot.LogicalHeight);
+        var left = tr.X * slot.LogicalWidth;
+        var top = tr.Y * slot.LogicalHeight;
+        var cx = left + w * 0.5;
+        var cy = top + h * 0.5;
+        var stemLen = 24.0;
+        var (hx, hy) = AnnotationRotationMath.RotatePoint(cx, top - stemLen, cx, cy, item.RotationDegrees);
+
+        var dx = localPos.X - hx;
+        var dy = localPos.Y - hy;
+        var radiusSq = isTouch ? 576.0 : 196.0; // 24 DIP touch radius vs 14 DIP mouse/pen radius
+        return dx * dx + dy * dy <= radiusSq;
+    }
+
     private static int HitTestResizeHandle(PageSlot slot, AnnotationItem item, Point localPos, int rotationSteps, bool isTouch = false)
     {
         var tr = TransformRect(item.Bounds, rotationSteps);
+        var w = Math.Max(14, tr.Width * slot.LogicalWidth);
+        var h = Math.Max(14, tr.Height * slot.LogicalHeight);
         var left = tr.X * slot.LogicalWidth;
         var top = tr.Y * slot.LogicalHeight;
-        var right = left + Math.Max(14, tr.Width * slot.LogicalWidth);
-        var bottom = top + Math.Max(14, tr.Height * slot.LogicalHeight);
+        var right = left + w;
+        var bottom = top + h;
+        var cx = left + w * 0.5;
+        var cy = top + h * 0.5;
+
+        var (lx, ly) = Math.Abs(item.RotationDegrees) > 0.05 && AnnotationRotationMath.IsRotatableKind(item.Kind)
+            ? AnnotationRotationMath.RotatePoint(localPos.X, localPos.Y, cx, cy, -item.RotationDegrees)
+            : (localPos.X, localPos.Y);
 
         Point[] corners =
         [
@@ -1740,16 +1945,22 @@ public sealed partial class PdfViewportControl : UserControl
         var radiusSq = isTouch ? 484.0 : 100.0; // 22 DIP touch radius vs 10 DIP mouse/pen radius
         for (var i = 0; i < corners.Length; i++)
         {
-            var dx = localPos.X - corners[i].X;
-            var dy = localPos.Y - corners[i].Y;
+            var dx = lx - corners[i].X;
+            var dy = ly - corners[i].Y;
             if (dx * dx + dy * dy <= radiusSq)
                 return i;
         }
         return -1;
     }
 
-    private static PdfNormalizedRect ComputeResizedRect(PdfNormalizedRect orig, int corner, NormalizedPoint cur)
+    private static PdfNormalizedRect ComputeResizedRect(PdfNormalizedRect orig, int corner, NormalizedPoint cur, double rotationDegrees = 0.0)
     {
+        var cx = orig.X + orig.Width * 0.5;
+        var cy = orig.Y + orig.Height * 0.5;
+        var (curX, curY) = Math.Abs(rotationDegrees) > 0.05
+            ? AnnotationRotationMath.RotatePoint(cur.X, cur.Y, cx, cy, -rotationDegrees)
+            : (cur.X, cur.Y);
+
         var left = orig.X;
         var top = orig.Y;
         var right = orig.X + orig.Width;
@@ -1760,20 +1971,20 @@ public sealed partial class PdfViewportControl : UserControl
         switch (corner)
         {
             case 0: // NW
-                left = Math.Clamp(cur.X, 0.005, right - minW);
-                top = Math.Clamp(cur.Y, 0.005, bottom - minH);
+                left = Math.Clamp(curX, 0.005, right - minW);
+                top = Math.Clamp(curY, 0.005, bottom - minH);
                 break;
             case 1: // NE
-                right = Math.Clamp(cur.X, left + minW, 0.995);
-                top = Math.Clamp(cur.Y, 0.005, bottom - minH);
+                right = Math.Clamp(curX, left + minW, 0.995);
+                top = Math.Clamp(curY, 0.005, bottom - minH);
                 break;
             case 2: // SW
-                left = Math.Clamp(cur.X, 0.005, right - minW);
-                bottom = Math.Clamp(cur.Y, top + minH, 0.995);
+                left = Math.Clamp(curX, 0.005, right - minW);
+                bottom = Math.Clamp(curY, top + minH, 0.995);
                 break;
             case 3: // SE
-                right = Math.Clamp(cur.X, left + minW, 0.995);
-                bottom = Math.Clamp(cur.Y, top + minH, 0.995);
+                right = Math.Clamp(curX, left + minW, 0.995);
+                bottom = Math.Clamp(curY, top + minH, 0.995);
                 break;
         }
 
@@ -1802,16 +2013,21 @@ public sealed partial class PdfViewportControl : UserControl
         if (Math.Abs(_viewModel.ZoomFactor - zoom) > 0.002f)
             _viewModel.ZoomFactor = zoom;
 
+        UpdatePagesHostHorizontalAlignment(zoom);
         UpdateCurrentPageIndicator();
+        UpdateOverlayScrollbars();
 
         var zoomChanged = Math.Abs(zoom - _lastZoomRendered) > 0.03f;
-        if (zoomChanged && e.IsIntermediate)
+        if (zoomChanged && (e.IsIntermediate || _isTwoFingerGesture))
         {
+            // Throttle intermediate zoom frames: scale already-rendered bitmaps smoothly on the GPU
+            // and re-render high-res once after the pinch/zoom gesture settles.
             _zoomSettleTimer.Stop();
             _zoomSettleTimer.Start();
-            _ = RefreshVisiblePagesAsync(forceRerender: false);
+            return;
         }
-        else if (zoomChanged)
+
+        if (zoomChanged)
         {
             _zoomSettleTimer.Stop();
             _ = RefreshVisiblePagesAsync(forceRerender: true);
@@ -1822,12 +2038,30 @@ public sealed partial class PdfViewportControl : UserControl
         }
     }
 
+    private void UpdatePagesHostHorizontalAlignment(float zoom)
+    {
+        if (_viewModel is null || _viewModel.IsVerticalScrolling == false)
+        {
+            PagesHost.HorizontalAlignment = HorizontalAlignment.Left;
+            return;
+        }
+
+        var overflows = ViewportScroll.ExtentWidth > ViewportScroll.ViewportWidth + 1.0
+            || (_slots.Count > 0 && _slots[0].LogicalWidth * zoom > ViewportScroll.ViewportWidth - 48.0);
+        var desired = overflows ? HorizontalAlignment.Left : HorizontalAlignment.Center;
+        if (PagesHost.HorizontalAlignment != desired)
+            PagesHost.HorizontalAlignment = desired;
+    }
+
     private void ViewportScroll_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         if (_viewModel is null || _slots.Count == 0 || _viewModel.LayoutMode == PageLayoutMode.Reflow)
             return;
 
-        if (e.NewSize.Width > 60 && Math.Abs(e.NewSize.Width - e.PreviousSize.Width) > 2 && !_applyingAutoShrink)
+        UpdatePagesHostHorizontalAlignment(ViewportScroll.ZoomFactor);
+        UpdateOverlayScrollbars();
+
+        if (e.NewSize.Width > 60 && Math.Abs(e.NewSize.Width - e.PreviousSize.Width) > 2 && !_applyingAutoShrink && !_isTwoFingerGesture)
         {
             var currentIdx = Math.Clamp(_viewModel.CurrentPageNumber - 1, 0, _slots.Count - 1);
             var slot = _slots[currentIdx];
@@ -1889,7 +2123,7 @@ public sealed partial class PdfViewportControl : UserControl
 
         if (_viewModel?.IsVerticalScrolling == false)
         {
-            var nextH = Math.Clamp(ViewportScroll.HorizontalOffset - delta * 1.1, 0, ViewportScroll.ScrollableWidth);
+            var nextH = PageLuminanceGrid.ClampScrollOffset(ViewportScroll.HorizontalOffset - delta * 1.1, ViewportScroll.ScrollableWidth);
             ViewportScroll.ChangeView(nextH, null, null, disableAnimation: true);
             e.Handled = true;
         }
@@ -1924,7 +2158,7 @@ public sealed partial class PdfViewportControl : UserControl
 
     private void ViewportScroll_PointerReleased(object sender, PointerRoutedEventArgs e)
     {
-        if (_linkClickSlot is not null && _viewModel is not null)
+        if (_linkClickSlot is not null && _viewModel is not null && !_isTwoFingerGesture)
         {
             var endPos = e.GetCurrentPoint(ViewportScroll).Position;
             var dx = endPos.X - _linkClickScreenPos.X;
@@ -1933,12 +2167,39 @@ public sealed partial class PdfViewportControl : UserControl
             var norm = _linkClickNorm;
             _linkClickSlot = null;
 
-            var tapThresholdSq = e.Pointer.PointerDeviceType == PointerDeviceType.Touch ? 144.0 : 25.0;
+            var isTouch = e.Pointer.PointerDeviceType == PointerDeviceType.Touch;
+            var tapThresholdSq = isTouch ? 144.0 : 25.0;
             if (dx * dx + dy * dy <= tapThresholdSq)
             {
-                if (!TryActivateStickyNoteAt(_viewModel, slot.PageIndex, norm.X, norm.Y))
+                if (!TryActivateStickyNoteAt(_viewModel, slot.PageIndex, norm.X, norm.Y) &&
+                    !TryActivateLinkAt(_viewModel, slot.PageIndex, norm.X, norm.Y) &&
+                    isTouch && _viewModel.ActiveMode == AppWorkspaceMode.Read)
                 {
-                    TryActivateLinkAt(_viewModel, slot.PageIndex, norm.X, norm.Y);
+                    var now = DateTimeOffset.UtcNow;
+                    var dt = (now - _lastReadTapTime).TotalMilliseconds;
+                    var ddx = endPos.X - _lastReadTapPos.X;
+                    var ddy = endPos.Y - _lastReadTapPos.Y;
+                    if (dt > 40 && dt < 360 && ddx * ddx + ddy * ddy < 1600.0)
+                    {
+                        _lastReadTapTime = default;
+                        if (ViewportScroll.ZoomFactor > 1.35f)
+                            FitWidth();
+                        else
+                        {
+                            var anchor = PageLuminanceGrid.ComputePinchAnchor(
+                                ViewportScroll.HorizontalOffset,
+                                ViewportScroll.VerticalOffset,
+                                ViewportScroll.ZoomFactor,
+                                endPos.X, endPos.Y, endPos.X, endPos.Y,
+                                2.0 / Math.Max(0.25f, ViewportScroll.ZoomFactor));
+                            ViewportScroll.ChangeView(anchor.HorizontalOffset, anchor.VerticalOffset, anchor.ClampedZoom, disableAnimation: false);
+                        }
+                    }
+                    else
+                    {
+                        _lastReadTapTime = now;
+                        _lastReadTapPos = endPos;
+                    }
                 }
             }
         }
@@ -2115,8 +2376,9 @@ public sealed partial class PdfViewportControl : UserControl
         var hideAnnots = vm.HideAnnotations || vm.RenderWithoutPdfAnnotations;
         var epoch = Interlocked.Increment(ref _renderEpoch);
 
-        var start = Math.Max(0, first - 2);
-        var end = Math.Min(_slots.Count - 1, last + 2);
+        var prefetchMargin = zoom > 1.5f ? 1 : 2;
+        var start = Math.Max(0, first - prefetchMargin);
+        var end = Math.Min(_slots.Count - 1, last + prefetchMargin);
 
         for (var idx = start; idx <= end; idx++)
         {
@@ -2128,7 +2390,7 @@ public sealed partial class PdfViewportControl : UserControl
                 zoom,
                 scale,
                 minWidthPx: 240,
-                maxWidthPx: 4096);
+                maxWidthPx: 3200);
 
             DrawHighlightsForSlot(slot, vm);
             if (!slot.InteractivePopulated)
@@ -2136,7 +2398,7 @@ public sealed partial class PdfViewportControl : UserControl
 
             if (!forceRerender &&
                 slot.Image.Source is not null &&
-                Math.Abs(slot.LastRenderedWidth - targetWidthPx) <= 48)
+                Math.Abs(slot.LastRenderedWidth - targetWidthPx) <= ViewportPageCache.RenderWidthTolerancePx)
             {
                 continue;
             }
@@ -2385,6 +2647,35 @@ public sealed partial class PdfViewportControl : UserControl
     }
 
     private static void RenderAnnotationToCanvas(PageSlot slot, AnnotationItem item, int rotationSteps, bool showEditorGuides)
+    {
+        var startChildCount = slot.Interactive.Children.Count;
+        RenderAnnotationToCanvasCore(slot, item, rotationSteps, showEditorGuides);
+
+        if (Math.Abs(item.RotationDegrees) > 0.05 && AnnotationRotationMath.IsRotatableKind(item.Kind))
+        {
+            var r = TransformRect(item.Bounds, rotationSteps);
+            var cx = (r.X + r.Width * 0.5) * slot.LogicalWidth;
+            var cy = (r.Y + r.Height * 0.5) * slot.LogicalHeight;
+            for (var i = startChildCount; i < slot.Interactive.Children.Count; i++)
+            {
+                if (slot.Interactive.Children[i] is FrameworkElement fe)
+                {
+                    var left = Canvas.GetLeft(fe);
+                    var top = Canvas.GetTop(fe);
+                    if (double.IsNaN(left)) left = 0;
+                    if (double.IsNaN(top)) top = 0;
+                    fe.RenderTransform = new RotateTransform
+                    {
+                        Angle = item.RotationDegrees,
+                        CenterX = cx - left,
+                        CenterY = cy - top
+                    };
+                }
+            }
+        }
+    }
+
+    private static void RenderAnnotationToCanvasCore(PageSlot slot, AnnotationItem item, int rotationSteps, bool showEditorGuides)
     {
         var r = TransformRect(item.Bounds, rotationSteps);
         var x = r.X * slot.LogicalWidth;
@@ -2865,6 +3156,25 @@ public sealed partial class PdfViewportControl : UserControl
         var h = Math.Max(14, r.Height * slot.LogicalHeight);
 
         var accent = Color.FromArgb(255, 0, 120, 212);
+        var cx = x + w * 0.5;
+        var cy = y + h * 0.5;
+        var hasRotation = Math.Abs(item.RotationDegrees) > 0.05 && AnnotationRotationMath.IsRotatableKind(item.Kind);
+
+        void ApplyAdornerRotation(FrameworkElement fe)
+        {
+            if (!hasRotation) return;
+            var left = Canvas.GetLeft(fe);
+            var top = Canvas.GetTop(fe);
+            if (double.IsNaN(left)) left = 0;
+            if (double.IsNaN(top)) top = 0;
+            fe.RenderTransform = new RotateTransform
+            {
+                Angle = item.RotationDegrees,
+                CenterX = cx - left,
+                CenterY = cy - top
+            };
+        }
+
         // Transparent touch-safe hit surface so touch-dragging a selected element never triggers ScrollViewer pan
         var dragSurface = new Rectangle
         {
@@ -2876,6 +3186,7 @@ public sealed partial class PdfViewportControl : UserControl
         };
         Canvas.SetLeft(dragSurface, x - 6);
         Canvas.SetTop(dragSurface, y - 6);
+        ApplyAdornerRotation(dragSurface);
         slot.Interactive.Children.Add(dragSurface);
 
         var frame = new Rectangle
@@ -2889,7 +3200,61 @@ public sealed partial class PdfViewportControl : UserControl
         };
         Canvas.SetLeft(frame, x - 2);
         Canvas.SetTop(frame, y - 2);
+        ApplyAdornerRotation(frame);
         slot.Interactive.Children.Add(frame);
+
+        // Top-center rotation knob & stem for rotatable elements (32×32 DIP touch-safe hit target)
+        if (AnnotationRotationMath.IsRotatableKind(item.Kind))
+        {
+            const double stemLen = 24.0;
+            var stem = new Line
+            {
+                X1 = cx,
+                Y1 = y - 2,
+                X2 = cx,
+                Y2 = y - stemLen,
+                Stroke = new SolidColorBrush(accent),
+                StrokeThickness = 1.4,
+                IsHitTestVisible = false
+            };
+            Canvas.SetLeft(stem, 0);
+            Canvas.SetTop(stem, 0);
+            ApplyAdornerRotation(stem);
+            slot.Interactive.Children.Add(stem);
+
+            var rotHit = new Border
+            {
+                Width = 32,
+                Height = 32,
+                Background = new SolidColorBrush(Colors.Transparent),
+                ManipulationMode = ManipulationModes.None,
+                Child = new Border
+                {
+                    Width = 18,
+                    Height = 18,
+                    CornerRadius = new CornerRadius(9),
+                    Background = new SolidColorBrush(Colors.White),
+                    BorderBrush = new SolidColorBrush(accent),
+                    BorderThickness = new Thickness(1.6),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    IsHitTestVisible = false,
+                    Child = new FontIcon
+                    {
+                        Glyph = "\uE7AD",
+                        FontSize = 9.5,
+                        Foreground = new SolidColorBrush(accent),
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center
+                    }
+                }
+            };
+            ToolTipService.SetToolTip(rotHit, "Drag to rotate (hold Shift for 15° steps)");
+            Canvas.SetLeft(rotHit, cx - 16);
+            Canvas.SetTop(rotHit, y - stemLen - 16);
+            ApplyAdornerRotation(rotHit);
+            slot.Interactive.Children.Add(rotHit);
+        }
 
         if (!IsResizableKind(item.Kind)) return;
 
@@ -2924,6 +3289,7 @@ public sealed partial class PdfViewportControl : UserControl
             };
             Canvas.SetLeft(handleHit, c.X - 14);
             Canvas.SetTop(handleHit, c.Y - 14);
+            ApplyAdornerRotation(handleHit);
             slot.Interactive.Children.Add(handleHit);
         }
     }
@@ -2937,10 +3303,18 @@ public sealed partial class PdfViewportControl : UserControl
         int rotation,
         bool cropMargins,
         bool hideAnnotations,
-        long epoch)
+        long epoch,
+        bool isOomRetry = false)
     {
+        var entered = false;
         try
         {
+            await _renderThrottle.WaitAsync();
+            entered = true;
+
+            if (_viewModel != vm || epoch < Interlocked.Read(ref _renderEpoch) - 2)
+                return;
+
             var bmp = await vm.Cache.GetOrRenderAsync(slot.PageIndex, targetWidthPx, theme, rotation, default, palette, cropMargins, hideAnnotations);
             if (bmp is null || bmp.IsDisposed || _viewModel != vm) return;
 
@@ -2948,28 +3322,54 @@ public sealed partial class PdfViewportControl : UserControl
             if (slot.PageIndex < first - 2 || slot.PageIndex > last + 2)
                 return;
 
-            var wb = new WriteableBitmap(bmp.PixelWidth, bmp.PixelHeight);
+            // Safely snapshot bitmap metadata and bytes so concurrent cache eviction cannot race PixelBuffer copy
+            int pxW, pxH;
+            byte[]? pixelCopy = null;
+            PageLuminanceGrid? lumGrid = null;
             try
             {
-                using var pixelStream = wb.PixelBuffer.AsStream();
-                pixelStream.Write(bmp.Pixels);
+                pxW = bmp.PixelWidth;
+                pxH = bmp.PixelHeight;
+                lumGrid = bmp.LuminanceGrid;
+                pixelCopy = bmp.Pixels.ToArray();
             }
             catch (ObjectDisposedException)
             {
                 return;
             }
 
+            if (pixelCopy is null) return;
+
+            var wb = new WriteableBitmap(pxW, pxH);
+            using (var pixelStream = wb.PixelBuffer.AsStream())
+            {
+                pixelStream.Write(pixelCopy, 0, pixelCopy.Length);
+            }
             wb.Invalidate();
 
             if (_viewModel == vm && (epoch >= slot.LastEpoch || slot.Image.Source is null))
             {
                 slot.Image.Source = wb;
-                slot.LastRenderedWidth = bmp.PixelWidth;
+                slot.LastRenderedWidth = pxW;
                 slot.LastEpoch = epoch;
+                slot.LuminanceGrid = lumGrid;
+                UpdateOverlayScrollbarContrast();
+            }
+        }
+        catch (OutOfMemoryException)
+        {
+            if (!isOomRetry && targetWidthPx > 640)
+            {
+                _ = RenderSlotAsync(vm, slot, Math.Max(480, targetWidthPx / 2), theme, palette, rotation, cropMargins, hideAnnotations, epoch, isOomRetry: true);
             }
         }
         catch
         {
+        }
+        finally
+        {
+            if (entered)
+                _renderThrottle.Release();
         }
     }
 
@@ -3103,5 +3503,527 @@ public sealed partial class PdfViewportControl : UserControl
         public bool InteractivePopulated { get; set; }
         public int LastRenderedWidth { get; set; }
         public long LastEpoch { get; set; }
+        public PageLuminanceGrid? LuminanceGrid { get; set; }
+    }
+
+    // =========================================================================
+    // Multi-Touch Gesture Coordinator (2-Finger Scroll & Pinch-Zoom in ALL modes)
+    // =========================================================================
+
+    private void RootGrid_PointerPressed_MultiTouch(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.Pointer.PointerDeviceType == PointerDeviceType.Pen)
+        {
+            _activePenDown = true;
+            _activePenPointerId = e.Pointer.PointerId;
+            return;
+        }
+
+        if (e.Pointer.PointerDeviceType != PointerDeviceType.Touch) return;
+        if (_activePenDown) return;
+
+        var pos = e.GetCurrentPoint(RootGrid).Position;
+        _touchContacts[e.Pointer.PointerId] = new TouchContact(pos, pos, DateTimeOffset.UtcNow);
+
+        if (_touchContacts.Count == 1)
+        {
+            _touchState = TouchGestureState.PendingTouch;
+            return;
+        }
+
+        if (_touchContacts.Count >= 2 && _touchState != TouchGestureState.TwoFingerGesture)
+        {
+            EnterTwoFingerGesture();
+        }
+    }
+
+    private void RootGrid_PointerMoved_MultiTouch(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.Pointer.PointerDeviceType != PointerDeviceType.Touch) return;
+        if (!_touchContacts.TryGetValue(e.Pointer.PointerId, out var contact)) return;
+
+        contact.CurrentPos = e.GetCurrentPoint(RootGrid).Position;
+
+        if (_touchState == TouchGestureState.PendingTouch && _touchContacts.Count == 1)
+        {
+            var dx = contact.CurrentPos.X - contact.StartPos.X;
+            var dy = contact.CurrentPos.Y - contact.StartPos.Y;
+            if (dx * dx + dy * dy > 64.0 || (DateTimeOffset.UtcNow - contact.DownTime).TotalMilliseconds > 70)
+                _touchState = TouchGestureState.SingleTouchActive;
+            return;
+        }
+
+        if (_touchState != TouchGestureState.TwoFingerGesture || _touchContacts.Count < 2)
+            return;
+
+        var pair = _touchContacts.Values.Take(2).ToArray();
+        var p1 = pair[0].CurrentPos;
+        var p2 = pair[1].CurrentPos;
+        var curMid = new Point((p1.X + p2.X) * 0.5, (p1.Y + p2.Y) * 0.5);
+        var curDist = Math.Max(12.0, Math.Sqrt((p2.X - p1.X) * (p2.X - p1.X) + (p2.Y - p1.Y) * (p2.Y - p1.Y)));
+
+        if (_viewModel?.LayoutMode == PageLayoutMode.Reflow)
+        {
+            if (_reflowPinchStartDist > 12.0 && _viewModel is not null)
+            {
+                var nextZoom = Math.Clamp((float)(_reflowPinchStartZoom * (curDist / _reflowPinchStartDist)), 0.5f, 3.0f);
+                _viewModel.ZoomFactor = nextZoom;
+                ApplyReflowFontScale();
+            }
+            return;
+        }
+
+        var zoomRatio = _pinchPrevDist > 12.0 ? curDist / _pinchPrevDist : 1.0;
+        var anchor = PageLuminanceGrid.ComputePinchAnchor(
+            ViewportScroll.HorizontalOffset,
+            ViewportScroll.VerticalOffset,
+            ViewportScroll.ZoomFactor,
+            _pinchPrevMid.X,
+            _pinchPrevMid.Y,
+            curMid.X,
+            curMid.Y,
+            zoomRatio,
+            0.25f,
+            5.0f);
+
+        _pinchPrevMid = curMid;
+        _pinchPrevDist = curDist;
+
+        ViewportScroll.ChangeView(anchor.HorizontalOffset, anchor.VerticalOffset, anchor.ClampedZoom, disableAnimation: true);
+        UpdatePagesHostHorizontalAlignment(anchor.ClampedZoom);
+        UpdateOverlayScrollbars();
+        _zoomSettleTimer.Stop();
+        _zoomSettleTimer.Start();
+    }
+
+    private void RootGrid_PointerReleased_MultiTouch(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.Pointer.PointerDeviceType == PointerDeviceType.Pen &&
+            (!_activePenPointerId.HasValue || _activePenPointerId.Value == e.Pointer.PointerId))
+        {
+            _activePenDown = false;
+            _activePenPointerId = null;
+            return;
+        }
+
+        if (e.Pointer.PointerDeviceType != PointerDeviceType.Touch) return;
+        _touchContacts.Remove(e.Pointer.PointerId);
+
+        if (_pendingSpotPointerId.HasValue && _pendingSpotPointerId.Value == e.Pointer.PointerId)
+        {
+            if (!_isTwoFingerGesture && _touchState != TouchGestureState.TwoFingerGesture && _pendingSpotSlot is not null)
+            {
+                var endPos = e.GetCurrentPoint(_pendingSpotSlot.Grid).Position;
+                var dx = endPos.X - _pendingSpotStartPos.X;
+                var dy = endPos.Y - _pendingSpotStartPos.Y;
+                if (dx * dx + dy * dy <= 256.0)
+                    FirePendingSpotPlacement();
+            }
+            ClearPendingSpotPlacement();
+        }
+
+        if (_touchContacts.Count == 0)
+        {
+            var wasTwoFinger = _touchState == TouchGestureState.TwoFingerGesture;
+            _touchState = TouchGestureState.Idle;
+            _isTwoFingerGesture = false;
+            _preTouchSelectedAnnotation = null;
+            if (wasTwoFinger && _viewModel?.LayoutMode != PageLayoutMode.Reflow)
+            {
+                _zoomSettleTimer.Stop();
+                _zoomSettleTimer.Start();
+            }
+        }
+    }
+
+    private void EnterTwoFingerGesture()
+    {
+        _touchState = TouchGestureState.TwoFingerGesture;
+        _isTwoFingerGesture = true;
+        _linkClickSlot = null;
+        ClearPendingSpotPlacement();
+        RollbackActiveTouchAction();
+
+        var pair = _touchContacts.Values.Take(2).ToArray();
+        var p1 = pair[0].CurrentPos;
+        var p2 = pair[1].CurrentPos;
+        _pinchPrevMid = new Point((p1.X + p2.X) * 0.5, (p1.Y + p2.Y) * 0.5);
+        _pinchPrevDist = Math.Max(12.0, Math.Sqrt((p2.X - p1.X) * (p2.X - p1.X) + (p2.Y - p1.Y) * (p2.Y - p1.Y)));
+
+        if (_viewModel?.LayoutMode == PageLayoutMode.Reflow)
+        {
+            _reflowPinchStartZoom = _viewModel.ZoomFactor;
+            _reflowPinchStartDist = _pinchPrevDist;
+        }
+    }
+
+    private void RollbackActiveTouchAction()
+    {
+        var vm = _viewModel;
+        if (vm is null) return;
+
+        // Rollback uncommitted single-finger touch stroke / erase / move / resize / rotate / pin drag
+        if (_drawingSlot is not null && _activePointerDeviceType == PointerDeviceType.Touch)
+        {
+            var slot = _drawingSlot;
+            slot.Grid.ReleasePointerCaptures();
+
+            if (_touchEraseBatchActive)
+            {
+                vm.AnnotationsStore.CancelBatch();
+                _touchEraseBatchActive = false;
+            }
+
+            if (_manipulatingItem is not null && _origSnapshot is not null)
+            {
+                _origSnapshot.ApplyTo(_manipulatingItem);
+                PopulateInteractiveLayer(slot, vm);
+            }
+
+            ResetDrawingState();
+        }
+
+        if (_preTouchSelectedAnnotation != vm.SelectedAnnotation &&
+            vm.ActiveMode is AppWorkspaceMode.Edit or AppWorkspaceMode.Annotate)
+        {
+            var prevPage = vm.SelectedAnnotation?.PageIndex;
+            vm.SelectedAnnotation = _preTouchSelectedAnnotation;
+            if (prevPage.HasValue && (uint)prevPage.Value < (uint)_slots.Count)
+                PopulateInteractiveLayer(_slots[prevPage.Value], vm);
+            if (_preTouchSelectedAnnotation is not null && (uint)_preTouchSelectedAnnotation.PageIndex < (uint)_slots.Count)
+                PopulateInteractiveLayer(_slots[_preTouchSelectedAnnotation.PageIndex], vm);
+        }
+    }
+
+    private void ClearPendingSpotPlacement()
+    {
+        _pendingSpotSlot = null;
+        _pendingSpotPointerId = null;
+    }
+
+    private void FirePendingSpotPlacement()
+    {
+        var slot = _pendingSpotSlot;
+        var normPt = _pendingSpotNorm;
+        var tool = _pendingSpotTool;
+        if (slot is null) return;
+
+        switch (tool)
+        {
+            case AnnotationToolKind.StickyNote:
+                CommentSpotClicked?.Invoke(slot.PageIndex, new PdfNormalizedRect(
+                    Math.Clamp(normPt.X, 0.01, 0.94), Math.Clamp(normPt.Y, 0.01, 0.94), 0.035, 0.035));
+                break;
+            case AnnotationToolKind.TextBox:
+                TextBoxSpotClicked?.Invoke(slot.PageIndex, new PdfNormalizedRect(
+                    Math.Clamp(normPt.X, 0.02, 0.72), Math.Clamp(normPt.Y, 0.02, 0.90), 0.26, 0.08));
+                break;
+            case AnnotationToolKind.AddText:
+                AddTextSpotClicked?.Invoke(slot.PageIndex, new PdfNormalizedRect(
+                    Math.Clamp(normPt.X, 0.02, 0.72), Math.Clamp(normPt.Y, 0.02, 0.90), 0.28, 0.06));
+                break;
+            case AnnotationToolKind.Stamp:
+                StampSpotClicked?.Invoke(slot.PageIndex, normPt.X, normPt.Y);
+                break;
+            case AnnotationToolKind.FormMark:
+                FormMarkSpotClicked?.Invoke(slot.PageIndex, normPt.X, normPt.Y);
+                break;
+            case AnnotationToolKind.Signature:
+                SignatureSpotClicked?.Invoke(slot.PageIndex, normPt.X, normPt.Y);
+                break;
+            case AnnotationToolKind.FileAttachment:
+                AttachmentSpotClicked?.Invoke(slot.PageIndex, normPt.X, normPt.Y);
+                break;
+        }
+    }
+
+    // =========================================================================
+    // Auto-Inverting Luminance-Aware Overlay ScrollBars
+    // =========================================================================
+
+    private ScrollViewer ActiveScrollViewer =>
+        _viewModel?.LayoutMode == PageLayoutMode.Reflow ? ReflowScroll : ViewportScroll;
+
+    private void ReflowScroll_ViewChanged(object? sender, ScrollViewerViewChangedEventArgs e) => UpdateOverlayScrollbars();
+    private void ReflowScroll_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateOverlayScrollbars();
+
+    private void UpdateOverlayScrollbars()
+    {
+        var sv = ActiveScrollViewer;
+        var showV = sv.ScrollableHeight > 1.0 && sv.ViewportHeight > 16.0;
+        var showH = sv != ReflowScroll && sv.ScrollableWidth > 1.0 && sv.ViewportWidth > 16.0;
+
+        OverlayVerticalBarHost.Visibility = showV ? Visibility.Visible : Visibility.Collapsed;
+        OverlayHorizontalBarHost.Visibility = showH ? Visibility.Visible : Visibility.Collapsed;
+
+        if (showV)
+        {
+            var trackLen = Math.Max(48.0, OverlayVerticalBarHost.ActualHeight > 0 ? OverlayVerticalBarHost.ActualHeight : sv.ViewportHeight - 16.0);
+            var ratio = Math.Clamp(sv.ViewportHeight / Math.Max(1.0, sv.ExtentHeight), 0.06, 1.0);
+            var thumbLen = Math.Clamp(trackLen * ratio, 36.0, trackLen);
+            var maxTravel = Math.Max(0.0, trackLen - thumbLen);
+            var offsetRatio = Math.Clamp(sv.VerticalOffset / Math.Max(1.0, sv.ScrollableHeight), 0.0, 1.0);
+
+            OverlayVerticalThumb.Height = thumbLen;
+            OverlayVerticalThumb.Margin = new Thickness(0, offsetRatio * maxTravel, 4, 0);
+        }
+
+        if (showH)
+        {
+            var trackLen = Math.Max(48.0, OverlayHorizontalBarHost.ActualWidth > 0 ? OverlayHorizontalBarHost.ActualWidth : sv.ViewportWidth - 40.0);
+            var ratio = Math.Clamp(sv.ViewportWidth / Math.Max(1.0, sv.ExtentWidth), 0.06, 1.0);
+            var thumbLen = Math.Clamp(trackLen * ratio, 36.0, trackLen);
+            var maxTravel = Math.Max(0.0, trackLen - thumbLen);
+            var offsetRatio = Math.Clamp(sv.HorizontalOffset / Math.Max(1.0, sv.ScrollableWidth), 0.0, 1.0);
+
+            OverlayHorizontalThumb.Width = thumbLen;
+            OverlayHorizontalThumb.Margin = new Thickness(offsetRatio * maxTravel, 0, 0, 4);
+        }
+
+        if (showV || showH)
+        {
+            if (showV) OverlayVerticalBarHost.Opacity = 1.0;
+            if (showH) OverlayHorizontalBarHost.Opacity = 1.0;
+            _scrollbarHideTimer.Stop();
+            if (!_pointerOverScrollbar && !_draggingVerticalThumb && !_draggingHorizontalThumb)
+                _scrollbarHideTimer.Start();
+            UpdateOverlayScrollbarContrast();
+        }
+    }
+
+    private void UpdateOverlayScrollbarContrast()
+    {
+        var bgLum = GetRootBackgroundLuminance();
+
+        if (OverlayVerticalBarHost.Visibility == Visibility.Visible)
+        {
+            var thumbRect = new Rect(
+                Math.Max(0, RootGrid.ActualWidth - 14),
+                OverlayVerticalBarHost.Margin.Top + OverlayVerticalThumb.Margin.Top,
+                10,
+                Math.Max(16, OverlayVerticalThumb.Height));
+            var lum = SampleScreenRectLuminance(thumbRect, bgLum);
+            var useLight = _verticalThumbInitialized
+                ? PageLuminanceGrid.ResolveUseLightThumb(lum, _verticalThumbUseLight)
+                : lum < 0.50;
+            if (!_verticalThumbInitialized || useLight != _verticalThumbUseLight)
+            {
+                _verticalThumbInitialized = true;
+                _verticalThumbUseLight = useLight;
+                OverlayVerticalThumb.Background = useLight ? LightThumbFill : DarkThumbFill;
+                OverlayVerticalThumb.BorderBrush = useLight ? LightThumbBorder : DarkThumbBorder;
+            }
+        }
+
+        if (OverlayHorizontalBarHost.Visibility == Visibility.Visible)
+        {
+            var thumbRect = new Rect(
+                OverlayHorizontalBarHost.Margin.Left + OverlayHorizontalThumb.Margin.Left,
+                Math.Max(0, RootGrid.ActualHeight - 14),
+                Math.Max(16, OverlayHorizontalThumb.Width),
+                10);
+            var lum = SampleScreenRectLuminance(thumbRect, bgLum);
+            var useLight = _horizontalThumbInitialized
+                ? PageLuminanceGrid.ResolveUseLightThumb(lum, _horizontalThumbUseLight)
+                : lum < 0.50;
+            if (!_horizontalThumbInitialized || useLight != _horizontalThumbUseLight)
+            {
+                _horizontalThumbInitialized = true;
+                _horizontalThumbUseLight = useLight;
+                OverlayHorizontalThumb.Background = useLight ? LightThumbFill : DarkThumbFill;
+                OverlayHorizontalThumb.BorderBrush = useLight ? LightThumbBorder : DarkThumbBorder;
+            }
+        }
+    }
+
+    private double GetRootBackgroundLuminance()
+    {
+        if (RootGrid.Background is SolidColorBrush scb)
+            return PageLuminanceGrid.ComputeRelativeLuminance(scb.Color.R, scb.Color.G, scb.Color.B);
+        return ActualTheme == ElementTheme.Dark ? 0.10 : 0.94;
+    }
+
+    private double SampleScreenRectLuminance(Rect rootRect, double fallbackBgLum)
+    {
+        if (_viewModel?.LayoutMode == PageLayoutMode.Reflow)
+        {
+            var theme = _viewModel.ReadingTheme;
+            return theme switch
+            {
+                ReadingTheme.Dark => 0.12,
+                ReadingTheme.Sepia => 0.87,
+                ReadingTheme.Custom => GetRootBackgroundLuminance(),
+                _ => fallbackBgLum
+            };
+        }
+
+        if (_slots.Count == 0 || rootRect.Width <= 0 || rootRect.Height <= 0)
+            return fallbackBgLum;
+
+        var totalArea = rootRect.Width * rootRect.Height;
+        double coveredArea = 0;
+        double weightedLum = 0;
+
+        var (first, last) = GetVisiblePageRange();
+        for (var i = Math.Max(0, first - 1); i <= Math.Min(_slots.Count - 1, last + 1); i++)
+        {
+            var slot = _slots[i];
+            if (slot.LuminanceGrid is null) continue;
+
+            Rect slotRect;
+            try
+            {
+                var topLeft = slot.Grid.TransformToVisual(RootGrid).TransformPoint(new Point(0, 0));
+                var bottomRight = slot.Grid.TransformToVisual(RootGrid).TransformPoint(new Point(slot.LogicalWidth, slot.LogicalHeight));
+                slotRect = new Rect(topLeft, bottomRight);
+            }
+            catch
+            {
+                continue;
+            }
+
+            var ix0 = Math.Max(rootRect.Left, slotRect.Left);
+            var iy0 = Math.Max(rootRect.Top, slotRect.Top);
+            var ix1 = Math.Min(rootRect.Right, slotRect.Right);
+            var iy1 = Math.Min(rootRect.Bottom, slotRect.Bottom);
+            if (ix1 <= ix0 || iy1 <= iy0 || slotRect.Width <= 1 || slotRect.Height <= 1) continue;
+
+            var overlapArea = (ix1 - ix0) * (iy1 - iy0);
+            var nx = (ix0 - slotRect.Left) / slotRect.Width;
+            var ny = (iy0 - slotRect.Top) / slotRect.Height;
+            var nw = (ix1 - ix0) / slotRect.Width;
+            var nh = (iy1 - iy0) / slotRect.Height;
+
+            weightedLum += slot.LuminanceGrid.SampleNormalizedRegion(nx, ny, nw, nh) * overlapArea;
+            coveredArea += overlapArea;
+        }
+
+        var remaining = Math.Max(0, totalArea - coveredArea);
+        weightedLum += fallbackBgLum * remaining;
+        return Math.Clamp(weightedLum / Math.Max(1.0, coveredArea + remaining), 0.0, 1.0);
+    }
+
+    private void OverlayBarHost_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        _pointerOverScrollbar = true;
+        _scrollbarHideTimer.Stop();
+        if (OverlayVerticalBarHost.Visibility == Visibility.Visible) OverlayVerticalBarHost.Opacity = 1.0;
+        if (OverlayHorizontalBarHost.Visibility == Visibility.Visible) OverlayHorizontalBarHost.Opacity = 1.0;
+        OverlayVerticalThumb.Width = 9;
+        OverlayVerticalThumb.CornerRadius = new CornerRadius(4.5);
+        OverlayHorizontalThumb.Height = 9;
+        OverlayHorizontalThumb.CornerRadius = new CornerRadius(4.5);
+    }
+
+    private void OverlayBarHost_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        _pointerOverScrollbar = false;
+        if (!_draggingVerticalThumb && !_draggingHorizontalThumb)
+        {
+            OverlayVerticalThumb.Width = 6;
+            OverlayVerticalThumb.CornerRadius = new CornerRadius(3);
+            OverlayHorizontalThumb.Height = 6;
+            OverlayHorizontalThumb.CornerRadius = new CornerRadius(3);
+            _scrollbarHideTimer.Stop();
+            _scrollbarHideTimer.Start();
+        }
+    }
+
+    private void OverlayVerticalBarHost_PointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        var sv = ActiveScrollViewer;
+        if (sv.ScrollableHeight <= 1.0) return;
+
+        var pos = e.GetCurrentPoint(OverlayVerticalBarHost).Position;
+        var trackLen = Math.Max(48.0, OverlayVerticalBarHost.ActualHeight);
+        var maxTravel = Math.Max(1.0, trackLen - OverlayVerticalThumb.Height);
+
+        if (pos.Y < OverlayVerticalThumb.Margin.Top || pos.Y > OverlayVerticalThumb.Margin.Top + OverlayVerticalThumb.Height)
+        {
+            var targetRatio = Math.Clamp((pos.Y - OverlayVerticalThumb.Height * 0.5) / maxTravel, 0.0, 1.0);
+            sv.ChangeView(null, targetRatio * sv.ScrollableHeight, null, disableAnimation: true);
+        }
+
+        _draggingVerticalThumb = true;
+        _thumbDragStartPos = pos.Y;
+        _thumbDragStartOffset = sv.VerticalOffset;
+        OverlayVerticalBarHost.CapturePointer(e.Pointer);
+        e.Handled = true;
+    }
+
+    private void OverlayVerticalBarHost_PointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_draggingVerticalThumb) return;
+        var sv = ActiveScrollViewer;
+        var trackLen = Math.Max(48.0, OverlayVerticalBarHost.ActualHeight);
+        var maxTravel = Math.Max(1.0, trackLen - OverlayVerticalThumb.Height);
+        var dy = e.GetCurrentPoint(OverlayVerticalBarHost).Position.Y - _thumbDragStartPos;
+        var nextV = PageLuminanceGrid.ClampScrollOffset(_thumbDragStartOffset + (dy / maxTravel) * sv.ScrollableHeight, sv.ScrollableHeight);
+        sv.ChangeView(null, nextV, null, disableAnimation: true);
+        e.Handled = true;
+    }
+
+    private void OverlayVerticalBarHost_PointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_draggingVerticalThumb) return;
+        _draggingVerticalThumb = false;
+        OverlayVerticalBarHost.ReleasePointerCapture(e.Pointer);
+        if (!_pointerOverScrollbar)
+        {
+            OverlayVerticalThumb.Width = 6;
+            OverlayVerticalThumb.CornerRadius = new CornerRadius(3);
+            _scrollbarHideTimer.Stop();
+            _scrollbarHideTimer.Start();
+        }
+        e.Handled = true;
+    }
+
+    private void OverlayHorizontalBarHost_PointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        var sv = ViewportScroll;
+        if (sv.ScrollableWidth <= 1.0) return;
+
+        var pos = e.GetCurrentPoint(OverlayHorizontalBarHost).Position;
+        var trackLen = Math.Max(48.0, OverlayHorizontalBarHost.ActualWidth);
+        var maxTravel = Math.Max(1.0, trackLen - OverlayHorizontalThumb.Width);
+
+        if (pos.X < OverlayHorizontalThumb.Margin.Left || pos.X > OverlayHorizontalThumb.Margin.Left + OverlayHorizontalThumb.Width)
+        {
+            var targetRatio = Math.Clamp((pos.X - OverlayHorizontalThumb.Width * 0.5) / maxTravel, 0.0, 1.0);
+            sv.ChangeView(targetRatio * sv.ScrollableWidth, null, null, disableAnimation: true);
+        }
+
+        _draggingHorizontalThumb = true;
+        _thumbDragStartPos = pos.X;
+        _thumbDragStartOffset = sv.HorizontalOffset;
+        OverlayHorizontalBarHost.CapturePointer(e.Pointer);
+        e.Handled = true;
+    }
+
+    private void OverlayHorizontalBarHost_PointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_draggingHorizontalThumb) return;
+        var sv = ViewportScroll;
+        var trackLen = Math.Max(48.0, OverlayHorizontalBarHost.ActualWidth);
+        var maxTravel = Math.Max(1.0, trackLen - OverlayHorizontalThumb.Width);
+        var dx = e.GetCurrentPoint(OverlayHorizontalBarHost).Position.X - _thumbDragStartPos;
+        var nextH = PageLuminanceGrid.ClampScrollOffset(_thumbDragStartOffset + (dx / maxTravel) * sv.ScrollableWidth, sv.ScrollableWidth);
+        sv.ChangeView(nextH, null, null, disableAnimation: true);
+        e.Handled = true;
+    }
+
+    private void OverlayHorizontalBarHost_PointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_draggingHorizontalThumb) return;
+        _draggingHorizontalThumb = false;
+        OverlayHorizontalBarHost.ReleasePointerCapture(e.Pointer);
+        if (!_pointerOverScrollbar)
+        {
+            OverlayHorizontalThumb.Height = 6;
+            OverlayHorizontalThumb.CornerRadius = new CornerRadius(3);
+            _scrollbarHideTimer.Stop();
+            _scrollbarHideTimer.Start();
+        }
+        e.Handled = true;
     }
 }

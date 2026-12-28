@@ -194,13 +194,14 @@ public sealed class PdfiumDocumentSession : IDisposable
         var logicalW = rotated ? pageInfo.HeightPoints : pageInfo.WidthPoints;
         var logicalH = rotated ? pageInfo.WidthPoints : pageInfo.HeightPoints;
 
-        var (widthPx, heightPx) = DisplayScaleMath.ComputeAspectPreservingBitmapSize(
+        var (widthPx, heightPx) = DisplayScaleMath.ComputeBoundedPdfBitmapSize(
             logicalW,
             logicalH,
             targetWidthPx,
             minDimPx: 32,
-            maxWidthPx: 4096,
-            maxHeightPx: 6144);
+            maxWidthPx: 3200,
+            maxHeightPx: 4800,
+            maxMegapixels: 12.0);
         var stride = widthPx * 4;
         var byteLength = stride * heightPx;
 
@@ -279,7 +280,8 @@ public sealed class PdfiumDocumentSession : IDisposable
                 ApplyReadingTheme(buffer.AsSpan(0, byteLength), theme, palette);
             }
 
-            return new RenderedPageBitmap(pageIndex, widthPx, heightPx, theme, palette, normRot, cropMargins, buffer, byteLength, hideAnnotations);
+            var lumGrid = PageLuminanceGrid.FromBgra(buffer.AsSpan(0, byteLength), widthPx, heightPx);
+            return new RenderedPageBitmap(pageIndex, widthPx, heightPx, theme, palette, normRot, cropMargins, buffer, byteLength, hideAnnotations, lumGrid);
         }
         catch
         {

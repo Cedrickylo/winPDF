@@ -497,6 +497,15 @@ public static class PdfAnnotationSaver
             }
         }
 
+        if (Math.Abs(item.RotationDegrees) > 0.05 && AnnotationRotationMath.IsRotatableKind(item.Kind))
+        {
+            var (rx, ry, rw, rh) = AnnotationRotationMath.ComputeRotatedAabb(vx, vy, vw, vh, item.RotationDegrees);
+            vx = rx;
+            vy = ry;
+            vw = rw;
+            vh = rh;
+        }
+
         var boxX = Math.Max(0.0, vx - padPt);
         var boxY = Math.Max(0.0, vy - padPt);
         var boxRight = Math.Min(visW, vx + vw + padPt);
@@ -864,6 +873,31 @@ public static class PdfAnnotationSaver
             item.Bounds.Y * pageH,
             Math.Max(2, item.Bounds.Width * pageW),
             Math.Max(2, item.Bounds.Height * pageH));
+
+        XGraphicsState? rotState = null;
+        if (Math.Abs(item.RotationDegrees) > 0.05 && AnnotationRotationMath.IsRotatableKind(item.Kind))
+        {
+            var cx = rect.X + rect.Width * 0.5;
+            var cy = rect.Y + rect.Height * 0.5;
+            rotState = gfx.Save();
+            gfx.TranslateTransform(cx, cy);
+            gfx.RotateTransform(item.RotationDegrees);
+            gfx.TranslateTransform(-cx, -cy);
+        }
+
+        try
+        {
+            DrawAnnotationVectorCore(gfx, pageW, pageH, item, color, rect);
+        }
+        finally
+        {
+            if (rotState is not null)
+                gfx.Restore(rotState);
+        }
+    }
+
+    private static void DrawAnnotationVectorCore(XGraphics gfx, double pageW, double pageH, AnnotationItem item, XColor color, XRect rect)
+    {
 
         switch (item.Kind)
         {

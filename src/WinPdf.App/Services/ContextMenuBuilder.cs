@@ -22,6 +22,8 @@ public sealed class DocumentContextMenuActions
     public required Action<uint> SetSelectedColor { get; init; }
     public required Action<double> SetSelectedOpacity { get; init; }
     public required Action<double> SetSelectedFontSize { get; init; }
+    public required Action<double> RotateSelectedBy { get; init; }
+    public required Action ResetSelectedRotation { get; init; }
 
     public required Action<AnnotationToolKind> SelectTool { get; init; }
     public required Action<AppWorkspaceMode> SwitchMode { get; init; }
@@ -140,6 +142,15 @@ public static class ContextMenuBuilder
                 fontMenu.Items.Add(MakeMenuItem($"{sz:0} pt", null, () => actions.SetSelectedFontSize(sz)));
             }
             flyout.SecondaryCommands.Add(fontBtn);
+        }
+
+        if (AnnotationRotationMath.IsRotatableKind(item.Kind))
+        {
+            var (rotBtn, rotMenu) = MakeSubMenu("Rotate", "\uE7AD");
+            rotMenu.Items.Add(MakeMenuItem("Rotate left 90°", null, () => actions.RotateSelectedBy(-90)));
+            rotMenu.Items.Add(MakeMenuItem("Rotate right 90°", null, () => actions.RotateSelectedBy(90)));
+            rotMenu.Items.Add(MakeMenuItem("Reset rotation (0°)", null, actions.ResetSelectedRotation));
+            flyout.SecondaryCommands.Add(rotBtn);
         }
 
         flyout.SecondaryCommands.Add(new AppBarSeparator());

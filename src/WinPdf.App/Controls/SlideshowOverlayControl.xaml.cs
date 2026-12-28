@@ -21,6 +21,8 @@ public sealed partial class SlideshowOverlayControl : UserControl
     private XamlRoot? _subscribedXamlRoot;
     private double _lastRenderedScale;
     private int _lastRenderedTargetWidth;
+    private uint? _swipePointerId;
+    private Windows.Foundation.Point _swipeStartPos;
 
     public SlideshowOverlayControl()
     {
@@ -40,6 +42,9 @@ public sealed partial class SlideshowOverlayControl : UserControl
         Loaded += SlideshowOverlayControl_Loaded;
         Unloaded += SlideshowOverlayControl_Unloaded;
         SizeChanged += SlideshowOverlayControl_SizeChanged;
+        PointerReleased += SlideshowRoot_PointerReleased;
+        PointerCanceled += SlideshowRoot_PointerCanceled;
+        PointerCaptureLost += SlideshowRoot_PointerCanceled;
     }
 
     private void SlideshowOverlayControl_Loaded(object sender, RoutedEventArgs e)
@@ -283,6 +288,52 @@ public sealed partial class SlideshowOverlayControl : UserControl
     private void SlideshowRoot_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
         ShowHudAndArmTimer();
+        if (e.Pointer.PointerDeviceType is Microsoft.UI.Input.PointerDeviceType.Touch or Microsoft.UI.Input.PointerDeviceType.Pen)
+        {
+            _swipePointerId = e.Pointer.PointerId;
+            _swipeStartPos = e.GetCurrentPoint(this).Position;
+        }
+    }
+
+    private void SlideshowRoot_PointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_swipePointerId.HasValue || _swipePointerId.Value != e.Pointer.PointerId)
+            return;
+
+        var end = e.GetCurrentPoint(this).Position;
+        _swipePointerId = null;
+
+        var dx = end.X - _swipeStartPos.X;
+        var dy = end.Y - _swipeStartPos.Y;
+
+        if (Math.Abs(dx) > 60.0 && Math.Abs(dx) > Math.Abs(dy) * 1.5)
+        {
+            if (dx < 0) GoNext();
+            else GoPrevious();
+            e.Handled = true;
+            return;
+        }
+
+        // Quick tap on left/right thirds navigates slides; center tap keeps HUD toggle behavior
+        if (dx * dx + dy * dy <= 144.0 && ActualWidth > 180 && !_pointerOverHud)
+        {
+            if (end.X < ActualWidth * 0.28)
+            {
+                GoPrevious();
+                e.Handled = true;
+            }
+            else if (end.X > ActualWidth * 0.72)
+            {
+                GoNext();
+                e.Handled = true;
+            }
+        }
+    }
+
+    private void SlideshowRoot_PointerCanceled(object sender, PointerRoutedEventArgs e)
+    {
+        if (_swipePointerId.HasValue && _swipePointerId.Value == e.Pointer.PointerId)
+            _swipePointerId = null;
     }
 
     private void Hud_PointerEntered(object sender, PointerRoutedEventArgs e)
