@@ -30,11 +30,17 @@ public sealed partial class PdfViewportControl : UserControl
     private const double HostPaddingY = 18.0;
     private const double HostPaddingBottom = 32.0;
 
+    private const int ZoomedBaseMaxWidthPx = 1280;
+    private const int RegionRenderMinFullWidthPx = 1400;
+    private const int LowResScrollPreviewWidthPx = 640;
+
     private DocumentTabViewModel? _viewModel;
     private readonly List<PageSlot> _slots = [];
     private double _pagesUnscaledWidth;
     private double _pagesUnscaledHeight;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _zoomSettleTimer;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _scrollSettleTimer;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _regionSettleTimer;
 
     private bool _isPanning;
     private Point _panStartPoint;
@@ -133,9 +139,19 @@ public sealed partial class PdfViewportControl : UserControl
         InitializeComponent();
 
         _zoomSettleTimer = DispatcherQueue.CreateTimer();
-        _zoomSettleTimer.Interval = TimeSpan.FromMilliseconds(105);
+        _zoomSettleTimer.Interval = TimeSpan.FromMilliseconds(200);
         _zoomSettleTimer.IsRepeating = false;
-        _zoomSettleTimer.Tick += (_, _) => _ = RefreshVisiblePagesAsync(forceRerender: true);
+        _zoomSettleTimer.Tick += (_, _) => _ = RefreshVisiblePagesAsync(forceRerender: true, allowHighRes: true);
+
+        _scrollSettleTimer = DispatcherQueue.CreateTimer();
+        _scrollSettleTimer.Interval = TimeSpan.FromMilliseconds(160);
+        _scrollSettleTimer.IsRepeating = false;
+        _scrollSettleTimer.Tick += (_, _) => _ = RefreshVisiblePagesAsync(forceRerender: false, allowHighRes: true);
+
+        _regionSettleTimer = DispatcherQueue.CreateTimer();
+        _regionSettleTimer.Interval = TimeSpan.FromMilliseconds(130);
+        _regionSettleTimer.IsRepeating = false;
+        _regionSettleTimer.Tick += (_, _) => _ = RefreshZoomedRegionsAsync();
 
         _scrollbarHideTimer = DispatcherQueue.CreateTimer();
         _scrollbarHideTimer.Interval = TimeSpan.FromMilliseconds(1600);
@@ -256,6 +272,7 @@ public sealed partial class PdfViewportControl : UserControl
         _viewModel.LayoutOptionsChanged += OnLayoutOptionsChanged;
         _viewModel.DocumentReloadedPreservingView += OnDocumentReloadedPreservingView;
         _viewModel.InteractiveOverlaysChanged += OnInteractiveOverlaysChanged;
+        _viewModel.Cache.PageEvicted += OnCachePageEvicted;
 
         RebuildLayout();
     }
@@ -311,12 +328,16 @@ public sealed partial class PdfViewportControl : UserControl
     public void ReleaseAllBitmaps()
     {
         _zoomSettleTimer.Stop();
+        _scrollSettleTimer.Stop();
+        _regionSettleTimer.Stop();
         _scrollbarHideTimer.Stop();
         Interlocked.Increment(ref _renderEpoch);
         foreach (var slot in _slots)
         {
             slot.Image.Source = null;
+            slot.RegionImage.Source = null;
             slot.LastRenderedWidth = 0;
+            slot.LastRegionFullWidthPx = 0;
             slot.LuminanceGrid = null;
         }
     }
@@ -338,6 +359,8 @@ public sealed partial class PdfViewportControl : UserControl
     {
         UnsubscribeFromXamlRoot();
         _zoomSettleTimer.Stop();
+        _scrollSettleTimer.Stop();
+        _regionSettleTimer.Stop();
         _scrollbarHideTimer.Stop();
         CancelAndDisposeReflowCts();
         ResetDrawingState();
@@ -353,6 +376,7 @@ public sealed partial class PdfViewportControl : UserControl
             _viewModel.LayoutOptionsChanged -= OnLayoutOptionsChanged;
             _viewModel.DocumentReloadedPreservingView -= OnDocumentReloadedPreservingView;
             _viewModel.InteractiveOverlaysChanged -= OnInteractiveOverlaysChanged;
+            _viewModel.Cache.PageEvicted -= OnCachePageEvicted;
             _viewModel = null;
         }
 
@@ -650,7 +674,10 @@ public sealed partial class PdfViewportControl : UserControl
         {
             _viewModel.Cache.InvalidateAll();
             foreach (var slot in _slots)
+            {
                 slot.LastRenderedWidth = 0;
+                slot.LastRegionFullWidthPx = 0;
+            }
 
             RedrawAllVisibleHighlights();
             OnInteractiveOverlaysChanged();
@@ -685,6 +712,7 @@ public sealed partial class PdfViewportControl : UserControl
         {
             slot.PaperBorder.Background = GetPaperBrush(_viewModel.ReadingTheme, _viewModel.CustomColorPalette);
             slot.LastRenderedWidth = 0;
+            slot.LastRegionFullWidthPx = 0;
         }
 
         RedrawAllVisibleHighlights();
@@ -993,6 +1021,14 @@ public sealed partial class PdfViewportControl : UserControl
             IsHitTestVisible = false
         };
 
+        var regionImg = new Image
+        {
+            Stretch = Stretch.Fill,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
+            IsHitTestVisible = false
+        };
+
         var slotManipulationMode = GetDesiredSlotManipulationMode();
         var highlights = new Canvas { IsHitTestVisible = false, Width = width, Height = height };
         var interactive = new Canvas { Width = width, Height = height, ManipulationMode = slotManipulationMode };
@@ -1006,6 +1042,7 @@ public sealed partial class PdfViewportControl : UserControl
             ManipulationMode = slotManipulationMode
         };
         grid.Children.Add(img);
+        grid.Children.Add(regionImg);
         grid.Children.Add(highlights);
         grid.Children.Add(interactive);
         grid.Children.Add(preview);
@@ -1020,7 +1057,7 @@ public sealed partial class PdfViewportControl : UserControl
             Child = grid
         };
 
-        var slot = new PageSlot(pageIndex, leftX, topY, width, height, rotOdd, border, grid, img, highlights, interactive, preview);
+        var slot = new PageSlot(pageIndex, leftX, topY, width, height, rotOdd, border, grid, img, regionImg, highlights, interactive, preview);
 
         grid.PointerPressed += (_, e) => PageSlot_PointerPressed(slot, e);
         grid.PointerMoved += (_, e) => PageSlot_PointerMoved(slot, e);
@@ -2358,6 +2395,8 @@ public sealed partial class PdfViewportControl : UserControl
         foreach (var slot in _slots)
         {
             slot.Image.Source = null;
+            slot.RegionImage.Source = null;
+            slot.LastRegionFullWidthPx = 0;
             slot.Highlights.Children.Clear();
             slot.Interactive.Children.Clear();
             slot.Preview.Children.Clear();
@@ -2377,24 +2416,36 @@ public sealed partial class PdfViewportControl : UserControl
         UpdateCurrentPageIndicator();
         UpdateOverlayScrollbars();
 
-        var zoomChanged = Math.Abs(zoom - _lastZoomRendered) > 0.03f;
-        if (zoomChanged && (e.IsIntermediate || _isTwoFingerGesture))
+        var zoomChanged = Math.Abs(zoom - _lastZoomRendered) > 0.06f;
+        if (zoomChanged)
         {
-            // Throttle intermediate zoom frames: scale already-rendered bitmaps smoothly on the GPU
-            // and re-render high-res once after the pinch/zoom gesture settles.
+            // Scale already-rendered bitmaps smoothly on the GPU during wheel/pinch bursts
+            // and re-render crisp resolution only after zooming settles.
+            _scrollSettleTimer.Stop();
+            _regionSettleTimer.Stop();
             _zoomSettleTimer.Stop();
             _zoomSettleTimer.Start();
             return;
         }
 
-        if (zoomChanged)
+        if (e.IsIntermediate)
         {
-            _zoomSettleTimer.Stop();
-            _ = RefreshVisiblePagesAsync(forceRerender: true);
+            // Xodo-style smooth scrolling: keep low-res previews only while scrolling
+            // and defer high-res / clipped-region rasterization until scrolling stops.
+            _regionSettleTimer.Stop();
+            _ = RefreshVisiblePagesAsync(forceRerender: false, allowHighRes: false);
+            _scrollSettleTimer.Stop();
+            _scrollSettleTimer.Start();
+            return;
         }
-        else
+
+        _ = RefreshVisiblePagesAsync(forceRerender: false, allowHighRes: false);
+        _scrollSettleTimer.Stop();
+        _scrollSettleTimer.Start();
+        if (zoom > 1.25f)
         {
-            _ = RefreshVisiblePagesAsync(forceRerender: false);
+            _regionSettleTimer.Stop();
+            _regionSettleTimer.Start();
         }
     }
 
@@ -2715,7 +2766,7 @@ public sealed partial class PdfViewportControl : UserControl
             _viewModel.CurrentPageNumber = oneBased;
     }
 
-    private async Task RefreshVisiblePagesAsync(bool forceRerender)
+    private async Task RefreshVisiblePagesAsync(bool forceRerender, bool allowHighRes = true)
     {
         var vm = _viewModel;
         if (vm is null || _slots.Count == 0 || vm.LayoutMode == PageLayoutMode.Reflow) return;
@@ -2725,6 +2776,15 @@ public sealed partial class PdfViewportControl : UserControl
         var (first, last) = GetVisiblePageRange();
         if (last < first) return;
 
+        var scale = DisplayScaleHelper.GetScaleForElement(this);
+        var zoom = ViewportScroll.ZoomFactor;
+        _lastRasterizationScale = scale;
+        if (forceRerender) _lastZoomRendered = zoom;
+
+        var maxMargin = PowerEfficiencyService.ActivePrefetchMargin;
+        var prefetchMargin = zoom > 1.25f ? 0 : maxMargin;
+        vm.Cache.PrefetchMargin = prefetchMargin;
+
         var evicted = vm.Cache.TrimToViewport(first, last);
         foreach (var pageIdx in evicted)
         {
@@ -2732,18 +2792,15 @@ public sealed partial class PdfViewportControl : UserControl
             {
                 var slot = _slots[pageIdx];
                 slot.Image.Source = null;
+                slot.RegionImage.Source = null;
                 slot.LastRenderedWidth = 0;
+                slot.LastRegionFullWidthPx = 0;
                 slot.LuminanceGrid = null;
                 slot.Highlights.Children.Clear();
                 slot.Interactive.Children.Clear();
                 slot.InteractivePopulated = false;
             }
         }
-
-        var scale = DisplayScaleHelper.GetScaleForElement(this);
-        var zoom = ViewportScroll.ZoomFactor;
-        _lastRasterizationScale = scale;
-        if (forceRerender) _lastZoomRendered = zoom;
 
         var theme = vm.ReadingTheme;
         var palette = vm.CustomColorPalette;
@@ -2752,8 +2809,6 @@ public sealed partial class PdfViewportControl : UserControl
         var hideAnnots = vm.HideAnnotations || vm.RenderWithoutPdfAnnotations;
         var epoch = Interlocked.Increment(ref _renderEpoch);
 
-        var maxMargin = PowerEfficiencyService.ActivePrefetchMargin;
-        var prefetchMargin = zoom > 1.5f ? Math.Min(maxMargin, 1) : maxMargin;
         var start = Math.Max(0, first - prefetchMargin);
         var end = Math.Min(_slots.Count - 1, last + prefetchMargin);
 
@@ -2762,25 +2817,59 @@ public sealed partial class PdfViewportControl : UserControl
             if (_viewModel != vm) return;
 
             var slot = _slots[idx];
-            var targetWidthPx = DisplayScaleMath.ComputePdfRenderWidthPx(
+            var rawTargetWidthPx = DisplayScaleMath.ComputePdfRenderWidthPx(
                 slot.LogicalWidth,
                 zoom,
                 scale,
                 minWidthPx: 240,
                 maxWidthPx: PowerEfficiencyService.ActiveMaxRenderWidthPx);
+            var fullUnboundedWidthPx = DisplayScaleMath.ComputePdfRenderWidthPx(
+                slot.LogicalWidth,
+                zoom,
+                scale,
+                minWidthPx: 240,
+                maxWidthPx: 16384);
+            var useClippedRegion = zoom > 1.25f && fullUnboundedWidthPx > RegionRenderMinFullWidthPx && !crop;
+
+            var baseTargetWidthPx = useClippedRegion
+                ? Math.Min(ZoomedBaseMaxWidthPx, rawTargetWidthPx)
+                : (rawTargetWidthPx > 768
+                    ? Math.Min(PowerEfficiencyService.ActiveMaxRenderWidthPx, ((rawTargetWidthPx + 64) / 128) * 128)
+                    : rawTargetWidthPx);
 
             DrawHighlightsForSlot(slot, vm);
             if (!slot.InteractivePopulated)
                 PopulateInteractiveLayer(slot, vm);
 
-            if (!forceRerender &&
-                slot.Image.Source is not null &&
-                Math.Abs(slot.LastRenderedWidth - targetWidthPx) <= ViewportPageCache.RenderWidthTolerancePx)
+            if (!useClippedRegion)
             {
+                slot.RegionImage.Source = null;
+                slot.LastRegionFullWidthPx = 0;
+            }
+
+            if (!allowHighRes)
+            {
+                // During active scrolling, only fill completely blank pages with a lightweight low-res preview.
+                if (slot.Image.Source is null)
+                {
+                    var previewWidthPx = Math.Min(LowResScrollPreviewWidthPx, baseTargetWidthPx);
+                    _ = RenderSlotAsync(vm, slot, previewWidthPx, theme, palette, rotation, crop, hideAnnots, epoch, computeLuminanceGrid: false);
+                }
                 continue;
             }
 
-            _ = RenderSlotAsync(vm, slot, targetWidthPx, theme, palette, rotation, crop, hideAnnots, epoch);
+            if (slot.Image.Source is null ||
+                Math.Abs(slot.LastRenderedWidth - baseTargetWidthPx) > ViewportPageCache.RenderWidthTolerancePx ||
+                ShouldForceVisualRefresh(slot, theme, rotation))
+            {
+                var needLuminance = slot.LuminanceGrid is null || slot.LastRenderedTheme != theme || slot.LastRenderedRotation != rotation;
+                _ = RenderSlotAsync(vm, slot, baseTargetWidthPx, theme, palette, rotation, crop, hideAnnots, epoch, needLuminance);
+            }
+
+            if (useClippedRegion && idx >= first && idx <= last)
+            {
+                _ = RenderSlotRegionIfNeededAsync(vm, slot, fullUnboundedWidthPx, theme, palette, rotation, hideAnnots, epoch, force: forceRerender);
+            }
         }
     }
 
@@ -3671,6 +3760,210 @@ public sealed partial class PdfViewportControl : UserControl
         }
     }
 
+    private static bool ShouldForceVisualRefresh(PageSlot slot, ReadingTheme theme, int rotation) =>
+        slot.LastRenderedWidth == 0 ||
+        slot.LastRenderedTheme != theme ||
+        slot.LastRenderedRotation != rotation;
+
+    private void OnCachePageEvicted(int pageIdx)
+    {
+        if (DispatcherQueue.HasThreadAccess)
+        {
+            ClearSlotImage(pageIdx);
+            return;
+        }
+        DispatcherQueue.TryEnqueue(() => ClearSlotImage(pageIdx));
+    }
+
+    private void ClearSlotImage(int pageIdx)
+    {
+        if ((uint)pageIdx >= (uint)_slots.Count) return;
+        var slot = _slots[pageIdx];
+        slot.Image.Source = null;
+        slot.RegionImage.Source = null;
+        slot.LastRenderedWidth = 0;
+        slot.LastRegionFullWidthPx = 0;
+    }
+
+    private Task RefreshZoomedRegionsAsync()
+    {
+        var vm = _viewModel;
+        if (vm is null || _slots.Count == 0 || vm.LayoutMode == PageLayoutMode.Reflow || vm.CropMargins)
+            return Task.CompletedTask;
+        if (PowerEfficiencyService.CurrentMode == AppPowerMode.Suspended)
+            return Task.CompletedTask;
+
+        var zoom = ViewportScroll.ZoomFactor;
+        if (zoom <= 1.25f) return Task.CompletedTask;
+
+        var scale = DisplayScaleHelper.GetScaleForElement(this);
+        var (first, last) = GetVisiblePageRange();
+        if (last < first) return Task.CompletedTask;
+
+        var epoch = Interlocked.Read(ref _renderEpoch);
+        var theme = vm.ReadingTheme;
+        var palette = vm.CustomColorPalette;
+        var rotation = vm.RotationSteps;
+        var hideAnnots = vm.HideAnnotations || vm.RenderWithoutPdfAnnotations;
+
+        for (var idx = first; idx <= last; idx++)
+        {
+            var slot = _slots[idx];
+            var fullUnboundedWidthPx = DisplayScaleMath.ComputePdfRenderWidthPx(
+                slot.LogicalWidth,
+                zoom,
+                scale,
+                minWidthPx: 240,
+                maxWidthPx: 16384);
+            if (fullUnboundedWidthPx <= RegionRenderMinFullWidthPx) continue;
+            _ = RenderSlotRegionIfNeededAsync(vm, slot, fullUnboundedWidthPx, theme, palette, rotation, hideAnnots, epoch, force: false);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private PdfNormalizedRect? ComputeVisibleSlotNormalizedRect(PageSlot slot, out PdfNormalizedRect paddedRect)
+    {
+        paddedRect = default;
+        var vw = ViewportScroll.ViewportWidth;
+        var vh = ViewportScroll.ViewportHeight;
+        if (vw <= 10 || vh <= 10 || slot.LogicalWidth <= 10 || slot.LogicalHeight <= 10)
+            return null;
+
+        Rect slotInViewport;
+        try
+        {
+            var tl = slot.Grid.TransformToVisual(ViewportScroll).TransformPoint(new Point(0, 0));
+            var br = slot.Grid.TransformToVisual(ViewportScroll).TransformPoint(new Point(slot.LogicalWidth, slot.LogicalHeight));
+            slotInViewport = new Rect(tl, br);
+        }
+        catch
+        {
+            return null;
+        }
+
+        if (slotInViewport.Width <= 1 || slotInViewport.Height <= 1)
+            return null;
+
+        var ix0 = Math.Max(0, slotInViewport.Left);
+        var iy0 = Math.Max(0, slotInViewport.Top);
+        var ix1 = Math.Min(vw, slotInViewport.Right);
+        var iy1 = Math.Min(vh, slotInViewport.Bottom);
+        if (ix1 <= ix0 || iy1 <= iy0)
+            return null;
+
+        var vx = Math.Clamp((ix0 - slotInViewport.Left) / slotInViewport.Width, 0.0, 1.0);
+        var vy = Math.Clamp((iy0 - slotInViewport.Top) / slotInViewport.Height, 0.0, 1.0);
+        var vwN = Math.Clamp((ix1 - ix0) / slotInViewport.Width, 0.0, 1.0 - vx);
+        var vhN = Math.Clamp((iy1 - iy0) / slotInViewport.Height, 0.0, 1.0 - vy);
+
+        var padX = Math.Max(0.06, vwN * 0.22);
+        var padY = Math.Max(0.06, vhN * 0.22);
+        var px0 = Math.Clamp(vx - padX, 0.0, 1.0);
+        var py0 = Math.Clamp(vy - padY, 0.0, 1.0);
+        var px1 = Math.Clamp(vx + vwN + padX, 0.0, 1.0);
+        var py1 = Math.Clamp(vy + vhN + padY, 0.0, 1.0);
+
+        paddedRect = new PdfNormalizedRect(px0, py0, Math.Max(0.02, px1 - px0), Math.Max(0.02, py1 - py0));
+        return new PdfNormalizedRect(vx, vy, Math.Max(0.01, vwN), Math.Max(0.01, vhN));
+    }
+
+    private static bool RectContainsRect(PdfNormalizedRect outer, PdfNormalizedRect inner) =>
+        inner.X >= outer.X - 0.002 &&
+        inner.Y >= outer.Y - 0.002 &&
+        inner.X + inner.Width <= outer.X + outer.Width + 0.002 &&
+        inner.Y + inner.Height <= outer.Y + outer.Height + 0.002;
+
+    private async Task RenderSlotRegionIfNeededAsync(
+        DocumentTabViewModel vm,
+        PageSlot slot,
+        int fullWidthPx,
+        ReadingTheme theme,
+        ReadingColorPalette palette,
+        int rotation,
+        bool hideAnnotations,
+        long epoch,
+        bool force)
+    {
+        var visibleOpt = ComputeVisibleSlotNormalizedRect(slot, out var paddedRect);
+        if (visibleOpt is not PdfNormalizedRect visibleRect) return;
+
+        var quantizedFullW = ((fullWidthPx + 64) / 128) * 128;
+        if (!force &&
+            slot.RegionImage.Source is not null &&
+            slot.LastRegionTheme == theme &&
+            slot.LastRegionRotation == rotation &&
+            Math.Abs(slot.LastRegionFullWidthPx - quantizedFullW) <= ViewportPageCache.RenderWidthTolerancePx &&
+            RectContainsRect(slot.LastRegionRect, visibleRect))
+        {
+            return;
+        }
+
+        var entered = false;
+        try
+        {
+            if (PowerEfficiencyService.CurrentMode == AppPowerMode.Suspended)
+                return;
+
+            await _renderThrottle.WaitAsync();
+            entered = true;
+
+            if (_viewModel != vm ||
+                PowerEfficiencyService.CurrentMode == AppPowerMode.Suspended ||
+                epoch < Interlocked.Read(ref _renderEpoch) - 1)
+                return;
+
+            var maxRegionW = PowerEfficiencyService.ActiveMaxRenderWidthPx;
+            var maxRegionMp = Math.Min(6.0, PowerEfficiencyService.ActiveMaxRenderMegapixels);
+            using var bmp = await vm.Session.RenderPageRegionAsync(
+                slot.PageIndex,
+                quantizedFullW,
+                paddedRect,
+                theme,
+                rotation,
+                default,
+                palette,
+                hideAnnotations,
+                maxRegionW,
+                maxRegionMp);
+
+            if (bmp.IsDisposed || _viewModel != vm) return;
+
+            var wb = new WriteableBitmap(bmp.PixelWidth, bmp.PixelHeight);
+            bool copied;
+            using (var pixelStream = wb.PixelBuffer.AsStream())
+            {
+                copied = bmp.TryCopyPixelsTo(pixelStream);
+            }
+            if (!copied) return;
+            wb.Invalidate();
+
+            if (_viewModel == vm && epoch >= slot.LastRegionEpoch)
+            {
+                slot.RegionImage.Source = wb;
+                slot.RegionImage.Margin = new Thickness(
+                    paddedRect.X * slot.LogicalWidth,
+                    paddedRect.Y * slot.LogicalHeight,
+                    0, 0);
+                slot.RegionImage.Width = paddedRect.Width * slot.LogicalWidth;
+                slot.RegionImage.Height = paddedRect.Height * slot.LogicalHeight;
+                slot.LastRegionRect = paddedRect;
+                slot.LastRegionFullWidthPx = quantizedFullW;
+                slot.LastRegionTheme = theme;
+                slot.LastRegionRotation = rotation;
+                slot.LastRegionEpoch = epoch;
+            }
+        }
+        catch
+        {
+        }
+        finally
+        {
+            if (entered)
+                _renderThrottle.Release();
+        }
+    }
+
     private async Task RenderSlotAsync(
         DocumentTabViewModel vm,
         PageSlot slot,
@@ -3681,10 +3974,10 @@ public sealed partial class PdfViewportControl : UserControl
         bool cropMargins,
         bool hideAnnotations,
         long epoch,
+        bool computeLuminanceGrid,
         bool isOomRetry = false)
     {
         var entered = false;
-        byte[]? pooledCopy = null;
         try
         {
             if (PowerEfficiencyService.CurrentMode == AppPowerMode.Suspended)
@@ -3698,45 +3991,47 @@ public sealed partial class PdfViewportControl : UserControl
                 epoch < Interlocked.Read(ref _renderEpoch) - 2)
                 return;
 
-            var bmp = await vm.Cache.GetOrRenderAsync(slot.PageIndex, targetWidthPx, theme, rotation, default, palette, cropMargins, hideAnnotations);
+            var bmp = await vm.Cache.GetOrRenderAsync(
+                slot.PageIndex,
+                targetWidthPx,
+                theme,
+                rotation,
+                default,
+                palette,
+                cropMargins,
+                hideAnnotations,
+                computeLuminanceGrid);
             if (bmp is null || bmp.IsDisposed || _viewModel != vm) return;
 
             var (first, last) = GetVisiblePageRange();
-            var keepMargin = Math.Max(1, PowerEfficiencyService.ActivePrefetchMargin);
+            var keepMargin = ViewportScroll.ZoomFactor > 1.25f ? 0 : Math.Max(0, PowerEfficiencyService.ActivePrefetchMargin);
             if (slot.PageIndex < first - keepMargin || slot.PageIndex > last + keepMargin)
                 return;
 
-            // Safely snapshot bitmap metadata and bytes into a pooled buffer so concurrent cache eviction cannot race PixelBuffer copy
-            int pxW, pxH, byteLen;
-            PageLuminanceGrid? lumGrid = null;
-            try
-            {
-                pxW = bmp.PixelWidth;
-                pxH = bmp.PixelHeight;
-                lumGrid = bmp.LuminanceGrid;
-                var pixels = bmp.Pixels;
-                byteLen = pixels.Length;
-                pooledCopy = ArrayPool<byte>.Shared.Rent(byteLen);
-                pixels.CopyTo(pooledCopy.AsSpan(0, byteLen));
-            }
-            catch (ObjectDisposedException)
-            {
-                return;
-            }
+            var pxW = bmp.PixelWidth;
+            var pxH = bmp.PixelHeight;
+            var lumGrid = bmp.LuminanceGrid;
 
             var wb = new WriteableBitmap(pxW, pxH);
+            bool copied;
             using (var pixelStream = wb.PixelBuffer.AsStream())
             {
-                pixelStream.Write(pooledCopy, 0, byteLen);
+                copied = bmp.TryCopyPixelsTo(pixelStream);
             }
+            if (!copied)
+                return;
+
             wb.Invalidate();
 
             if (_viewModel == vm && (epoch >= slot.LastEpoch || slot.Image.Source is null))
             {
                 slot.Image.Source = wb;
                 slot.LastRenderedWidth = pxW;
+                slot.LastRenderedTheme = theme;
+                slot.LastRenderedRotation = rotation;
                 slot.LastEpoch = epoch;
-                slot.LuminanceGrid = lumGrid;
+                if (lumGrid is not null)
+                    slot.LuminanceGrid = lumGrid;
                 UpdateOverlayScrollbarContrast();
             }
         }
@@ -3744,7 +4039,7 @@ public sealed partial class PdfViewportControl : UserControl
         {
             if (!isOomRetry && targetWidthPx > 640)
             {
-                _ = RenderSlotAsync(vm, slot, Math.Max(480, targetWidthPx / 2), theme, palette, rotation, cropMargins, hideAnnotations, epoch, isOomRetry: true);
+                _ = RenderSlotAsync(vm, slot, Math.Max(480, targetWidthPx / 2), theme, palette, rotation, cropMargins, hideAnnotations, epoch, computeLuminanceGrid, isOomRetry: true);
             }
         }
         catch
@@ -3752,8 +4047,6 @@ public sealed partial class PdfViewportControl : UserControl
         }
         finally
         {
-            if (pooledCopy is not null)
-                ArrayPool<byte>.Shared.Return(pooledCopy);
             if (entered)
                 _renderThrottle.Release();
         }
@@ -3870,6 +4163,7 @@ public sealed partial class PdfViewportControl : UserControl
         Border paperBorder,
         Grid grid,
         Image image,
+        Image regionImage,
         Canvas highlights,
         Canvas interactive,
         Canvas preview)
@@ -3883,12 +4177,20 @@ public sealed partial class PdfViewportControl : UserControl
         public Border PaperBorder { get; } = paperBorder;
         public Grid Grid { get; } = grid;
         public Image Image { get; } = image;
+        public Image RegionImage { get; } = regionImage;
         public Canvas Highlights { get; } = highlights;
         public Canvas Interactive { get; } = interactive;
         public Canvas Preview { get; } = preview;
         public bool InteractivePopulated { get; set; }
         public int LastRenderedWidth { get; set; }
+        public ReadingTheme LastRenderedTheme { get; set; } = ReadingTheme.Light;
+        public int LastRenderedRotation { get; set; }
         public long LastEpoch { get; set; }
+        public PdfNormalizedRect LastRegionRect { get; set; }
+        public int LastRegionFullWidthPx { get; set; }
+        public ReadingTheme LastRegionTheme { get; set; } = ReadingTheme.Light;
+        public int LastRegionRotation { get; set; }
+        public long LastRegionEpoch { get; set; }
         public PageLuminanceGrid? LuminanceGrid { get; set; }
     }
 

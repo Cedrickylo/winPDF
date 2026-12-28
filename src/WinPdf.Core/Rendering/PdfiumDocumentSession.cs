@@ -10,7 +10,7 @@ namespace WinPdf.Core.Rendering;
 /// Thread-safe PDFium document session for rendering, text extraction, search, bookmarks, and reading existing annotations.
 /// Releases native handles deterministically on disposal.
 /// </summary>
-public sealed class PdfiumDocumentSession : IDisposable
+public sealed class PdfiumDocumentSession : IPdfDocumentSession
 {
     private IntPtr _docHandle;
     private GCHandle _pinnedMemHandle;
@@ -35,6 +35,17 @@ public sealed class PdfiumDocumentSession : IDisposable
     public int PageCount => Pages.Count;
     public bool IsPasswordProtected { get; }
     public bool HoldsFileHandle => !_pinnedMemHandle.IsAllocated;
+    public bool IsIsolated => false;
+    public int? WorkerProcessId => null;
+
+    public event Action<string>? Crashed
+    {
+        add { }
+        remove { }
+    }
+
+    public void SetBackgroundPriority(bool background) { }
+    public void TrimWorkingSet() { }
 
     private const long MaxMemoryLoadBytes = 4L * 1024 * 1024;
 
@@ -206,12 +217,12 @@ public sealed class PdfiumDocumentSession : IDisposable
             targetWidthPx,
             minDimPx: 32,
             maxWidthPx: maxWidthPx,
-            maxHeightPx: maxWidthPx == 3200 ? 4800 : Math.Max(2400, (int)(maxWidthPx * 1.5)),
+            maxHeightPx: Math.Max(2400, (int)(maxWidthPx * 1.5)),
             maxMegapixels: maxMegapixels);
         var stride = widthPx * 4;
         var byteLength = stride * heightPx;
 
-        var buffer = ArrayPool<byte>.Shared.Rent(byteLength);
+        var buffer = BitmapBufferPool.Rent(byteLength, out var isPooled);
         try
         {
             ct.ThrowIfCancellationRequested();
@@ -270,11 +281,12 @@ public sealed class PdfiumDocumentSession : IDisposable
 
             if (cropMargins)
             {
-                var cropped = CropWhitespaceBgra(buffer, widthPx, heightPx, out var cropW, out var cropH, out var cropByteLen);
+                var cropped = CropWhitespaceBgra(buffer, widthPx, heightPx, out var cropW, out var cropH, out var cropByteLen, out var croppedIsPooled);
                 if (cropped is not null)
                 {
-                    ArrayPool<byte>.Shared.Return(buffer);
+                    BitmapBufferPool.Return(buffer, isPooled);
                     buffer = cropped;
+                    isPooled = croppedIsPooled;
                     widthPx = cropW;
                     heightPx = cropH;
                     byteLength = cropByteLen;
@@ -289,24 +301,195 @@ public sealed class PdfiumDocumentSession : IDisposable
             var lumGrid = computeLuminanceGrid
                 ? PageLuminanceGrid.FromBgra(buffer.AsSpan(0, byteLength), widthPx, heightPx)
                 : null;
-            return new RenderedPageBitmap(pageIndex, widthPx, heightPx, theme, palette, normRot, cropMargins, buffer, byteLength, hideAnnotations, lumGrid);
+            return new RenderedPageBitmap(pageIndex, widthPx, heightPx, theme, palette, normRot, cropMargins, buffer, byteLength, hideAnnotations, lumGrid, isPooled);
         }
         catch
         {
-            ArrayPool<byte>.Shared.Return(buffer);
+            BitmapBufferPool.Return(buffer, isPooled);
+            throw;
+        }
+    }
+
+    public Task<RenderedPageBitmap> RenderPageRegionAsync(
+        int pageIndex,
+        int fullPageWidthPx,
+        PdfNormalizedRect region,
+        ReadingTheme theme = ReadingTheme.Light,
+        int rotationSteps = 0,
+        CancellationToken ct = default,
+        ReadingColorPalette? customPalette = null,
+        bool hideAnnotations = false,
+        int maxRegionWidthPx = 2560,
+        double maxRegionMegapixels = 6.0)
+    {
+        return Task.Run(() => RenderPageRegion(
+            pageIndex,
+            fullPageWidthPx,
+            region,
+            theme,
+            rotationSteps,
+            ct,
+            customPalette,
+            hideAnnotations,
+            maxRegionWidthPx,
+            maxRegionMegapixels), ct);
+    }
+
+    public unsafe RenderedPageBitmap RenderPageRegion(
+        int pageIndex,
+        int fullPageWidthPx,
+        PdfNormalizedRect region,
+        ReadingTheme theme = ReadingTheme.Light,
+        int rotationSteps = 0,
+        CancellationToken ct = default,
+        ReadingColorPalette? customPalette = null,
+        bool hideAnnotations = false,
+        int maxRegionWidthPx = 2560,
+        double maxRegionMegapixels = 6.0)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if ((uint)pageIndex >= (uint)Pages.Count)
+            throw new ArgumentOutOfRangeException(nameof(pageIndex));
+
+        ct.ThrowIfCancellationRequested();
+
+        var palette = customPalette ?? ReadingColorPalette.DefaultCustom;
+        var normRot = ((rotationSteps % 4) + 4) % 4;
+        var pageInfo = Pages[pageIndex];
+        var rotated = (normRot & 1) == 1;
+        var logicalW = Math.Max(1.0, rotated ? pageInfo.HeightPoints : pageInfo.WidthPoints);
+        var logicalH = Math.Max(1.0, rotated ? pageInfo.WidthPoints : pageInfo.HeightPoints);
+
+        var fullW = Math.Clamp(fullPageWidthPx, 64, 16384);
+        var fullH = Math.Max(64, (int)Math.Round(fullW * (logicalH / logicalW)));
+
+        var rx = Math.Clamp(region.X, 0.0, 0.999);
+        var ry = Math.Clamp(region.Y, 0.0, 0.999);
+        var rw = Math.Clamp(region.Width, 0.001, 1.0 - rx);
+        var rh = Math.Clamp(region.Height, 0.001, 1.0 - ry);
+
+        var clipX = Math.Clamp((int)Math.Floor(rx * fullW), 0, Math.Max(0, fullW - 1));
+        var clipY = Math.Clamp((int)Math.Floor(ry * fullH), 0, Math.Max(0, fullH - 1));
+        var clipW = Math.Clamp((int)Math.Ceiling(rw * fullW), 1, fullW - clipX);
+        var clipH = Math.Clamp((int)Math.Ceiling(rh * fullH), 1, fullH - clipY);
+
+        // Downscale uniformly if the requested clip region itself exceeds our bounded edge/megapixel budget.
+        double scale = 1.0;
+        if (clipW > maxRegionWidthPx)
+            scale = Math.Min(scale, maxRegionWidthPx / (double)clipW);
+        var maxRegionHeightPx = Math.Max(1024, (int)(maxRegionWidthPx * 1.5));
+        if (clipH * scale > maxRegionHeightPx)
+            scale = Math.Min(scale, maxRegionHeightPx / (double)clipH);
+        var maxPixels = Math.Max(100_000.0, maxRegionMegapixels * 1_000_000.0);
+        var scaledPixels = (clipW * scale) * (clipH * scale);
+        if (scaledPixels > maxPixels)
+            scale *= Math.Sqrt(maxPixels / scaledPixels);
+
+        if (scale < 0.999)
+        {
+            fullW = Math.Max(64, (int)Math.Round(fullW * scale));
+            fullH = Math.Max(64, (int)Math.Round(fullH * scale));
+            clipX = Math.Clamp((int)Math.Floor(rx * fullW), 0, Math.Max(0, fullW - 1));
+            clipY = Math.Clamp((int)Math.Floor(ry * fullH), 0, Math.Max(0, fullH - 1));
+            clipW = Math.Clamp((int)Math.Ceiling(rw * fullW), 1, fullW - clipX);
+            clipH = Math.Clamp((int)Math.Ceiling(rh * fullH), 1, fullH - clipY);
+        }
+
+        var stride = clipW * 4;
+        var byteLength = stride * clipH;
+        var buffer = BitmapBufferPool.Rent(byteLength, out var isPooled);
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+
+            lock (PdfiumNative.SyncRoot)
+            {
+                ObjectDisposedException.ThrowIf(_disposed || _docHandle == IntPtr.Zero, this);
+
+                var page = PdfiumNative.FPDF_LoadPage(_docHandle, pageIndex);
+                if (page == IntPtr.Zero)
+                    throw new InvalidOperationException($"Failed to load PDF page {pageIndex + 1}.");
+
+                try
+                {
+                    fixed (byte* ptr = buffer)
+                    {
+                        var bmp = PdfiumNative.FPDFBitmap_CreateEx(
+                            clipW,
+                            clipH,
+                            PdfiumNative.FPDFBitmap_BGRA,
+                            ptr,
+                            stride);
+
+                        if (bmp == IntPtr.Zero)
+                            throw new OutOfMemoryException($"Failed to allocate PDFium region bitmap {clipW}x{clipH}.");
+
+                        try
+                        {
+                            PdfiumNative.FPDFBitmap_FillRect(bmp, 0, 0, clipW, clipH, 0xFFFFFFFF);
+                            var renderFlags = hideAnnotations
+                                ? PdfiumNative.FPDF_LCD_TEXT
+                                : (PdfiumNative.FPDF_ANNOT | PdfiumNative.FPDF_LCD_TEXT);
+                            PdfiumNative.FPDF_RenderPageBitmap(
+                                bmp,
+                                page,
+                                -clipX,
+                                -clipY,
+                                fullW,
+                                fullH,
+                                normRot,
+                                renderFlags);
+                        }
+                        finally
+                        {
+                            PdfiumNative.FPDFBitmap_Destroy(bmp);
+                        }
+                    }
+                }
+                finally
+                {
+                    PdfiumNative.FPDF_ClosePage(page);
+                }
+            }
+
+            ct.ThrowIfCancellationRequested();
+
+            if (theme != ReadingTheme.Light)
+            {
+                ApplyReadingTheme(buffer.AsSpan(0, byteLength), theme, palette);
+            }
+
+            return new RenderedPageBitmap(
+                pageIndex,
+                clipW,
+                clipH,
+                theme,
+                palette,
+                normRot,
+                cropMargins: false,
+                buffer,
+                byteLength,
+                hideAnnotations,
+                luminanceGrid: null,
+                isPooled: isPooled);
+        }
+        catch
+        {
+            BitmapBufferPool.Return(buffer, isPooled);
             throw;
         }
     }
 
     /// <summary>
-    /// Detects the tight non-white content bounding box and returns a cropped pooled BGRA buffer with small padding.
+    /// Detects the tight non-white content bounding box and returns a cropped BGRA buffer with small padding.
     /// Returns null if the page is blank or already tight.
     /// </summary>
-    private static byte[]? CropWhitespaceBgra(byte[] src, int w, int h, out int outW, out int outH, out int outByteLen)
+    private static byte[]? CropWhitespaceBgra(byte[] src, int w, int h, out int outW, out int outH, out int outByteLen, out bool outIsPooled)
     {
         outW = w;
         outH = h;
         outByteLen = w * h * 4;
+        outIsPooled = false;
 
         int minX = w, minY = h, maxX = -1, maxY = -1;
         var stride = w * 4;
@@ -345,7 +528,7 @@ public sealed class PdfiumDocumentSession : IDisposable
 
         var dstStride = cw * 4;
         var dstLen = dstStride * ch;
-        var dst = ArrayPool<byte>.Shared.Rent(dstLen);
+        var dst = BitmapBufferPool.Rent(dstLen, out outIsPooled);
         for (var row = 0; row < ch; row++)
         {
             Buffer.BlockCopy(src, (minY + row) * stride + minX * 4, dst, row * dstStride, dstStride);

@@ -403,6 +403,8 @@ public sealed partial class DocumentTabView : UserControl
         _vm.WokeUp += OnViewModelWokeUp;
         _vm.WakeFailed -= OnViewModelWakeFailed;
         _vm.WakeFailed += OnViewModelWakeFailed;
+        _vm.SessionCrashed -= OnViewModelSessionCrashed;
+        _vm.SessionCrashed += OnViewModelSessionCrashed;
     }
 
     private void OnViewModelSleeping()
@@ -436,6 +438,37 @@ public sealed partial class DocumentTabView : UserControl
                     XamlRoot = this.XamlRoot
                 };
                 await dlg.ShowAsync();
+            }
+            catch { }
+        });
+    }
+
+    private void OnViewModelSessionCrashed(string reason)
+    {
+        if (_vm is null) return;
+        _ = DispatcherQueue.TryEnqueue(async () =>
+        {
+            if (_vm is null) return;
+            _thumbRefreshTimer.Stop();
+            _vm.SavedScrollState = Viewport.CaptureScrollState();
+            Viewport.ReleaseAllBitmaps();
+
+            try
+            {
+                var dlg = new ContentDialog
+                {
+                    Title = "This tab stopped unexpectedly",
+                    Content = $"The isolated PDF worker for '{_vm.DisplayTitle}' crashed ({reason}). The rest of WinPDF is unaffected.",
+                    PrimaryButtonText = "Reload tab",
+                    CloseButtonText = "Close later",
+                    DefaultButton = ContentDialogButton.Primary,
+                    XamlRoot = this.XamlRoot
+                };
+                var result = await dlg.ShowAsync();
+                if (result == ContentDialogResult.Primary)
+                {
+                    await _vm.ReloadAfterCrashAsync();
+                }
             }
             catch { }
         });
@@ -485,6 +518,7 @@ public sealed partial class DocumentTabView : UserControl
             _vm.Sleeping -= OnViewModelSleeping;
             _vm.WokeUp -= OnViewModelWokeUp;
             _vm.WakeFailed -= OnViewModelWakeFailed;
+            _vm.SessionCrashed -= OnViewModelSessionCrashed;
             _vm.PropertyChanged -= OnViewModelPropertyChanged;
             _vm.SavedSuccessfully -= OnViewModelSavedSuccessfully;
             _vm.FormFieldsLoaded -= OnViewModelFormFieldsLoaded;

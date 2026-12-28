@@ -41,7 +41,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
     private const int MaxDocumentUndoDepth = 15;
 
     public DocumentTabViewModel(
-        PdfiumDocumentSession session,
+        IPdfDocumentSession session,
         bool isUnsavedDraft = false,
         string? displayTitle = null,
         string? documentPassword = null,
@@ -51,6 +51,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         bool hasBakedDocumentEdits = false)
     {
         Session = session;
+        AttachCrashHandler(session);
         Cache = new ViewportPageCache(
             session,
             prefetchMargin: Services.PowerEfficiencyService.ActivePrefetchMargin,
@@ -121,7 +122,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
     public bool HasBakedDocumentEdits { get; private set; }
     public bool DiscardRecoveryOnDispose { get; set; }
 
-    public PdfiumDocumentSession Session { get; private set; }
+    public IPdfDocumentSession Session { get; private set; }
     public ViewportPageCache Cache { get; private set; }
     public AnnotationStore AnnotationsStore { get; } = new();
     public string? DocumentPassword { get; private set; }
@@ -805,7 +806,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         await transformAsync(stageIn, nextCache);
         _tempCacheFiles.Add(nextCache);
 
-        var newSession = await PdfiumDocumentSession.OpenAsync(nextCache, DocumentPassword);
+        var newSession = await PdfDocumentSessionFactory.OpenAsync(nextCache, DocumentPassword);
         var oldCache = Cache;
         var oldSession = Session;
 
@@ -885,7 +886,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
 
     private async Task SwapSessionFromSnapshotAsync(string snapshotPath)
     {
-        var newSession = await PdfiumDocumentSession.OpenAsync(snapshotPath, DocumentPassword);
+        var newSession = await PdfDocumentSessionFactory.OpenAsync(snapshotPath, DocumentPassword);
         var oldCache = Cache;
         var oldSession = Session;
 
@@ -1141,7 +1142,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
             {
                 try
                 {
-                    var recoveredSession = await PdfiumDocumentSession.OpenAsync(sourcePath, DocumentPassword);
+                    var recoveredSession = await PdfDocumentSessionFactory.OpenAsync(sourcePath, DocumentPassword);
                     Session = recoveredSession;
                     Cache = new ViewportPageCache(recoveredSession, prefetchMargin: 2);
                     LayoutOptionsChanged?.Invoke();
@@ -1155,7 +1156,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
 
         if (!flatten)
         {
-            var newSession = await PdfiumDocumentSession.OpenAsync(destinationPath, DocumentPassword, ct);
+            var newSession = await PdfDocumentSessionFactory.OpenAsync(destinationPath, DocumentPassword, ct);
             var oldCache = Cache;
             var oldSession = Session;
 
@@ -1231,8 +1232,9 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         }
         else if (releasedForMove && !_disposed && File.Exists(sourcePath))
         {
-            var reopened = await PdfiumDocumentSession.OpenAsync(sourcePath, DocumentPassword, ct);
+            var reopened = await PdfDocumentSessionFactory.OpenAsync(sourcePath, DocumentPassword, ct);
             Session = reopened;
+            AttachCrashHandler(reopened);
             Cache = new ViewportPageCache(reopened, prefetchMargin: 2);
             DocumentReloadedPreservingView?.Invoke();
         }
@@ -1713,6 +1715,79 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
     public event Action? Sleeping;
     public event Action? WokeUp;
     public event Action<string>? WakeFailed;
+    public event Action<string>? SessionCrashed;
+    private int _crashReloadAttempts;
+    private const int MaxCrashReloadAttempts = 3;
+
+    private void AttachCrashHandler(IPdfDocumentSession session)
+    {
+        session.Crashed += OnBackingSessionCrashed;
+    }
+
+    private void DetachCrashHandler(IPdfDocumentSession session)
+    {
+        session.Crashed -= OnBackingSessionCrashed;
+    }
+
+    private void OnBackingSessionCrashed(string reason)
+    {
+        if (_disposed || IsSleeping) return;
+        SessionCrashed?.Invoke(reason);
+    }
+
+    public async Task<bool> ReloadAfterCrashAsync(CancellationToken ct = default)
+    {
+        if (_disposed) return false;
+        if (_crashReloadAttempts >= MaxCrashReloadAttempts)
+        {
+            WakeFailed?.Invoke($"'{DisplayTitle}' crashed repeatedly. Please close and reopen this tab.");
+            return false;
+        }
+
+        _crashReloadAttempts++;
+        var sourcePath = ActiveFilePath;
+        if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
+        {
+            WakeFailed?.Invoke($"Could not reload '{DisplayTitle}' because the file was moved or deleted.");
+            return false;
+        }
+
+        try
+        {
+            var oldSession = Session;
+            DetachCrashHandler(oldSession);
+            Cache.Dispose();
+            oldSession.Dispose();
+
+            var reopened = await PdfDocumentSessionFactory.OpenAsync(sourcePath, DocumentPassword, ct);
+            if (_disposed)
+            {
+                reopened.Dispose();
+                return false;
+            }
+
+            Session = reopened;
+            AttachCrashHandler(reopened);
+            Cache = new ViewportPageCache(
+                reopened,
+                prefetchMargin: Services.PowerEfficiencyService.ActivePrefetchMargin,
+                maxCacheBytes: Services.PowerEfficiencyService.ActiveCacheBudgetBytes)
+            {
+                MaxRenderWidthPx = Services.PowerEfficiencyService.ActiveMaxRenderWidthPx,
+                MaxRenderMegapixels = Services.PowerEfficiencyService.ActiveMaxRenderMegapixels
+            };
+            IsSleeping = false;
+            LastActiveUtc = DateTimeOffset.UtcNow;
+            UpdateHeader();
+            WokeUp?.Invoke();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            WakeFailed?.Invoke($"Could not reload '{DisplayTitle}': {ex.Message}");
+            return false;
+        }
+    }
 
     public void ApplyPowerBudget()
     {
@@ -1740,6 +1815,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         CancelAndDisposeCts(ref _searchCts);
         IsSearching = false;
         Sleeping?.Invoke();
+        DetachCrashHandler(Session);
         Cache.Dispose();
         Session.Dispose();
         IsSleeping = true;
@@ -1761,7 +1837,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
 
         try
         {
-            var reopened = await PdfiumDocumentSession.OpenAsync(sourcePath, DocumentPassword, ct);
+            var reopened = await PdfDocumentSessionFactory.OpenAsync(sourcePath, DocumentPassword, ct);
             if (_disposed)
             {
                 reopened.Dispose();
@@ -1769,6 +1845,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
             }
 
             Session = reopened;
+            AttachCrashHandler(reopened);
             Cache = new ViewportPageCache(
                 reopened,
                 prefetchMargin: Services.PowerEfficiencyService.ActivePrefetchMargin,

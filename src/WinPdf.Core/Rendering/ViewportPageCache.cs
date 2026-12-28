@@ -9,11 +9,11 @@ namespace WinPdf.Core.Rendering;
 /// </summary>
 public sealed class ViewportPageCache : IDisposable
 {
-    public const int RenderWidthTolerancePx = 48;
-    public const long DefaultMaxCacheBytes = 96L * 1024 * 1024;
-    public const long EfficiencyMaxCacheBytes = 32L * 1024 * 1024;
+    public const int RenderWidthTolerancePx = 128;
+    public const long DefaultMaxCacheBytes = 64L * 1024 * 1024;
+    public const long EfficiencyMaxCacheBytes = 24L * 1024 * 1024;
 
-    private readonly PdfiumDocumentSession _session;
+    private readonly IPdfDocumentSession _session;
     private readonly Lock _gate = new();
     private readonly Dictionary<int, CacheEntry> _cached = [];
     private readonly Dictionary<int, CancellationTokenSource> _inFlight = [];
@@ -32,7 +32,7 @@ public sealed class ViewportPageCache : IDisposable
     }
 
     public ViewportPageCache(
-        PdfiumDocumentSession session,
+        IPdfDocumentSession session,
         int prefetchMargin = 1,
         long maxCacheBytes = DefaultMaxCacheBytes)
     {
@@ -47,21 +47,25 @@ public sealed class ViewportPageCache : IDisposable
         set { lock (_gate) _prefetchMargin = Math.Max(0, value); }
     }
 
+    public event Action<int>? PageEvicted;
+
     public long MaxCacheBytes
     {
         get { lock (_gate) return _maxCacheBytes; }
         set
         {
+            List<int>? evicted = null;
             lock (_gate)
             {
                 _maxCacheBytes = Math.Max(0, value);
-                EnforceByteBudgetLocked(_lastFirstVisible, _lastLastVisible, null);
+                EnforceByteBudgetLocked(_lastFirstVisible, _lastLastVisible, evicted = []);
             }
+            NotifyEvicted(evicted);
         }
     }
 
-    public int MaxRenderWidthPx { get; set; } = 3200;
-    public double MaxRenderMegapixels { get; set; } = 12.0;
+    public int MaxRenderWidthPx { get; set; } = 2560;
+    public double MaxRenderMegapixels { get; set; } = 8.0;
 
     public int CachedPageCount
     {
@@ -162,7 +166,8 @@ public sealed class ViewportPageCache : IDisposable
         CancellationToken externalCt = default,
         ReadingColorPalette? customPalette = null,
         bool cropMargins = false,
-        bool hideAnnotations = false)
+        bool hideAnnotations = false,
+        bool computeLuminanceGrid = true)
     {
         var palette = customPalette ?? ReadingColorPalette.DefaultCustom;
         if (TryGetCached(pageIndex, targetWidthPx, theme, rotationSteps, palette, cropMargins, hideAnnotations, out var hit))
@@ -205,11 +210,12 @@ public sealed class ViewportPageCache : IDisposable
                     palette,
                     cropMargins,
                     hideAnnotations,
-                    computeLuminanceGrid: true,
+                    computeLuminanceGrid: computeLuminanceGrid,
                     maxWidthPx: maxWidthPx,
                     maxMegapixels: maxMegapixels)
                 .ConfigureAwait(false);
 
+            List<int>? evicted = null;
             lock (_gate)
             {
                 if (_disposed || linkedToken.IsCancellationRequested)
@@ -226,15 +232,17 @@ public sealed class ViewportPageCache : IDisposable
 
                 _cached[pageIndex] = new CacheEntry(rendered, ++_accessTick);
                 _cachedBytes += rendered.ByteLength;
-                EnforceByteBudgetLocked(_lastFirstVisible, _lastLastVisible, null, protectedPage: pageIndex);
+                evicted = [];
+                EnforceByteBudgetLocked(_lastFirstVisible, _lastLastVisible, evicted, protectedPage: pageIndex);
 
                 if (_inFlight.TryGetValue(pageIndex, out var active) && ReferenceEquals(active, linkedCts))
                 {
                     _inFlight.Remove(pageIndex);
                 }
-
-                return rendered;
             }
+
+            NotifyEvicted(evicted);
+            return rendered;
         }
         catch (OperationCanceledException)
         {
@@ -308,6 +316,15 @@ public sealed class ViewportPageCache : IDisposable
             RemoveEntryLocked(key);
             evicted?.Add(key);
         }
+    }
+
+    private void NotifyEvicted(List<int>? evicted)
+    {
+        if (evicted is null || evicted.Count == 0) return;
+        var handler = PageEvicted;
+        if (handler is null) return;
+        foreach (var pageIdx in evicted)
+            handler(pageIdx);
     }
 
     private static void TryCancel(CancellationTokenSource cts)

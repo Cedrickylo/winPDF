@@ -101,12 +101,12 @@ public static partial class PowerEfficiencyService
     public static long ActiveCacheBudgetBytes => CurrentMode switch
     {
         AppPowerMode.Suspended => 0,
-        AppPowerMode.Efficiency => 32L * 1024 * 1024,
-        _ => 96L * 1024 * 1024
+        AppPowerMode.Efficiency => 24L * 1024 * 1024,
+        _ => 64L * 1024 * 1024
     };
 
-    public static int ActiveMaxRenderWidthPx => CurrentMode == AppPowerMode.Normal ? 3200 : 2400;
-    public static double ActiveMaxRenderMegapixels => CurrentMode == AppPowerMode.Normal ? 12.0 : 6.0;
+    public static int ActiveMaxRenderWidthPx => CurrentMode == AppPowerMode.Normal ? 2560 : 2048;
+    public static double ActiveMaxRenderMegapixels => CurrentMode == AppPowerMode.Normal ? 8.0 : 5.0;
     public static int ActiveMaxRenderConcurrency => CurrentMode switch
     {
         AppPowerMode.Suspended => 0,
@@ -166,6 +166,7 @@ public static partial class PowerEfficiencyService
     {
         var now = DateTimeOffset.UtcNow;
         var wokeFromMinimized = false;
+        var justMinimized = false;
         lock (Gate)
         {
             _isAnyWindowActive = anyWindowActive;
@@ -175,6 +176,7 @@ public static partial class PowerEfficiencyService
             if (allMinimized && !_isAllMinimized)
             {
                 _minimizedSinceUtc = now;
+                justMinimized = true;
             }
             else if (!allMinimized && _isAllMinimized)
             {
@@ -187,6 +189,10 @@ public static partial class PowerEfficiencyService
         if (wokeFromMinimized && CurrentMode == AppPowerMode.Suspended)
         {
             EvaluateNow("Window restored");
+        }
+        else if (justMinimized && AppSettingsStore.Current.SuspendWhenMinimized)
+        {
+            EvaluateNow("Window minimized");
         }
         else if (anyWindowActive && CurrentMode != AppPowerMode.Normal)
         {
@@ -276,7 +282,7 @@ public static partial class PowerEfficiencyService
         AppPowerMode targetMode = AppPowerMode.Normal;
         string reason = string.Empty;
 
-        if (allMinimized && settings.SuspendWhenMinimized && minimizedDuration >= TimeSpan.FromSeconds(15))
+        if (allMinimized && settings.SuspendWhenMinimized)
         {
             targetMode = AppPowerMode.Suspended;
             reason = "Window minimized";

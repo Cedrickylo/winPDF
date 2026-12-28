@@ -863,7 +863,7 @@ public sealed partial class MainWindow : Window
 
     private async Task OpenDraftFileAsync(string cachePath, string displayTitle)
     {
-        var session = await PdfiumDocumentSession.OpenAsync(cachePath);
+        var session = await PdfDocumentSessionFactory.OpenAsync(cachePath);
         var docVm = new DocumentTabViewModel(session, isUnsavedDraft: true, displayTitle: displayTitle);
         CreateAndSelectDocumentTab(docVm);
     }
@@ -896,7 +896,7 @@ public sealed partial class MainWindow : Window
         {
             try
             {
-                var session = await PdfiumDocumentSession.OpenAsync(filePath, password);
+                var session = await PdfDocumentSessionFactory.OpenAsync(filePath, password);
                 if (!isInternalDraft)
                 {
                     RecentFilesStore.Record(filePath, session.PageCount);
@@ -1282,7 +1282,14 @@ public sealed partial class MainWindow : Window
         foreach (var removed in e.RemovedItems.OfType<TabViewItem>())
         {
             if (removed.Tag is DocumentTabViewModel prevDoc)
+            {
                 prevDoc.LastActiveUtc = now;
+                if (!prevDoc.IsSleeping)
+                {
+                    prevDoc.Session.SetBackgroundPriority(true);
+                    prevDoc.Session.TrimWorkingSet();
+                }
+            }
         }
 
         if (MainTabView.SelectedItem is TabViewItem tab && tab.Tag is DocumentTabViewModel doc)
@@ -1293,6 +1300,10 @@ public sealed partial class MainWindow : Window
                 tab.Opacity = 1.0;
                 ToolTipService.SetToolTip(tab, doc.DisplayTitle);
                 _ = doc.WakeAsync();
+            }
+            else
+            {
+                doc.Session.SetBackgroundPriority(false);
             }
             _lastSelectedDocTab = tab;
             SelectDocumentTabVisual();
@@ -1978,7 +1989,7 @@ public sealed partial class MainWindow : Window
         {
             try
             {
-                var session = await PdfiumDocumentSession.OpenAsync(entry.BasePdfPath, password);
+                var session = await PdfDocumentSessionFactory.OpenAsync(entry.BasePdfPath, password);
                 var originalPath = !entry.Manifest.IsUnsavedDraft && !string.IsNullOrWhiteSpace(entry.Manifest.OriginalFilePath)
                     ? entry.Manifest.OriginalFilePath
                     : null;

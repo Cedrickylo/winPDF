@@ -17,14 +17,14 @@ namespace WinPdf.App.Services;
 public sealed class PdfPrintService : IDisposable
 {
     private readonly Window _window;
-    private readonly PdfiumDocumentSession _session;
+    private readonly IPdfDocumentSession _session;
     private PrintManager? _printManager;
     private PrintDocument? _printDocument;
     private IPrintDocumentSource? _printDocSource;
     private PrintTaskOptions? _printTaskOptions;
     private readonly List<UIElement> _printPages = [];
 
-    public PdfPrintService(Window window, PdfiumDocumentSession session)
+    public PdfPrintService(Window window, IPdfDocumentSession session)
     {
         _window = window;
         _session = session;

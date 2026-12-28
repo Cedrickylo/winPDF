@@ -16,6 +16,8 @@ public sealed class PageLuminanceGrid
         _cells = cells;
     }
 
+    public byte[] CopyCells() => (byte[])_cells.Clone();
+
     public static PageLuminanceGrid FromBgra(ReadOnlySpan<byte> bgra, int width, int height)
     {
         var cells = new byte[GridSize * GridSize];

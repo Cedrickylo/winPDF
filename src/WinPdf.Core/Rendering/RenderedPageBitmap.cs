@@ -4,13 +4,45 @@ using WinPdf.Core.Models;
 namespace WinPdf.Core.Rendering;
 
 /// <summary>
-/// Pooled BGRA8888 bitmap produced by PDFium. Disposing returns the pixel buffer immediately
-/// to <see cref="ArrayPool{T}.Shared"/> to keep RAM usage flat across large documents.
+/// Allocates pixel buffers without power-of-two hoarding for large zoomed pages.
+/// Buffers up to 1 MB reuse <see cref="ArrayPool{T}.Shared"/>; larger buffers allocate exact size
+/// so they are not rounded up (e.g. 48 MB → 64 MB) or retained indefinitely in pool buckets.
+/// </summary>
+public static class BitmapBufferPool
+{
+    public const int PooledThresholdBytes = 1024 * 1024;
+
+    public static byte[] Rent(int byteLength, out bool isPooled)
+    {
+        if (byteLength <= PooledThresholdBytes)
+        {
+            isPooled = true;
+            return ArrayPool<byte>.Shared.Rent(byteLength);
+        }
+
+        isPooled = false;
+        return GC.AllocateUninitializedArray<byte>(byteLength);
+    }
+
+    public static void Return(byte[] buffer, bool isPooled)
+    {
+        if (isPooled)
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+}
+
+/// <summary>
+/// BGRA8888 bitmap produced by PDFium. Small buffers return to <see cref="ArrayPool{T}.Shared"/>
+/// on disposal; large zoomed buffers are exact-sized and released immediately for reclamation.
 /// </summary>
 public sealed class RenderedPageBitmap : IDisposable
 {
+    private readonly Lock _gate = new();
     private byte[]? _buffer;
     private readonly int _byteLength;
+    private readonly bool _isPooled;
 
     public RenderedPageBitmap(
         int pageIndex,
@@ -20,10 +52,11 @@ public sealed class RenderedPageBitmap : IDisposable
         ReadingColorPalette customPalette,
         int rotationSteps,
         bool cropMargins,
-        byte[] pooledBuffer,
+        byte[] buffer,
         int byteLength,
         bool hideAnnotations = false,
-        PageLuminanceGrid? luminanceGrid = null)
+        PageLuminanceGrid? luminanceGrid = null,
+        bool isPooled = true)
     {
         PageIndex = pageIndex;
         PixelWidth = pixelWidth;
@@ -34,8 +67,9 @@ public sealed class RenderedPageBitmap : IDisposable
         CropMargins = cropMargins;
         HideAnnotations = hideAnnotations;
         LuminanceGrid = luminanceGrid;
-        _buffer = pooledBuffer;
+        _buffer = buffer;
         _byteLength = byteLength;
+        _isPooled = isPooled;
     }
 
     public int PageIndex { get; }
@@ -48,7 +82,13 @@ public sealed class RenderedPageBitmap : IDisposable
     public bool HideAnnotations { get; }
     public PageLuminanceGrid? LuminanceGrid { get; }
     public int ByteLength => _byteLength;
-    public bool IsDisposed => _buffer is null;
+    public bool IsDisposed
+    {
+        get
+        {
+            lock (_gate) return _buffer is null;
+        }
+    }
 
     public ReadOnlySpan<byte> Pixels
     {
@@ -65,12 +105,34 @@ public sealed class RenderedPageBitmap : IDisposable
         return new ArraySegment<byte>(buf, 0, _byteLength);
     }
 
+    /// <summary>
+    /// Safely writes the bitmap's BGRA pixels directly to <paramref name="destination"/>
+    /// without allocating an intermediate copy, synchronized against concurrent disposal.
+    /// Returns false if the bitmap has already been disposed.
+    /// </summary>
+    public bool TryCopyPixelsTo(Stream destination)
+    {
+        lock (_gate)
+        {
+            var buf = _buffer;
+            if (buf is null) return false;
+            destination.Write(buf, 0, _byteLength);
+            return true;
+        }
+    }
+
     public void Dispose()
     {
-        var buf = Interlocked.Exchange(ref _buffer, null);
+        byte[]? buf;
+        lock (_gate)
+        {
+            buf = _buffer;
+            _buffer = null;
+        }
+
         if (buf is not null)
         {
-            ArrayPool<byte>.Shared.Return(buf);
+            BitmapBufferPool.Return(buf, _isPooled);
         }
     }
 }

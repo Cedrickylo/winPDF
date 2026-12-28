@@ -775,7 +775,7 @@ public sealed partial class BatchToolsView : UserControl
                             {
                                 var indices = await ResolveItemPageRangeAsync(item, ct);
                                 var outPath = GetUniquePath(outputDir, $"{baseName}.docx");
-                                await PdfExportService.ConvertPdfToDocxAsync(item.FilePath, outPath, indices, useOcr, ocrLangTag, null, pageProgress, ct);
+                                await RemotePdfJobRunner.ExportDocxAsync(item.FilePath, outPath, indices, useOcr, ocrLangTag, null, pageProgress, ct);
                                 item.OutputPath = outPath;
                                 item.IsOutputDirectory = false;
                                 item.StatusText = "Converted";
@@ -787,7 +787,7 @@ public sealed partial class BatchToolsView : UserControl
                             {
                                 var indices = await ResolveItemPageRangeAsync(item, ct);
                                 var outPath = GetUniquePath(outputDir, $"{baseName}.xlsx");
-                                await PdfExportService.ConvertPdfToXlsxAsync(item.FilePath, outPath, indices, useOcr, ocrLangTag, null, pageProgress, ct);
+                                await RemotePdfJobRunner.ExportXlsxAsync(item.FilePath, outPath, indices, useOcr, ocrLangTag, null, pageProgress, ct);
                                 item.OutputPath = outPath;
                                 item.IsOutputDirectory = false;
                                 item.StatusText = "Converted";
@@ -799,7 +799,7 @@ public sealed partial class BatchToolsView : UserControl
                             {
                                 var indices = await ResolveItemPageRangeAsync(item, ct);
                                 var outPath = GetUniquePath(outputDir, $"{baseName}.pptx");
-                                await PdfExportService.ConvertPdfToPptxAsync(item.FilePath, outPath, indices, pptDpi, null, pageProgress, ct);
+                                await RemotePdfJobRunner.ExportPptxAsync(item.FilePath, outPath, indices, pptDpi, null, pageProgress, ct);
                                 item.OutputPath = outPath;
                                 item.IsOutputDirectory = false;
                                 item.StatusText = "Converted";
@@ -863,7 +863,7 @@ public sealed partial class BatchToolsView : UserControl
                                     _ => ".txt"
                                 };
                                 var outPath = GetUniquePath(outputDir, $"{baseName}{ext}");
-                                await PdfExportService.ConvertPdfToTextFileAsync(item.FilePath, outPath, effectiveTextFmt, indices, useOcr, ocrLangTag, null, pageProgress, ct);
+                                await RemotePdfJobRunner.ExportTextFileAsync(item.FilePath, outPath, effectiveTextFmt, indices, useOcr, ocrLangTag, null, pageProgress, ct);
                                 item.OutputPath = outPath;
                                 item.IsOutputDirectory = false;
                                 item.StatusText = "Converted";

@@ -201,6 +201,7 @@ public sealed partial class SettingsTabView : UserControl
             EfficiencyModeCombo.SelectedIndex = (int)s.EfficiencyMode;
             AutoSleepTabsSwitch.IsOn = s.AutoSleepBackgroundTabs;
             SuspendMinimizedSwitch.IsOn = s.SuspendWhenMinimized;
+            IsolateTabsSwitch.IsOn = s.IsolateTabs;
 
             UpdateSystemStatusHints();
             UpdateStorageStats();
@@ -478,6 +479,13 @@ public sealed partial class SettingsTabView : UserControl
     {
         if (_loading) return;
         AppSettingsStore.Current.SuspendWhenMinimized = SuspendMinimizedSwitch.IsOn;
+        AppSettingsStore.Save();
+    }
+
+    private void IsolateTabsSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        AppSettingsStore.Current.IsolateTabs = IsolateTabsSwitch.IsOn;
         AppSettingsStore.Save();
     }
 

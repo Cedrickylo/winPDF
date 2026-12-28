@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml.Controls;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage.Pickers;
 using WinPdf.App.Services;
+using WinPdf.Core.Rendering;
 using WinPdf.Core.Services;
 using WinRT.Interop;
 
@@ -124,7 +125,7 @@ public sealed partial class DocumentTabView
         {
             var indices = PdfPageOrganizeService.ParsePageRange(rangeBox.Text, _vm.PageCount);
             var effectiveSrc = await _vm.PrepareCurrentPdfForExportAsync();
-            await PdfExportService.ConvertPdfToDocxAsync(
+            await RemotePdfJobRunner.ExportDocxAsync(
                 effectiveSrc,
                 dest.Path,
                 pageIndices: indices,
@@ -188,7 +189,7 @@ public sealed partial class DocumentTabView
         {
             var indices = PdfPageOrganizeService.ParsePageRange(rangeBox.Text, _vm.PageCount);
             var effectiveSrc = await _vm.PrepareCurrentPdfForExportAsync();
-            await PdfExportService.ConvertPdfToXlsxAsync(
+            await RemotePdfJobRunner.ExportXlsxAsync(
                 effectiveSrc,
                 dest.Path,
                 pageIndices: indices,
@@ -252,7 +253,7 @@ public sealed partial class DocumentTabView
         {
             var indices = PdfPageOrganizeService.ParsePageRange(rangeBox.Text, _vm.PageCount);
             var effectiveSrc = await _vm.PrepareCurrentPdfForExportAsync();
-            await PdfExportService.ConvertPdfToPptxAsync(
+            await RemotePdfJobRunner.ExportPptxAsync(
                 effectiveSrc,
                 dest.Path,
                 pageIndices: indices,
@@ -456,7 +457,7 @@ public sealed partial class DocumentTabView
         {
             var indices = PdfPageOrganizeService.ParsePageRange(rangeBox.Text, _vm.PageCount);
             var effectiveSrc = await _vm.PrepareCurrentPdfForExportAsync();
-            await PdfExportService.ConvertPdfToTextFileAsync(
+            await RemotePdfJobRunner.ExportTextFileAsync(
                 effectiveSrc,
                 dest.Path,
                 format,
@@ -536,7 +537,7 @@ public sealed partial class DocumentTabView
         {
             var indices = PdfPageOrganizeService.ParsePageRange(rangeBox.Text, _vm.PageCount);
             var effectiveSrc = await _vm.PrepareCurrentPdfForExportAsync();
-            await PdfExportService.ConvertPdfToTextFileAsync(
+            await RemotePdfJobRunner.ExportTextFileAsync(
                 effectiveSrc,
                 dest.Path,
                 format,
@@ -766,7 +767,7 @@ public sealed partial class DocumentTabView
 
             await _vm.ApplyDocumentTransformAsync(async (src, dst) =>
             {
-                ocrRes = await PdfOcrService.MakeSearchablePdfAsync(
+                ocrRes = await RemotePdfJobRunner.MakeSearchablePdfAsync(
                     src,
                     dst,
                     targets,

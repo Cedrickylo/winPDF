@@ -64,6 +64,7 @@ public sealed class AppSettings
     public int BackgroundTabSleepSeconds { get; set; } = 60;
     public int MemoryPressureThresholdMb { get; set; } = 512;
     public bool SuspendWhenMinimized { get; set; } = true;
+    public bool IsolateTabs { get; set; } = false;
 
     // Navigation & Reading
     public double NavigationPaneWidth { get; set; } = 244.0;

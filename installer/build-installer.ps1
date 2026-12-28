@@ -29,6 +29,27 @@ if ($LASTEXITCODE -ne 0) {
     throw "dotnet publish failed with exit code $LASTEXITCODE"
 }
 
+$WorkerProj = Join-Path $RepoRoot "src\WinPdf.Worker\WinPdf.Worker.csproj"
+if (Test-Path $WorkerProj) {
+    Write-Host "==> Publishing WinPdf.Worker (isolated PDF engine worker)..." -ForegroundColor Cyan
+    $WorkerTempDir = Join-Path $RepoRoot "publish\worker-temp"
+    if (Test-Path $WorkerTempDir) { Remove-Item -Recurse -Force $WorkerTempDir }
+    dotnet publish $WorkerProj `
+        -c $Configuration `
+        -r $Runtime `
+        --no-self-contained `
+        -p:DebugType=none `
+        -p:DebugSymbols=false `
+        -o $WorkerTempDir
+    if ($LASTEXITCODE -ne 0) {
+        throw "WinPdf.Worker publish failed with exit code $LASTEXITCODE"
+    }
+    Get-ChildItem -Path $WorkerTempDir -File | Where-Object { $_.Name -like "WinPdf.Worker*" } | ForEach-Object {
+        Copy-Item -Force $_.FullName -Destination (Join-Path $FullPublishDir $_.Name)
+    }
+    Remove-Item -Recurse -Force $WorkerTempDir
+}
+
 $ShellExtProj = Join-Path $RepoRoot "src\WinPdf.ShellExt\WinPdf.ShellExt.csproj"
 if (Test-Path $ShellExtProj) {
     Write-Host "==> Publishing WinPdf.ShellExt (File Explorer thumbnail provider)..." -ForegroundColor Cyan
@@ -100,8 +121,18 @@ if (-not $iscc) {
     throw "Inno Setup 6 (ISCC.exe) not found."
 }
 
-Write-Host "==> Compiling dark-mode Inno Setup installer with $iscc..." -ForegroundColor Cyan
-& $iscc $IssFile
+$PropsFile = Join-Path $RepoRoot "Directory.Build.props"
+$AppVersion = "1.0.1"
+if (Test-Path $PropsFile) {
+    [xml]$propsXml = Get-Content $PropsFile
+    $verNode = $propsXml.SelectSingleNode("//Version")
+    if ($verNode -and -not [string]::IsNullOrWhiteSpace($verNode.InnerText)) {
+        $AppVersion = $verNode.InnerText.Trim()
+    }
+}
+
+Write-Host "==> Compiling dark-mode Inno Setup installer v$AppVersion with $iscc..." -ForegroundColor Cyan
+& $iscc "/DMyAppVersion=$AppVersion" $IssFile
 if ($LASTEXITCODE -ne 0) {
     throw "ISCC.exe failed with exit code $LASTEXITCODE"
 }
