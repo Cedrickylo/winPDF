@@ -58,53 +58,91 @@ public static class PdfCreatorService
         GlobalFontSettings.UseWindowsFontsUnderWindows = true;
     }
 
+    private static string AppDataRoot =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WinPdf");
+
     public static string DraftCacheDirectory
     {
         get
         {
-            var dir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "WinPdf",
-                "Cache",
-                "Drafts");
+            var dir = Path.Combine(AppDataRoot, "Cache", "Drafts");
             Directory.CreateDirectory(dir);
             return dir;
         }
     }
 
-    public static long GetDraftCacheSizeBytes()
+    public static string LegacyDraftDirectory => Path.Combine(AppDataRoot, "Drafts");
+
+    public static string EditStageCacheDirectory => Path.Combine(AppDataRoot, "DraftCache");
+
+    public static bool IsLegacyDraftPath(string? filePath) => IsPathInsideDirectory(filePath, LegacyDraftDirectory);
+
+    public static bool IsInternalDraftPath(string? filePath)
     {
+        if (string.IsNullOrWhiteSpace(filePath)) return false;
+        return IsPathInsideDirectory(filePath, DraftCacheDirectory)
+            || IsPathInsideDirectory(filePath, LegacyDraftDirectory)
+            || IsPathInsideDirectory(filePath, EditStageCacheDirectory)
+            || IsPathInsideDirectory(filePath, RecoveryStore.RecoveryRootDirectory);
+    }
+
+    private static bool IsPathInsideDirectory(string? filePath, string directory)
+    {
+        if (string.IsNullOrWhiteSpace(filePath)) return false;
         try
         {
-            return Directory.EnumerateFiles(DraftCacheDirectory)
-                .Sum(f => new FileInfo(f).Length);
+            var fullFile = Path.GetFullPath(filePath);
+            var fullDir = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            return fullFile.StartsWith(fullDir, StringComparison.OrdinalIgnoreCase);
         }
         catch
         {
-            return 0;
+            return false;
         }
+    }
+
+    public static long GetDraftCacheSizeBytes()
+    {
+        long total = 0;
+        foreach (var dir in new[] { DraftCacheDirectory, EditStageCacheDirectory })
+        {
+            try
+            {
+                if (Directory.Exists(dir))
+                    total += Directory.EnumerateFiles(dir).Sum(f => new FileInfo(f).Length);
+            }
+            catch
+            {
+            }
+        }
+        return total;
     }
 
     public static int ClearUnusedDraftCache()
     {
         var deleted = 0;
-        try
+        foreach (var dir in new[] { DraftCacheDirectory, EditStageCacheDirectory })
         {
-            foreach (var file in Directory.EnumerateFiles(DraftCacheDirectory))
+            try
             {
-                try
+                if (!Directory.Exists(dir)) continue;
+                foreach (var file in Directory.EnumerateFiles(dir))
                 {
-                    File.Delete(file);
-                    deleted++;
-                }
-                catch
-                {
-                    // Skip files locked by currently open tabs
+                    try
+                    {
+                        File.Delete(file);
+                        deleted++;
+                    }
+                    catch
+                    {
+                        // Skip files locked by currently open tabs
+                    }
                 }
             }
-        }
-        catch
-        {
+            catch
+            {
+            }
         }
         return deleted;
     }
@@ -222,11 +260,26 @@ public static class PdfCreatorService
         if (string.IsNullOrWhiteSpace(cacheFilePath)) return;
         try
         {
-            var full = Path.GetFullPath(cacheFilePath);
-            var cacheDir = Path.GetFullPath(DraftCacheDirectory);
-            if (full.StartsWith(cacheDir, StringComparison.OrdinalIgnoreCase) && File.Exists(full))
+            if ((IsPathInsideDirectory(cacheFilePath, DraftCacheDirectory) ||
+                 IsPathInsideDirectory(cacheFilePath, EditStageCacheDirectory)) &&
+                File.Exists(cacheFilePath))
             {
-                File.Delete(full);
+                File.Delete(cacheFilePath);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    public static void TryDeleteLegacyDraftFile(string? legacyDraftPath)
+    {
+        if (string.IsNullOrWhiteSpace(legacyDraftPath)) return;
+        try
+        {
+            if (IsLegacyDraftPath(legacyDraftPath) && File.Exists(legacyDraftPath))
+            {
+                File.Delete(legacyDraftPath);
             }
         }
         catch

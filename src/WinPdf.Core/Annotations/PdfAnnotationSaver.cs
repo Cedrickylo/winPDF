@@ -29,29 +29,45 @@ public static class PdfAnnotationSaver
         IReadOnlyList<PdfCommentDraft> comments,
         bool flatten,
         CancellationToken ct = default,
-        string? password = null)
+        string? password = null,
+        Action? beforeReplaceDestination = null)
     {
         return Task.Run(() =>
         {
             ct.ThrowIfCancellationRequested();
 
+            var fullSrc = Path.GetFullPath(sourceFilePath);
+            var fullDst = Path.GetFullPath(destinationFilePath);
+            var dstDir = Path.GetDirectoryName(fullDst);
+            if (!string.IsNullOrEmpty(dstDir))
+                Directory.CreateDirectory(dstDir);
+
             var hasEdits = flatten || annotations.Count > 0 || formFields.Count > 0 || comments.Count > 0;
             if (!hasEdits)
             {
-                if (!string.Equals(Path.GetFullPath(sourceFilePath), Path.GetFullPath(destinationFilePath), StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(fullSrc, fullDst, StringComparison.OrdinalIgnoreCase))
                 {
-                    File.Copy(sourceFilePath, destinationFilePath, overwrite: true);
+                    var copyTemp = CreateTempPathForDestination(fullDst);
+                    try
+                    {
+                        File.Copy(fullSrc, copyTemp, overwrite: true);
+                        beforeReplaceDestination?.Invoke();
+                        File.Move(copyTemp, fullDst, overwrite: true);
+                    }
+                    catch
+                    {
+                        try { if (File.Exists(copyTemp)) File.Delete(copyTemp); } catch { }
+                        throw;
+                    }
                 }
                 return;
             }
 
-            var tempOut = Path.Combine(
-                Path.GetDirectoryName(destinationFilePath) ?? Path.GetTempPath(),
-                $".winpdf_annot_{Guid.NewGuid():N}.tmp");
+            var tempOut = CreateTempPathForDestination(fullDst);
 
             try
             {
-                using (var doc = OpenForModify(sourceFilePath, password))
+                using (var doc = OpenForModify(fullSrc, password))
                 {
                     // 1. Update AcroForm fields (or flatten their text/checkmarks directly into page content)
                     if (formFields.Count > 0)
@@ -144,7 +160,8 @@ public static class PdfAnnotationSaver
                     doc.Save(tempOut);
                 }
 
-                File.Move(tempOut, destinationFilePath, overwrite: true);
+                beforeReplaceDestination?.Invoke();
+                File.Move(tempOut, fullDst, overwrite: true);
             }
             catch
             {
@@ -152,6 +169,14 @@ public static class PdfAnnotationSaver
                 throw;
             }
         }, ct);
+    }
+
+    private static string CreateTempPathForDestination(string destinationFilePath)
+    {
+        var dir = Path.GetDirectoryName(destinationFilePath);
+        if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+            return Path.Combine(dir, $".winpdf_annot_{Guid.NewGuid():N}.tmp");
+        return Path.Combine(Path.GetTempPath(), $".winpdf_annot_{Guid.NewGuid():N}.tmp");
     }
 
     private static void ApplyFormFieldValues(PdfDocument doc, IReadOnlyList<PdfInteractiveFormField> formFields)

@@ -35,6 +35,7 @@ public abstract partial class TabItemViewModelBase : ObservableObject, IDisposab
 public sealed partial class HomeTabViewModel : TabItemViewModelBase
 {
     public ObservableCollection<RecentFileEntry> RecentFiles { get; } = [];
+    public ObservableCollection<RecoveryEntry> RecoverableEntries { get; } = [];
 
     [ObservableProperty]
     public partial HistoryViewMode HistoryViewMode { get; set; } = AppSettingsStore.Current.HomeHistoryView;
@@ -52,6 +53,15 @@ public sealed partial class HomeTabViewModel : TabItemViewModelBase
         foreach (var entry in RecentFilesStore.Load())
         {
             RecentFiles.Add(entry);
+        }
+    }
+
+    public void RefreshRecoveryEntries(IEnumerable<string>? excludeRecoveryIds = null)
+    {
+        RecoverableEntries.Clear();
+        foreach (var entry in RecoveryStore.LoadRecoverableEntries(excludeRecoveryIds))
+        {
+            RecoverableEntries.Add(entry);
         }
     }
 

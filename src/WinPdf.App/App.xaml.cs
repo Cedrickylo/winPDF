@@ -7,14 +7,51 @@ public partial class App : Application
 {
     private static readonly List<MainWindow> _windows = [];
     private static readonly Dictionary<string, (MainWindow Source, TabViewItem Tab)> _pendingTransfers = [];
+    internal static bool HasCheckedStartupRecovery { get; set; }
 
     public App()
     {
         InitializeComponent();
+        UnhandledException += App_UnhandledException;
+        AppDomain.CurrentDomain.UnhandledException += CurrentDomain_UnhandledException;
+        AppDomain.CurrentDomain.ProcessExit += CurrentDomain_ProcessExit;
     }
 
     public static IReadOnlyList<MainWindow> ActiveWindows => _windows;
     public static MainWindow? CurrentMainWindow => _windows.FirstOrDefault();
+
+    public static IReadOnlyList<string> GetAllActiveRecoveryIds()
+    {
+        var ids = new List<string>();
+        foreach (var w in _windows.ToArray())
+        {
+            ids.AddRange(w.GetActiveRecoveryIds());
+        }
+        return ids;
+    }
+
+    public static void FlushAllRecoverySnapshots()
+    {
+        foreach (var w in _windows.ToArray())
+        {
+            try { w.FlushAllRecoverySnapshots(); } catch { }
+        }
+    }
+
+    private void App_UnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
+    {
+        FlushAllRecoverySnapshots();
+    }
+
+    private static void CurrentDomain_UnhandledException(object sender, System.UnhandledExceptionEventArgs e)
+    {
+        FlushAllRecoverySnapshots();
+    }
+
+    private static void CurrentDomain_ProcessExit(object? sender, EventArgs e)
+    {
+        FlushAllRecoverySnapshots();
+    }
 
     internal static void RegisterWindow(MainWindow window)
     {

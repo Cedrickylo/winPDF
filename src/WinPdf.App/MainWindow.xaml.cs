@@ -46,6 +46,8 @@ public sealed partial class MainWindow : Window
     private readonly HomeTabView _homeView;
     private readonly SettingsTabView _settingsView;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _fsHideTimer;
+    private readonly HashSet<DocumentTabViewModel> _savingDocuments = [];
+    private readonly SemaphoreSlim _dialogSemaphore = new(1, 1);
 
     private bool _isHomeSelected = true;
     private bool _isSettingsOpen;
@@ -91,8 +93,13 @@ public sealed partial class MainWindow : Window
         _homeView.Attach(_homeVm);
         _homeView.OpenFileRequested += () => _ = PickAndOpenFilesAsync();
         _homeView.CreatePdfRequested += () => _ = ShowCreatePdfDialogAsync();
+        _homeView.OrganizePagesRequested += () => _ = ShowHomeOrganizeLauncherAsync();
         _homeView.OpenPathRequested += path => _ = OpenFileAsync(path);
         _homeView.OpenSettingsRequested += ShowSettingsView;
+        _homeView.RecoverEntryRequested += id => _ = RecoverEntryByIdAsync(id);
+        _homeView.RecoverAllRequested += () => _ = RecoverAllEntriesAsync();
+        _homeView.DiscardRecoveryEntryRequested += id => _ = DiscardRecoveryEntryAsync(id);
+        _homeView.DiscardAllRecoveryRequested += () => _ = DiscardAllRecoveryEntriesAsync();
         HomeViewHost.Children.Add(_homeView);
 
         _settingsView = new SettingsTabView();
@@ -107,6 +114,42 @@ public sealed partial class MainWindow : Window
         {
             SelectHomeTab();
         }
+
+        RootLayout.Loaded += RootLayout_Loaded;
+    }
+
+    private void RootLayout_Loaded(object sender, RoutedEventArgs e)
+    {
+        RootLayout.Loaded -= RootLayout_Loaded;
+        RefreshHomeRecoveryList();
+        if (!App.HasCheckedStartupRecovery)
+        {
+            App.HasCheckedStartupRecovery = true;
+            _ = CheckStartupRecoveryAsync();
+        }
+    }
+
+    internal IEnumerable<string> GetActiveRecoveryIds()
+    {
+        foreach (var tab in MainTabView.TabItems.OfType<TabViewItem>())
+        {
+            if (tab.Tag is DocumentTabViewModel vm)
+                yield return vm.RecoveryId;
+        }
+    }
+
+    internal void FlushAllRecoverySnapshots()
+    {
+        foreach (var tab in MainTabView.TabItems.OfType<TabViewItem>())
+        {
+            if (tab.Tag is DocumentTabViewModel vm)
+                vm.FlushRecoverySnapshotSync();
+        }
+    }
+
+    private void RefreshHomeRecoveryList()
+    {
+        _homeVm.RefreshRecoveryEntries(App.GetAllActiveRecoveryIds());
     }
 
     private void OnSystemPreferencesChanged()
@@ -150,12 +193,20 @@ public sealed partial class MainWindow : Window
     {
         if (_allowClose) return;
 
-        var unsavedTabs = MainTabView.TabItems
-            .OfType<TabViewItem>()
+        var allTabs = MainTabView.TabItems.OfType<TabViewItem>().ToList();
+        var unsavedTabs = allTabs
             .Where(t => t.Tag is DocumentTabViewModel vm && vm.HasUnsavedChanges)
             .ToList();
 
-        if (unsavedTabs.Count == 0) return;
+        if (unsavedTabs.Count == 0)
+        {
+            foreach (var tab in allTabs)
+            {
+                if (tab.Tag is DocumentTabViewModel vm)
+                    vm.DiscardRecoveryOnDispose = true;
+            }
+            return;
+        }
 
         args.Cancel = true;
         if (_closingPromptActive) return;
@@ -170,6 +221,12 @@ public sealed partial class MainWindow : Window
                 SelectDocumentTabVisual();
                 var canClose = await ConfirmCloseTabIfDirtyAsync(tab);
                 if (!canClose) return;
+            }
+
+            foreach (var tab in MainTabView.TabItems.OfType<TabViewItem>())
+            {
+                if (tab.Tag is DocumentTabViewModel vm)
+                    vm.DiscardRecoveryOnDispose = true;
             }
 
             _allowClose = true;
@@ -203,6 +260,7 @@ public sealed partial class MainWindow : Window
         TitleBarSettingsButton.IsChecked = false;
 
         _homeVm.RefreshRecent();
+        RefreshHomeRecoveryList();
         SettingsViewHost.Opacity = 0.0;
         SettingsViewHost.Visibility = Visibility.Collapsed;
         HomeViewHost.Visibility = Visibility.Visible;
@@ -495,11 +553,17 @@ public sealed partial class MainWindow : Window
     {
         if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return;
 
+        var isInternalDraft = PdfCreatorService.IsInternalDraftPath(filePath);
+        var isLegacyDraft = PdfCreatorService.IsLegacyDraftPath(filePath);
+
         foreach (var existing in MainTabView.TabItems.OfType<TabViewItem>())
         {
             if (existing.Tag is DocumentTabViewModel existingDoc &&
-                !existingDoc.IsUnsavedDraft &&
-                string.Equals(existingDoc.ActiveFilePath, filePath, StringComparison.OrdinalIgnoreCase))
+                ((!existingDoc.IsUnsavedDraft &&
+                  string.Equals(existingDoc.ActiveFilePath, filePath, StringComparison.OrdinalIgnoreCase)) ||
+                 (!string.IsNullOrWhiteSpace(existingDoc.LegacyDraftSourcePath) &&
+                  string.Equals(existingDoc.LegacyDraftSourcePath, filePath, StringComparison.OrdinalIgnoreCase)) ||
+                 string.Equals(existingDoc.Session.Info.FilePath, filePath, StringComparison.OrdinalIgnoreCase)))
             {
                 MainTabView.SelectedItem = existing;
                 SelectDocumentTabVisual();
@@ -514,14 +578,18 @@ public sealed partial class MainWindow : Window
             try
             {
                 var session = await PdfiumDocumentSession.OpenAsync(filePath, password);
-                RecentFilesStore.Record(filePath, session.PageCount);
-                _homeVm.RefreshRecent();
+                if (!isInternalDraft)
+                {
+                    RecentFilesStore.Record(filePath, session.PageCount);
+                    _homeVm.RefreshRecent();
+                }
 
                 var docVm = new DocumentTabViewModel(
                     session,
-                    isUnsavedDraft: false,
+                    isUnsavedDraft: isInternalDraft,
                     displayTitle: session.Info.FileName,
-                    documentPassword: password);
+                    documentPassword: password,
+                    legacyDraftSourcePath: isLegacyDraft ? filePath : null);
                 CreateAndSelectDocumentTab(docVm);
                 return;
             }
@@ -586,6 +654,8 @@ public sealed partial class MainWindow : Window
         docView.SaveAsRequested += vm => _ = SaveDocumentAsAsync(vm);
         docView.FlattenRequested += vm => _ = FlattenDocumentAsAsync(vm);
         docView.DeleteDraftRequested += vm => _ = DeleteDraftTabAsync(vm);
+        docView.OpenDraftRequested += (path, title) => _ = OpenDraftFileAsync(path, title);
+        docView.OpenFileRequested += path => _ = OpenFileAsync(path);
         docView.ToggleFullScreenRequested += ToggleFullScreen;
         docView.StartSlideshowRequested += StartSlideshow;
         docView.OpenSettingsRequested += ShowSettingsView;
@@ -616,45 +686,77 @@ public sealed partial class MainWindow : Window
     // Save / Save As / Draft Deletion
     public async Task<bool> SaveDocumentAsync(DocumentTabViewModel docVm)
     {
-        if (docVm.IsUnsavedDraft || string.IsNullOrWhiteSpace(docVm.SavedFilePath))
+        if (docVm.IsUnsavedDraft ||
+            string.IsNullOrWhiteSpace(docVm.SavedFilePath) ||
+            PdfCreatorService.IsInternalDraftPath(docVm.SavedFilePath))
+        {
             return await SaveDocumentAsAsync(docVm);
+        }
+
+        if (!_savingDocuments.Add(docVm))
+            return false;
 
         try
         {
             await docVm.SaveToPathAsync(docVm.SavedFilePath);
             _homeVm.RefreshRecent();
+            RefreshHomeRecoveryList();
             return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            var saveElsewhere = await ShowSaveFallbackDialogAsync(
+                "Could not save PDF in place",
+                $"\"{docVm.DisplayTitle}\" could not be overwritten at its current location ({ex.Message}). Would you like to save a copy to another location?");
+            if (saveElsewhere)
+            {
+                _savingDocuments.Remove(docVm);
+                return await SaveDocumentAsAsync(docVm);
+            }
+            return false;
         }
         catch (Exception ex)
         {
             await ShowErrorDialogAsync("Could not save PDF", ex.Message);
             return false;
+        }
+        finally
+        {
+            _savingDocuments.Remove(docVm);
         }
     }
 
     public async Task<bool> SaveDocumentAsAsync(DocumentTabViewModel docVm)
     {
-        var picker = new FileSavePicker
-        {
-            SuggestedStartLocation = PickerLocationId.DocumentsLibrary,
-            SuggestedFileName = Path.GetFileNameWithoutExtension(docVm.DisplayTitle)
-        };
-        picker.FileTypeChoices.Add("PDF Document", [".pdf"]);
-
-        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
-        var file = await picker.PickSaveFileAsync();
-        if (file is null) return false;
+        if (!_savingDocuments.Add(docVm))
+            return false;
 
         try
         {
+            var picker = new FileSavePicker
+            {
+                SuggestedStartLocation = PickerLocationId.DocumentsLibrary,
+                SuggestedFileName = Path.GetFileNameWithoutExtension(docVm.DisplayTitle)
+            };
+            picker.FileTypeChoices.Add("PDF Document", [".pdf"]);
+
+            InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+            var file = await picker.PickSaveFileAsync();
+            if (file is null) return false;
+
             await docVm.SaveToPathAsync(file.Path);
             _homeVm.RefreshRecent();
+            RefreshHomeRecoveryList();
             return true;
         }
         catch (Exception ex)
         {
             await ShowErrorDialogAsync("Could not save PDF", ex.Message);
             return false;
+        }
+        finally
+        {
+            _savingDocuments.Remove(docVm);
         }
     }
 
@@ -719,6 +821,14 @@ public sealed partial class MainWindow : Window
 
         if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
 
+        if (!string.IsNullOrWhiteSpace(docVm.LegacyDraftSourcePath))
+        {
+            RecentFilesStore.Remove(docVm.LegacyDraftSourcePath);
+            PdfCreatorService.TryDeleteLegacyDraftFile(docVm.LegacyDraftSourcePath);
+            _homeVm.RefreshRecent();
+        }
+
+        docVm.DiscardRecoveryOnDispose = true;
         var tab = MainTabView.TabItems.OfType<TabViewItem>().FirstOrDefault(t => ReferenceEquals(t.Tag, docVm));
         if (tab is not null)
             ForceCloseTab(tab);
@@ -762,8 +872,12 @@ public sealed partial class MainWindow : Window
         if (ReferenceEquals(tab, _lastSelectedDocTab))
             _lastSelectedDocTab = null;
 
+        if (tab.Tag is DocumentTabViewModel vm)
+            vm.DiscardRecoveryOnDispose = true;
+
         MainTabView.TabItems.Remove(tab);
         DisposeTabResources(tab);
+        RefreshHomeRecoveryList();
 
         if (MainTabView.TabItems.Count == 0 && !_isSettingsOpen)
             SelectHomeTab();
@@ -1089,7 +1203,12 @@ public sealed partial class MainWindow : Window
             case VirtualKey.S:
                 if (activeDocVm is not null)
                 {
-                    _ = SaveDocumentAsync(activeDocVm);
+                    var shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
+                        .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+                    if (shift)
+                        _ = SaveDocumentAsAsync(activeDocVm);
+                    else
+                        _ = SaveDocumentAsync(activeDocVm);
                     e.Handled = true;
                 }
                 break;
@@ -1202,21 +1321,374 @@ public sealed partial class MainWindow : Window
 
         dialog.Opened += (_, _) => box.Focus(FocusState.Programmatic);
 
-        var result = await dialog.ShowAsync();
+        await _dialogSemaphore.WaitAsync();
+        ContentDialogResult result;
+        try
+        {
+            result = await dialog.ShowAsync();
+        }
+        finally
+        {
+            _dialogSemaphore.Release();
+        }
         return (result == ContentDialogResult.Primary || submittedByEnter) ? box.Password : null;
+    }
+
+    // Crash & Unexpected Close Recovery
+    private async Task CheckStartupRecoveryAsync()
+    {
+        var entries = RecoveryStore.LoadRecoverableEntries(App.GetAllActiveRecoveryIds());
+        RefreshHomeRecoveryList();
+        if (entries.Count == 0) return;
+
+        var xamlRoot = await EnsureXamlRootAsync();
+        if (xamlRoot is null) return;
+
+        var panel = new StackPanel { Spacing = 8, MinWidth = 360, MaxWidth = 460 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = entries.Count == 1
+                ? "WinPDF found 1 unsaved document from a previous session that closed unexpectedly."
+                : $"WinPDF found {entries.Count} unsaved documents from a previous session that closed unexpectedly.",
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 13
+        });
+
+        var listStack = new StackPanel { Spacing = 6 };
+        foreach (var entry in entries.Take(8))
+        {
+            var itemPanel = new StackPanel { Spacing = 1 };
+            itemPanel.Children.Add(new TextBlock
+            {
+                Text = entry.DisplayTitle,
+                FontSize = 12.5,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            itemPanel.Children.Add(new TextBlock
+            {
+                Text = entry.Subtitle,
+                FontSize = 11,
+                Opacity = 0.72,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            listStack.Children.Add(new Border
+            {
+                CornerRadius = new CornerRadius(6),
+                BorderThickness = new Thickness(1),
+                BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(40, 128, 128, 128)),
+                Padding = new Thickness(10, 7, 10, 7),
+                Child = itemPanel
+            });
+        }
+
+        if (entries.Count > 8)
+        {
+            listStack.Children.Add(new TextBlock
+            {
+                Text = $"+ {entries.Count - 8} more unsaved files",
+                FontSize = 11,
+                Opacity = 0.7
+            });
+        }
+
+        panel.Children.Add(new ScrollViewer { MaxHeight = 220, Content = listStack });
+
+        await _dialogSemaphore.WaitAsync();
+        ContentDialogResult result;
+        try
+        {
+            var dlg = new ContentDialog
+            {
+                Title = "Recover unsaved files?",
+                Content = panel,
+                PrimaryButtonText = entries.Count == 1 ? "Recover" : "Recover all",
+                SecondaryButtonText = entries.Count == 1 ? "Discard" : "Discard all",
+                CloseButtonText = "Review on Home",
+                DefaultButton = ContentDialogButton.Primary,
+                XamlRoot = xamlRoot,
+                RequestedTheme = SystemEffectsService.EffectiveTheme
+            };
+            result = await dlg.ShowAsync();
+        }
+        finally
+        {
+            _dialogSemaphore.Release();
+        }
+
+        if (result == ContentDialogResult.Primary)
+        {
+            foreach (var entry in entries)
+                await RecoverEntryAsync(entry);
+        }
+        else if (result == ContentDialogResult.Secondary)
+        {
+            RecoveryStore.DeleteAll(entries.Select(e => e.RecoveryId));
+            RefreshHomeRecoveryList();
+        }
+    }
+
+    private async Task RecoverEntryByIdAsync(string recoveryId)
+    {
+        var entry = _homeVm.RecoverableEntries.FirstOrDefault(e =>
+            string.Equals(e.RecoveryId, recoveryId, StringComparison.OrdinalIgnoreCase));
+        if (entry is not null)
+            await RecoverEntryAsync(entry);
+    }
+
+    private async Task RecoverAllEntriesAsync()
+    {
+        var entries = _homeVm.RecoverableEntries.ToList();
+        foreach (var entry in entries)
+            await RecoverEntryAsync(entry);
+    }
+
+    private async Task RecoverEntryAsync(RecoveryEntry entry)
+    {
+        if (!File.Exists(entry.BasePdfPath))
+        {
+            RecoveryStore.Delete(entry.RecoveryId);
+            RefreshHomeRecoveryList();
+            return;
+        }
+
+        // If already open in a tab, just focus it
+        foreach (var existing in MainTabView.TabItems.OfType<TabViewItem>())
+        {
+            if (existing.Tag is DocumentTabViewModel existingDoc &&
+                string.Equals(existingDoc.RecoveryId, entry.RecoveryId, StringComparison.OrdinalIgnoreCase))
+            {
+                MainTabView.SelectedItem = existing;
+                SelectDocumentTabVisual();
+                return;
+            }
+        }
+
+        string? password = null;
+        var incorrectAttempt = false;
+        while (true)
+        {
+            try
+            {
+                var session = await PdfiumDocumentSession.OpenAsync(entry.BasePdfPath, password);
+                var originalPath = !entry.Manifest.IsUnsavedDraft && !string.IsNullOrWhiteSpace(entry.Manifest.OriginalFilePath)
+                    ? entry.Manifest.OriginalFilePath
+                    : null;
+
+                var docVm = new DocumentTabViewModel(
+                    session,
+                    isUnsavedDraft: entry.Manifest.IsUnsavedDraft || string.IsNullOrWhiteSpace(originalPath),
+                    displayTitle: entry.Manifest.DisplayTitle,
+                    documentPassword: password,
+                    recoveryId: entry.Manifest.RecoveryId,
+                    legacyDraftSourcePath: entry.Manifest.LegacyDraftSourcePath,
+                    restoredOriginalFilePath: originalPath,
+                    hasBakedDocumentEdits: entry.Manifest.HasBakedDocumentEdits);
+
+                docVm.RestoreRecoveredState(entry.Manifest);
+                CreateAndSelectDocumentTab(docVm);
+                RefreshHomeRecoveryList();
+                return;
+            }
+            catch (PdfPasswordRequiredException)
+            {
+                password = await PromptForPasswordAsync(entry.DisplayTitle, incorrectAttempt);
+                if (password is null) return;
+                incorrectAttempt = true;
+            }
+            catch (Exception ex)
+            {
+                await ShowErrorDialogAsync("Could not recover PDF", ex.Message);
+                return;
+            }
+        }
+    }
+
+    private async Task DiscardRecoveryEntryAsync(string recoveryId)
+    {
+        var entry = _homeVm.RecoverableEntries.FirstOrDefault(e =>
+            string.Equals(e.RecoveryId, recoveryId, StringComparison.OrdinalIgnoreCase));
+        if (entry is null || RootLayout.XamlRoot is null) return;
+
+        await _dialogSemaphore.WaitAsync();
+        ContentDialogResult res;
+        try
+        {
+            var dlg = new ContentDialog
+            {
+                Title = $"Discard \"{entry.DisplayTitle}\"?",
+                Content = "This recovered unsaved snapshot will be permanently deleted.",
+                PrimaryButtonText = "Discard",
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = RootLayout.XamlRoot,
+                RequestedTheme = SystemEffectsService.EffectiveTheme
+            };
+            res = await dlg.ShowAsync();
+        }
+        finally
+        {
+            _dialogSemaphore.Release();
+        }
+
+        if (res == ContentDialogResult.Primary)
+        {
+            RecoveryStore.Delete(recoveryId);
+            RefreshHomeRecoveryList();
+        }
+    }
+
+    private async Task DiscardAllRecoveryEntriesAsync()
+    {
+        var entries = _homeVm.RecoverableEntries.ToList();
+        if (entries.Count == 0 || RootLayout.XamlRoot is null) return;
+
+        await _dialogSemaphore.WaitAsync();
+        ContentDialogResult res;
+        try
+        {
+            var dlg = new ContentDialog
+            {
+                Title = "Discard all recovered files?",
+                Content = $"Permanently delete {entries.Count} recovered unsaved snapshot{(entries.Count == 1 ? string.Empty : "s")}?",
+                PrimaryButtonText = "Discard all",
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = RootLayout.XamlRoot,
+                RequestedTheme = SystemEffectsService.EffectiveTheme
+            };
+            res = await dlg.ShowAsync();
+        }
+        finally
+        {
+            _dialogSemaphore.Release();
+        }
+
+        if (res == ContentDialogResult.Primary)
+        {
+            RecoveryStore.DeleteAll(entries.Select(e => e.RecoveryId));
+            RefreshHomeRecoveryList();
+        }
+    }
+
+    private async Task ShowHomeOrganizeLauncherAsync()
+    {
+        if (RootLayout.XamlRoot is null) return;
+
+        await _dialogSemaphore.WaitAsync();
+        ContentDialogResult res;
+        try
+        {
+            var dlg = new ContentDialog
+            {
+                Title = "Organize pages",
+                Content = "Open an existing PDF directly in Organize mode, or merge multiple PDFs into a new document.",
+                PrimaryButtonText = "Open PDF to organize...",
+                SecondaryButtonText = "Merge PDFs...",
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Primary,
+                XamlRoot = RootLayout.XamlRoot,
+                RequestedTheme = SystemEffectsService.EffectiveTheme
+            };
+            res = await dlg.ShowAsync();
+        }
+        finally
+        {
+            _dialogSemaphore.Release();
+        }
+
+        if (res == ContentDialogResult.Primary)
+        {
+            var picker = new FileOpenPicker
+            {
+                ViewMode = PickerViewMode.List,
+                SuggestedStartLocation = PickerLocationId.DocumentsLibrary
+            };
+            picker.FileTypeFilter.Add(".pdf");
+            InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+            var file = await picker.PickSingleFileAsync();
+            if (file is null) return;
+
+            await OpenFileAsync(file.Path);
+            if ((MainTabView.SelectedItem as TabViewItem)?.Content is DocumentTabView docView)
+                docView.SwitchToMode(AppWorkspaceMode.Organize);
+        }
+        else if (res == ContentDialogResult.Secondary)
+        {
+            var picker = new FileOpenPicker
+            {
+                ViewMode = PickerViewMode.List,
+                SuggestedStartLocation = PickerLocationId.DocumentsLibrary
+            };
+            picker.FileTypeFilter.Add(".pdf");
+            InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+            var files = await picker.PickMultipleFilesAsync();
+            if (files is null || files.Count < 2)
+            {
+                if (files is { Count: 1 })
+                    await ShowErrorDialogAsync("Select at least 2 PDFs", "Please choose two or more PDF files to merge.");
+                return;
+            }
+
+            try
+            {
+                var sources = files.Select(f => new PdfMergeSource(f.Path)).ToList();
+                var mergedDraft = Path.Combine(PdfCreatorService.DraftCacheDirectory, $"merged_{Guid.NewGuid():N}.pdf");
+                await PdfPageOrganizeService.MergePdfsAsync(sources, mergedDraft);
+                await OpenDraftFileAsync(mergedDraft, "Merged Document.pdf");
+                if ((MainTabView.SelectedItem as TabViewItem)?.Content is DocumentTabView docView)
+                    docView.SwitchToMode(AppWorkspaceMode.Organize);
+            }
+            catch (Exception ex)
+            {
+                await ShowErrorDialogAsync("Merge PDFs failed", ex.Message);
+            }
+        }
+    }
+
+    private async Task<bool> ShowSaveFallbackDialogAsync(string title, string message)
+    {
+        if (RootLayout.XamlRoot is null) return false;
+        await _dialogSemaphore.WaitAsync();
+        try
+        {
+            var dialog = new ContentDialog
+            {
+                Title = title,
+                Content = message,
+                PrimaryButtonText = "Save As...",
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Primary,
+                XamlRoot = RootLayout.XamlRoot,
+                RequestedTheme = SystemEffectsService.EffectiveTheme
+            };
+            return await dialog.ShowAsync() == ContentDialogResult.Primary;
+        }
+        finally
+        {
+            _dialogSemaphore.Release();
+        }
     }
 
     private async Task ShowErrorDialogAsync(string title, string message)
     {
         if (RootLayout.XamlRoot is null) return;
-        var dialog = new ContentDialog
+        await _dialogSemaphore.WaitAsync();
+        try
         {
-            Title = title,
-            Content = message,
-            CloseButtonText = "OK",
-            XamlRoot = RootLayout.XamlRoot,
-            RequestedTheme = SystemEffectsService.EffectiveTheme
-        };
-        await dialog.ShowAsync();
+            var dialog = new ContentDialog
+            {
+                Title = title,
+                Content = message,
+                CloseButtonText = "OK",
+                XamlRoot = RootLayout.XamlRoot,
+                RequestedTheme = SystemEffectsService.EffectiveTheme
+            };
+            await dialog.ShowAsync();
+        }
+        finally
+        {
+            _dialogSemaphore.Release();
+        }
     }
 }

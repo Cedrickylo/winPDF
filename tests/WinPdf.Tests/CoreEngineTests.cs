@@ -712,4 +712,387 @@ public sealed class CoreEngineTests
             }
         }
     }
+
+    [Fact]
+    public async Task InPlaceSave_SucceedsWhilePdfiumSessionIsOpen_AndSupportsSequentialSaves()
+    {
+        var pdfPath = CreateSamplePdf(pageCount: 2);
+        try
+        {
+            // Open the PDF with PdfiumDocumentSession — should NOT hold an OS file lock for standard-size PDFs
+            using var session = await PdfiumDocumentSession.OpenAsync(pdfPath);
+            Assert.False(session.HoldsFileHandle);
+
+            var firstAnnot = new AnnotationItem
+            {
+                PageIndex = 0,
+                Kind = AnnotationToolKind.StickyNote,
+                Bounds = new PdfNormalizedRect(0.2, 0.2, 0.04, 0.04),
+                Author = "Tester",
+                Text = "First in-place save"
+            };
+
+            // Save directly back onto the currently open file path!
+            await PdfAnnotationSaver.SaveAsync(pdfPath, pdfPath, [firstAnnot], [], [], flatten: false);
+
+            // Reopen and verify first annotation persisted, then perform a second in-place save
+            using var session2 = await PdfiumDocumentSession.OpenAsync(pdfPath);
+            var annots1 = await session2.GetAnnotationsAsync();
+            Assert.Contains(annots1, a => a.Contents == "First in-place save");
+
+            var secondAnnot = new AnnotationItem
+            {
+                PageIndex = 1,
+                Kind = AnnotationToolKind.StickyNote,
+                Bounds = new PdfNormalizedRect(0.5, 0.5, 0.04, 0.04),
+                Author = "Tester",
+                Text = "Second in-place save"
+            };
+
+            await PdfAnnotationSaver.SaveAsync(pdfPath, pdfPath, [secondAnnot], [], [], flatten: false);
+
+            using var session3 = await PdfiumDocumentSession.OpenAsync(pdfPath);
+            var annots2 = await session3.GetAnnotationsAsync();
+            Assert.Contains(annots2, a => a.Contents == "First in-place save");
+            Assert.Contains(annots2, a => a.Contents == "Second in-place save");
+        }
+        finally
+        {
+            if (File.Exists(pdfPath)) File.Delete(pdfPath);
+        }
+    }
+
+    [Fact]
+    public void PdfCreatorService_DetectsInternalAndLegacyDraftPathsCorrectly()
+    {
+        var cacheDraft = Path.Combine(PdfCreatorService.DraftCacheDirectory, "temp_draft.pdf");
+        var legacyDraft = Path.Combine(PdfCreatorService.LegacyDraftDirectory, "Untitled 1.pdf");
+        var stageEdit = Path.Combine(PdfCreatorService.EditStageCacheDirectory, "edit_123.pdf");
+        var recoveryPdf = Path.Combine(RecoveryStore.RecoveryRootDirectory, "abc123", "base.pdf");
+        var normalUserPdf = Path.Combine(Path.GetTempPath(), "UserDoc.pdf");
+
+        Assert.True(PdfCreatorService.IsInternalDraftPath(cacheDraft));
+        Assert.False(PdfCreatorService.IsLegacyDraftPath(cacheDraft));
+
+        Assert.True(PdfCreatorService.IsInternalDraftPath(legacyDraft));
+        Assert.True(PdfCreatorService.IsLegacyDraftPath(legacyDraft));
+
+        Assert.True(PdfCreatorService.IsInternalDraftPath(stageEdit));
+        Assert.True(PdfCreatorService.IsInternalDraftPath(recoveryPdf));
+
+        Assert.False(PdfCreatorService.IsInternalDraftPath(normalUserPdf));
+        Assert.False(PdfCreatorService.IsLegacyDraftPath(normalUserPdf));
+    }
+
+    [Fact]
+    public async Task RecoveryStore_PersistsRestoresAndCleansUpUnsavedDraftsAndEdits()
+    {
+        var recoveryRoot = Path.Combine(Path.GetTempPath(), $"winpdf_recovery_test_{Guid.NewGuid():N}");
+        var volatileImg = Path.Combine(Path.GetTempPath(), $"winpdf_temp_img_{Guid.NewGuid():N}.png");
+        var draft = PdfCreatorService.CreateBlankDraft(new CreateBlankPdfOptions(
+            "Crash Recovery Draft",
+            BlankPaperType.Grid,
+            PdfPaperSizePreset.Letter,
+            Landscape: false,
+            PageCount: 2));
+
+        try
+        {
+            File.WriteAllBytes(volatileImg, [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+            var recId = $"rec_{Guid.NewGuid():N}";
+            var manifest = new RecoveryManifest
+            {
+                RecoveryId = recId,
+                DisplayTitle = draft.DisplayTitle,
+                IsUnsavedDraft = true,
+                HasBakedDocumentEdits = false,
+                PageCount = 2,
+                CurrentPageNumber = 2,
+                OwnerProcessId = -1, // simulates a terminated/crashed process
+                Annotations =
+                [
+                    new AnnotationItem
+                    {
+                        PageIndex = 0,
+                        Kind = AnnotationToolKind.Ink,
+                        Bounds = new PdfNormalizedRect(0.1, 0.2, 0.3, 0.15),
+                        ColorArgb = 0xFFD93025,
+                        StrokeWidth = 3.0,
+                        Strokes = [[new NormalizedPoint(0.1, 0.2, 0.7f), new NormalizedPoint(0.4, 0.35, 0.8f)]]
+                    },
+                    new AnnotationItem
+                    {
+                        PageIndex = 1,
+                        Kind = AnnotationToolKind.Highlight,
+                        Bounds = new PdfNormalizedRect(0.15, 0.3, 0.4, 0.05),
+                        ColorArgb = 0xFFFFD400,
+                        TextRects = [new PdfNormalizedRect(0.15, 0.3, 0.4, 0.05)],
+                        Text = "Highlighted passage"
+                    },
+                    new AnnotationItem
+                    {
+                        PageIndex = 0,
+                        Kind = AnnotationToolKind.Image,
+                        Bounds = new PdfNormalizedRect(0.5, 0.5, 0.2, 0.2),
+                        ImagePath = volatileImg,
+                        Text = "capture.png"
+                    }
+                ],
+                FormFieldValues =
+                [
+                    new RecoveryFormFieldValue { Name = "FullName", Kind = PdfFormFieldKind.Text, TextValue = "Ada Lovelace" },
+                    new RecoveryFormFieldValue { Name = "AgreeTerms", Kind = PdfFormFieldKind.CheckBox, BoolValue = true }
+                ],
+                PendingComments =
+                [
+                    new PdfCommentDraft("c1", 1, new PdfNormalizedRect(0.7, 0.2, 0.04, 0.04), "Author", "Check totals", DateTimeOffset.UtcNow)
+                ]
+            };
+
+            RecoveryStore.SaveSnapshot(manifest, draft.CacheFilePath, forceCopyBasePdf: true, rootDir: recoveryRoot);
+
+            // Simulate original temp draft & temp image being lost after crash
+            PdfCreatorService.TryDeleteDraftFile(draft.CacheFilePath);
+            File.Delete(volatileImg);
+            Assert.False(File.Exists(draft.CacheFilePath));
+            Assert.False(File.Exists(volatileImg));
+
+            // Exclude active IDs check
+            var excluded = RecoveryStore.LoadRecoverableEntries(excludeRecoveryIds: [recId], ignoreActiveProcessCheck: true, rootDir: recoveryRoot);
+            Assert.Empty(excluded);
+
+            // Load recoverable entries as next launch would
+            var entries = RecoveryStore.LoadRecoverableEntries(ignoreActiveProcessCheck: true, rootDir: recoveryRoot);
+            Assert.Single(entries);
+
+            var recovered = entries[0];
+            Assert.Equal(recId, recovered.RecoveryId);
+            Assert.Equal("Crash Recovery Draft.pdf", recovered.DisplayTitle);
+            Assert.True(recovered.IsUnsavedDraft);
+            Assert.Equal(2, recovered.Manifest.CurrentPageNumber);
+            Assert.Equal(3, recovered.Manifest.Annotations.Count);
+            Assert.Equal(2, recovered.Manifest.FormFieldValues.Count);
+            Assert.Single(recovered.Manifest.PendingComments);
+
+            // Verify self-contained recovered base PDF opens cleanly in PDFium
+            using (var session = await PdfiumDocumentSession.OpenAsync(recovered.BasePdfPath))
+            {
+                Assert.Equal(2, session.PageCount);
+            }
+
+            // Verify volatile image asset was preserved inside the recovery folder
+            var imgAnnot = recovered.Manifest.Annotations.Single(a => a.Kind == AnnotationToolKind.Image);
+            Assert.NotNull(imgAnnot.ImagePath);
+            Assert.True(File.Exists(imgAnnot.ImagePath));
+
+            // Verify clean deletion after save/discard
+            RecoveryStore.Delete(recId, rootDir: recoveryRoot);
+            Assert.Empty(RecoveryStore.LoadRecoverableEntries(ignoreActiveProcessCheck: true, rootDir: recoveryRoot));
+        }
+        finally
+        {
+            PdfCreatorService.TryDeleteDraftFile(draft.CacheFilePath);
+            if (File.Exists(volatileImg)) File.Delete(volatileImg);
+            if (Directory.Exists(recoveryRoot)) Directory.Delete(recoveryRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void PdfPageOrganizeService_ParsesPageRangesAndSplitGroups()
+    {
+        Assert.Equal([0, 2, 3, 4], PdfPageOrganizeService.ParsePageRange("1, 3-5", 6));
+        Assert.Equal([0, 2, 4], PdfPageOrganizeService.ParsePageRange("odd", 6));
+        Assert.Equal([1, 3, 5], PdfPageOrganizeService.ParsePageRange("even", 6));
+        Assert.Equal([0, 1, 2, 3], PdfPageOrganizeService.ParsePageRange("all", 4));
+
+        var groups = PdfPageOrganizeService.ParseSplitGroups("1-2; 3, 5; 6", 6);
+        Assert.Equal(3, groups.Count);
+        Assert.Equal([0, 1], groups[0]);
+        Assert.Equal([2, 4], groups[1]);
+        Assert.Equal([5], groups[2]);
+    }
+
+    [Fact]
+    public async Task PdfPageOrganizeService_ReordersRotatesDuplicatesDeletesInsertsAndReplacesPages()
+    {
+        var pdfA = CreateSamplePdf(pageCount: 4);
+        var pdfB = CreateSamplePdf(pageCount: 2);
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"winpdf_m3_ops_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+
+        try
+        {
+            var reordered = Path.Combine(tmpDir, "reordered.pdf");
+            var reversed = Path.Combine(tmpDir, "reversed.pdf");
+            var duplicated = Path.Combine(tmpDir, "duplicated.pdf");
+            var deleted = Path.Combine(tmpDir, "deleted.pdf");
+            var rotated = Path.Combine(tmpDir, "rotated.pdf");
+            var insertedBlank = Path.Combine(tmpDir, "inserted_blank.pdf");
+            var insertedPdf = Path.Combine(tmpDir, "inserted_pdf.pdf");
+            var replaced = Path.Combine(tmpDir, "replaced.pdf");
+
+            // 1. Reorder: move page 3 (0-based 2, containing QUANTUM-PDF-42) to position 0
+            await PdfPageOrganizeService.ReorderPagesAsync(pdfA, reordered, [2, 0, 1, 3]);
+            using (var s = await PdfiumDocumentSession.OpenAsync(reordered))
+            {
+                Assert.Equal(4, s.PageCount);
+                var matches = await s.SearchAsync("QUANTUM-PDF-42");
+                Assert.Single(matches);
+                Assert.Equal(0, matches[0].PageIndex);
+            }
+
+            // 2. Reverse: QUANTUM-PDF-42 moves from index 0 to index 3
+            await PdfPageOrganizeService.ReversePagesAsync(reordered, reversed);
+            using (var s = await PdfiumDocumentSession.OpenAsync(reversed))
+            {
+                var matches = await s.SearchAsync("QUANTUM-PDF-42");
+                Assert.Single(matches);
+                Assert.Equal(3, matches[0].PageIndex);
+            }
+
+            // 3. Duplicate page 0 -> 5 pages total
+            await PdfPageOrganizeService.DuplicatePagesAsync(pdfA, duplicated, [0]);
+            using (var s = await PdfiumDocumentSession.OpenAsync(duplicated))
+                Assert.Equal(5, s.PageCount);
+
+            // 4. Delete pages 0 & 1 -> 2 pages remain; deleting all pages throws
+            await PdfPageOrganizeService.DeletePagesAsync(pdfA, deleted, [0, 1]);
+            using (var s = await PdfiumDocumentSession.OpenAsync(deleted))
+                Assert.Equal(2, s.PageCount);
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                PdfPageOrganizeService.DeletePagesAsync(deleted, Path.Combine(tmpDir, "empty.pdf"), [0, 1]));
+
+            // 5. Rotate page 0 by +90° -> width & height swap
+            double origW, origH;
+            using (var s = await PdfiumDocumentSession.OpenAsync(pdfA))
+            {
+                origW = s.Pages[0].WidthPoints;
+                origH = s.Pages[0].HeightPoints;
+            }
+            await PdfPageOrganizeService.RotatePagesAsync(pdfA, rotated, [0], 90);
+            using (var s = await PdfiumDocumentSession.OpenAsync(rotated))
+            {
+                Assert.True(Math.Abs(s.Pages[0].WidthPoints - origH) < 1.0);
+                Assert.True(Math.Abs(s.Pages[0].HeightPoints - origW) < 1.0);
+                // Page 1 remains untouched
+                Assert.True(Math.Abs(s.Pages[1].WidthPoints - origW) < 1.0);
+            }
+
+            // 6. Insert 2 patterned pages at index 1 -> 6 pages total
+            await PdfPageOrganizeService.InsertBlankPagesAsync(pdfA, insertedBlank, insertAtIndex: 1, count: 2, BlankPaperType.Grid);
+            using (var s = await PdfiumDocumentSession.OpenAsync(insertedBlank))
+                Assert.Equal(6, s.PageCount);
+
+            // 7. Insert 1 page from pdfB into pdfA -> 5 pages total
+            await PdfPageOrganizeService.InsertPagesFromPdfAsync(pdfA, insertedPdf, pdfB, insertAtIndex: 2, insertPageIndices: [0]);
+            using (var s = await PdfiumDocumentSession.OpenAsync(insertedPdf))
+                Assert.Equal(5, s.PageCount);
+
+            // 8. Replace page 1 with all 2 pages of pdfB -> 4 - 1 + 2 = 5 pages
+            await PdfPageOrganizeService.ReplacePagesFromPdfAsync(pdfA, replaced, [1], pdfB);
+            using (var s = await PdfiumDocumentSession.OpenAsync(replaced))
+                Assert.Equal(5, s.PageCount);
+        }
+        finally
+        {
+            if (File.Exists(pdfA)) File.Delete(pdfA);
+            if (File.Exists(pdfB)) File.Delete(pdfB);
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task PdfPageOrganizeService_MergesSplitsExtractsCropsResizesAndCompresses()
+    {
+        var pdfA = CreateSamplePdf(pageCount: 3);
+        var pdfB = CreateSamplePdf(pageCount: 2);
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"winpdf_m3_adv_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+
+        try
+        {
+            var merged = Path.Combine(tmpDir, "merged.pdf");
+            var extracted = Path.Combine(tmpDir, "extracted.pdf");
+            var splitEveryDir = Path.Combine(tmpDir, "split_every2");
+            var splitRangeDir = Path.Combine(tmpDir, "split_ranges");
+            var cropped = Path.Combine(tmpDir, "cropped.pdf");
+            var uncropped = Path.Combine(tmpDir, "uncropped.pdf");
+            var resized = Path.Combine(tmpDir, "resized_a5.pdf");
+            var compressedLow = Path.Combine(tmpDir, "compressed_low.pdf");
+            var compressedHigh = Path.Combine(tmpDir, "compressed_high.pdf");
+
+            // 1. Merge 3 + 2 = 5 pages
+            await PdfPageOrganizeService.MergePdfsAsync([new PdfMergeSource(pdfA), new PdfMergeSource(pdfB)], merged);
+            using (var s = await PdfiumDocumentSession.OpenAsync(merged))
+                Assert.Equal(5, s.PageCount);
+
+            // 2. Extract pages 1 & 3 (0-based 0 & 2)
+            await PdfPageOrganizeService.ExtractPagesAsync(merged, extracted, [0, 2]);
+            using (var s = await PdfiumDocumentSession.OpenAsync(extracted))
+            {
+                Assert.Equal(2, s.PageCount);
+                Assert.Single(await s.SearchAsync("QUANTUM-PDF-42"));
+            }
+
+            // 3. Split every 2 pages -> 3 parts (2 + 2 + 1)
+            var parts = await PdfPageOrganizeService.SplitByEveryNPagesAsync(merged, splitEveryDir, "Doc", 2);
+            Assert.Equal(3, parts.Count);
+            using (var s0 = await PdfiumDocumentSession.OpenAsync(parts[0])) Assert.Equal(2, s0.PageCount);
+            using (var s2 = await PdfiumDocumentSession.OpenAsync(parts[2])) Assert.Equal(1, s2.PageCount);
+
+            // 4. Split by custom ranges -> 2 parts
+            var rangeParts = await PdfPageOrganizeService.SplitByRangesAsync(merged, splitRangeDir, "Custom", [[0, 1], [2, 3, 4]]);
+            Assert.Equal(2, rangeParts.Count);
+            using (var s1 = await PdfiumDocumentSession.OpenAsync(rangeParts[1])) Assert.Equal(3, s1.PageCount);
+
+            // 5. Crop page 0 by 72pt on all sides -> width & height shrink by ~144pt, then reset restores original
+            double origW, origH;
+            using (var s = await PdfiumDocumentSession.OpenAsync(pdfA))
+            {
+                origW = s.Pages[0].WidthPoints;
+                origH = s.Pages[0].HeightPoints;
+            }
+            await PdfPageOrganizeService.CropPagesAsync(pdfA, cropped, [0], new PageCropMargins(72, 72, 72, 72));
+            using (var s = await PdfiumDocumentSession.OpenAsync(cropped))
+            {
+                Assert.True(s.Pages[0].WidthPoints < origW - 140);
+                Assert.True(s.Pages[0].HeightPoints < origH - 140);
+            }
+            await PdfPageOrganizeService.CropPagesAsync(cropped, uncropped, [0], new PageCropMargins(0, 0, 0, 0), resetToFullMediaBox: true);
+            using (var s = await PdfiumDocumentSession.OpenAsync(uncropped))
+            {
+                Assert.True(Math.Abs(s.Pages[0].WidthPoints - origW) < 1.0);
+                Assert.True(Math.Abs(s.Pages[0].HeightPoints - origH) < 1.0);
+            }
+
+            // 6. Vector Resize to A5 portrait -> exact A5 dimensions AND searchable text remains crisp
+            var (a5W, a5H) = PdfPageOrganizeService.GetPaperSizePoints(PdfPaperSizePreset.A5);
+            await PdfPageOrganizeService.ResizePagesAsync(pdfA, resized, [], new PageResizeOptions(PdfPaperSizePreset.A5, Landscape: false, AutoMatchOrientation: false, PreserveAspectRatio: true));
+            using (var s = await PdfiumDocumentSession.OpenAsync(resized))
+            {
+                Assert.Equal(3, s.PageCount);
+                Assert.True(Math.Abs(s.Pages[0].WidthPoints - a5W) < 1.5);
+                Assert.True(Math.Abs(s.Pages[0].HeightPoints - a5H) < 1.5);
+                Assert.Single(await s.SearchAsync("QUANTUM-PDF-42"));
+            }
+
+            // 7. Compress (Low & High) -> valid PDFs, never larger than original
+            var lowRes = await PdfPageOrganizeService.CompressPdfAsync(merged, compressedLow, PdfCompressionLevel.Low);
+            Assert.True(lowRes.CompressedBytes <= lowRes.OriginalBytes);
+            using (var s = await PdfiumDocumentSession.OpenAsync(compressedLow))
+                Assert.Equal(5, s.PageCount);
+
+            var highRes = await PdfPageOrganizeService.CompressPdfAsync(merged, compressedHigh, PdfCompressionLevel.High);
+            Assert.True(highRes.CompressedBytes <= highRes.OriginalBytes);
+            using (var s = await PdfiumDocumentSession.OpenAsync(compressedHigh))
+                Assert.Equal(5, s.PageCount);
+        }
+        finally
+        {
+            if (File.Exists(pdfA)) File.Delete(pdfA);
+            if (File.Exists(pdfB)) File.Delete(pdfB);
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
+        }
+    }
 }

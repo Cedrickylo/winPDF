@@ -87,11 +87,30 @@ public sealed class AnnotationStore
         Changed?.Invoke();
     }
 
+    public void RestoreItems(IEnumerable<AnnotationItem> items)
+    {
+        _items.Clear();
+        _undoStack.Clear();
+        _redoStack.Clear();
+        foreach (var item in items)
+        {
+            _items.Add(item);
+            _undoStack.Push(new UndoRecord(true, item, _items.Count - 1));
+        }
+    }
+
     public void Clear()
     {
         _items.Clear();
         _undoStack.Clear();
         _redoStack.Clear();
         Changed?.Invoke();
+    }
+
+    public void ClearSilent()
+    {
+        _items.Clear();
+        _undoStack.Clear();
+        _redoStack.Clear();
     }
 }

@@ -34,6 +34,9 @@ public sealed class PdfiumDocumentSession : IDisposable
     public IReadOnlyList<PdfPageInfo> Pages { get; }
     public int PageCount => Pages.Count;
     public bool IsPasswordProtected { get; }
+    public bool HoldsFileHandle => !_pinnedMemHandle.IsAllocated;
+
+    private const long MaxMemoryLoadBytes = 64L * 1024 * 1024;
 
     public static Task<PdfiumDocumentSession> OpenAsync(string filePath, string? password = null, CancellationToken ct = default)
     {
@@ -48,35 +51,63 @@ public sealed class PdfiumDocumentSession : IDisposable
 
         PdfiumNative.EnsureInitialized();
 
+        var fileInfo = new FileInfo(filePath);
+        byte[]? memBytes = null;
+        if (fileInfo.Length <= MaxMemoryLoadBytes)
+        {
+            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            memBytes = new byte[fs.Length];
+            fs.ReadExactly(memBytes);
+        }
+
         lock (PdfiumNative.SyncRoot)
         {
             GCHandle memHandle = default;
-            var doc = PdfiumNative.FPDF_LoadDocument(filePath, password);
-            if (doc == IntPtr.Zero)
-            {
-                var err = PdfiumNative.FPDF_GetLastError();
-                if (err == PdfiumNative.FPDF_ERR_PASSWORD)
-                    throw new PdfPasswordRequiredException(filePath);
+            IntPtr doc;
 
-                // Fallback for non-ASCII Windows paths where PDFium's fopen fails with FPDF_ERR_FILE
-                if (err == PdfiumNative.FPDF_ERR_FILE)
+            if (memBytes is not null)
+            {
+                memHandle = GCHandle.Alloc(memBytes, GCHandleType.Pinned);
+                doc = PdfiumNative.FPDF_LoadMemDocument((byte*)memHandle.AddrOfPinnedObject(), memBytes.Length, password);
+                if (doc == IntPtr.Zero)
                 {
-                    var bytes = File.ReadAllBytes(filePath);
-                    memHandle = GCHandle.Alloc(bytes, GCHandleType.Pinned);
-                    doc = PdfiumNative.FPDF_LoadMemDocument((byte*)memHandle.AddrOfPinnedObject(), bytes.Length, password);
-                    if (doc == IntPtr.Zero)
-                    {
-                        var memErr = PdfiumNative.FPDF_GetLastError();
-                        memHandle.Free();
-                        memHandle = default;
-                        if (memErr == PdfiumNative.FPDF_ERR_PASSWORD)
-                            throw new PdfPasswordRequiredException(filePath);
-                        throw new InvalidOperationException($"Failed to open PDF '{Path.GetFileName(filePath)}' (PDFium error {memErr}).");
-                    }
+                    var memErr = PdfiumNative.FPDF_GetLastError();
+                    memHandle.Free();
+                    memHandle = default;
+                    if (memErr == PdfiumNative.FPDF_ERR_PASSWORD)
+                        throw new PdfPasswordRequiredException(filePath);
+                    throw new InvalidOperationException($"Failed to open PDF '{Path.GetFileName(filePath)}' (PDFium error {memErr}).");
                 }
-                else
+            }
+            else
+            {
+                doc = PdfiumNative.FPDF_LoadDocument(filePath, password);
+                if (doc == IntPtr.Zero)
                 {
-                    throw new InvalidOperationException($"Failed to open PDF '{Path.GetFileName(filePath)}' (PDFium error {err}).");
+                    var err = PdfiumNative.FPDF_GetLastError();
+                    if (err == PdfiumNative.FPDF_ERR_PASSWORD)
+                        throw new PdfPasswordRequiredException(filePath);
+
+                    // Fallback for non-ASCII Windows paths where PDFium's fopen fails with FPDF_ERR_FILE
+                    if (err == PdfiumNative.FPDF_ERR_FILE)
+                    {
+                        var bytes = File.ReadAllBytes(filePath);
+                        memHandle = GCHandle.Alloc(bytes, GCHandleType.Pinned);
+                        doc = PdfiumNative.FPDF_LoadMemDocument((byte*)memHandle.AddrOfPinnedObject(), bytes.Length, password);
+                        if (doc == IntPtr.Zero)
+                        {
+                            var memErr = PdfiumNative.FPDF_GetLastError();
+                            memHandle.Free();
+                            memHandle = default;
+                            if (memErr == PdfiumNative.FPDF_ERR_PASSWORD)
+                                throw new PdfPasswordRequiredException(filePath);
+                            throw new InvalidOperationException($"Failed to open PDF '{Path.GetFileName(filePath)}' (PDFium error {memErr}).");
+                        }
+                    }
+                    else
+                    {
+                        throw new InvalidOperationException($"Failed to open PDF '{Path.GetFileName(filePath)}' (PDFium error {err}).");
+                    }
                 }
             }
 
@@ -98,7 +129,6 @@ public sealed class PdfiumDocumentSession : IDisposable
 
                 var title = ReadMetaText(doc, "Title");
                 var author = ReadMetaText(doc, "Author");
-                var fileInfo = new FileInfo(filePath);
 
                 var docInfo = new PdfDocumentInfo(
                     filePath,

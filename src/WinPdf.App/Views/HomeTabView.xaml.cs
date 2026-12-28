@@ -16,16 +16,33 @@ public sealed partial class HomeTabView : UserControl
 
     public event Action? OpenFileRequested;
     public event Action? CreatePdfRequested;
+    public event Action? OrganizePagesRequested;
     public event Action? OpenSettingsRequested;
     public event Action<string>? OpenPathRequested;
+    public event Action<string>? RecoverEntryRequested;
+    public event Action? RecoverAllRequested;
+    public event Action<string>? DiscardRecoveryEntryRequested;
+    public event Action? DiscardAllRecoveryRequested;
 
     public void Attach(HomeTabViewModel viewModel)
     {
         _viewModel = viewModel;
         RecentListView.ItemsSource = viewModel.RecentFiles;
         RecentGridView.ItemsSource = viewModel.RecentFiles;
+        RecoveryListView.ItemsSource = viewModel.RecoverableEntries;
         viewModel.RecentFiles.CollectionChanged += (_, _) => UpdateHistoryUi();
+        viewModel.RecoverableEntries.CollectionChanged += (_, _) => UpdateRecoveryUi();
         UpdateHistoryUi();
+        UpdateRecoveryUi();
+    }
+
+    private void UpdateRecoveryUi()
+    {
+        var count = _viewModel?.RecoverableEntries.Count ?? 0;
+        RecoveryCardBorder.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        RecoveryHeaderText.Text = count == 1
+            ? "1 unsaved file available to recover"
+            : $"{count} unsaved files available to recover";
     }
 
     private void UpdateHistoryUi()
@@ -75,6 +92,8 @@ public sealed partial class HomeTabView : UserControl
 
     private void CreatePdfButton_Click(object sender, RoutedEventArgs e) => CreatePdfRequested?.Invoke();
 
+    private void OrganizePagesButton_Click(object sender, RoutedEventArgs e) => OrganizePagesRequested?.Invoke();
+
     private void SettingsButton_Click(object sender, RoutedEventArgs e) => OpenSettingsRequested?.Invoke();
 
     private void RecentListView_ItemClick(object sender, ItemClickEventArgs e)
@@ -104,6 +123,21 @@ public sealed partial class HomeTabView : UserControl
         if (_viewModel is null || sender is not Button btn || btn.Tag is not string path) return;
         _viewModel.RemoveRecent(path);
     }
+
+    private void RecoverSingleItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn && btn.Tag is string recoveryId)
+            RecoverEntryRequested?.Invoke(recoveryId);
+    }
+
+    private void DiscardSingleRecoveryItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn && btn.Tag is string recoveryId)
+            DiscardRecoveryEntryRequested?.Invoke(recoveryId);
+    }
+
+    private void RecoverAllBtn_Click(object sender, RoutedEventArgs e) => RecoverAllRequested?.Invoke();
+    private void DiscardAllRecoveryBtn_Click(object sender, RoutedEventArgs e) => DiscardAllRecoveryRequested?.Invoke();
 
     private async void ClearHistoryBtn_Click(object sender, RoutedEventArgs e)
     {

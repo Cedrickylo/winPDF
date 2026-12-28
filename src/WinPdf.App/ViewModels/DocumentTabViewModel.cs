@@ -13,21 +13,47 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
     private CancellationTokenSource? _searchCts;
     private readonly List<string> _tempCacheFiles = [];
     private readonly List<PdfAnnotationSummary> _existingPdfAnnotations = [];
+    private readonly Stack<string> _docUndoStack = new();
+    private readonly Stack<string> _docRedoStack = new();
+    private readonly object _recoverySync = new();
+    private CancellationTokenSource? _recoveryDebounceCts;
+    private List<RecoveryFormFieldValue>? _pendingRecoveredFormValues;
+    private DateTimeOffset _recoveryCreatedUtc = DateTimeOffset.UtcNow;
+    private bool _suppressDirtyTracking;
     private bool _disposed;
+    private const int MaxDocumentUndoDepth = 15;
 
     public DocumentTabViewModel(
         PdfiumDocumentSession session,
         bool isUnsavedDraft = false,
         string? displayTitle = null,
-        string? documentPassword = null)
+        string? documentPassword = null,
+        string? recoveryId = null,
+        string? legacyDraftSourcePath = null,
+        string? restoredOriginalFilePath = null,
+        bool hasBakedDocumentEdits = false)
     {
         Session = session;
         Cache = new ViewportPageCache(session, prefetchMargin: 2);
+        RecoveryId = string.IsNullOrWhiteSpace(recoveryId) ? Guid.NewGuid().ToString("N") : recoveryId;
+        LegacyDraftSourcePath = legacyDraftSourcePath;
+        HasBakedDocumentEdits = hasBakedDocumentEdits;
         IsUnsavedDraft = isUnsavedDraft;
         DocumentPassword = documentPassword;
-        if (isUnsavedDraft) _tempCacheFiles.Add(session.Info.FilePath);
+
+        if (isUnsavedDraft &&
+            string.IsNullOrWhiteSpace(legacyDraftSourcePath) &&
+            !PdfCreatorService.IsLegacyDraftPath(session.Info.FilePath) &&
+            PdfCreatorService.IsInternalDraftPath(session.Info.FilePath) &&
+            !IsRecoveryPath(session.Info.FilePath))
+        {
+            _tempCacheFiles.Add(session.Info.FilePath);
+        }
+
         DisplayTitle = string.IsNullOrWhiteSpace(displayTitle) ? session.Info.FileName : displayTitle;
-        SavedFilePath = isUnsavedDraft ? null : session.Info.FilePath;
+        SavedFilePath = isUnsavedDraft
+            ? null
+            : (!string.IsNullOrWhiteSpace(restoredOriginalFilePath) ? restoredOriginalFilePath : session.Info.FilePath);
         IconGlyph = "\uEA90";
 
         UpdateHeader();
@@ -50,7 +76,18 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
 
         LoadUserBookmarks();
         _ = LoadDocumentMetadataAsync();
+
+        // Immediately snapshot brand-new or draft tabs so even an early crash recovers them
+        if (isUnsavedDraft)
+        {
+            ScheduleRecoverySnapshot(immediate: true, forceBasePdf: true);
+        }
     }
+
+    public string RecoveryId { get; }
+    public string? LegacyDraftSourcePath { get; private set; }
+    public bool HasBakedDocumentEdits { get; private set; }
+    public bool DiscardRecoveryOnDispose { get; set; }
 
     public PdfiumDocumentSession Session { get; private set; }
     public ViewportPageCache Cache { get; private set; }
@@ -128,6 +165,8 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
 
     public bool CanUndo => AnnotationsStore.CanUndo;
     public bool CanRedo => AnnotationsStore.CanRedo;
+    public bool CanUndoDocument => _docUndoStack.Count > 0;
+    public bool CanRedoDocument => _docRedoStack.Count > 0;
 
     [ObservableProperty]
     public partial string DisplayTitle { get; set; } = string.Empty;
@@ -222,6 +261,8 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
     public event Action? VisualOptionsChanged;
     public event Action? LayoutOptionsChanged;
     public event Action? InteractiveOverlaysChanged;
+    public event Action? DocumentPagesChanged;
+    public event Action? SavedSuccessfully;
 
     partial void OnIsUnsavedDraftChanged(bool value) => UpdateHeader();
     partial void OnIsDirtyChanged(bool value) => UpdateHeader();
@@ -235,6 +276,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
 
     private void OnAnnotationStoreChanged()
     {
+        if (_suppressDirtyTracking) return;
         IsDirty = true;
         if (SelectedAnnotation is not null && !AnnotationsStore.Items.Contains(SelectedAnnotation))
             SelectedAnnotation = null;
@@ -242,6 +284,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         OnPropertyChanged(nameof(CanUndo));
         OnPropertyChanged(nameof(CanRedo));
         InteractiveOverlaysChanged?.Invoke();
+        ScheduleRecoverySnapshot();
     }
 
     private void RebuildAnnotationsList()
@@ -394,7 +437,11 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         return AnnotationsStore.RemoveById(id);
     }
 
-    public void MarkEdited() => IsDirty = true;
+    public void MarkEdited()
+    {
+        IsDirty = true;
+        ScheduleRecoverySnapshot();
+    }
 
     public void AddComment(int pageIndex, PdfNormalizedRect rect, string contents, string? author = null)
     {
@@ -584,12 +631,29 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         return item;
     }
 
+    public async Task<string> PrepareCurrentPdfForExportAsync(CancellationToken ct = default)
+    {
+        var sourcePath = Session.Info.FilePath;
+        if (AnnotationsStore.Count == 0 && FormFields.Count == 0 && PendingComments.Count == 0)
+            return sourcePath;
+
+        var staged = Path.Combine(PdfCreatorService.DraftCacheDirectory, $"export_{Guid.NewGuid():N}.pdf");
+        await PdfAnnotationSaver.SaveAsync(
+            sourcePath,
+            staged,
+            AnnotationsStore.Items.ToList(),
+            FormFields.ToList(),
+            PendingComments.ToList(),
+            flatten: false,
+            ct,
+            DocumentPassword);
+        _tempCacheFiles.Add(staged);
+        return staged;
+    }
+
     public async Task ApplyDocumentTransformAsync(Func<string, string, Task> transformAsync)
     {
-        var cacheDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "WinPdf", "DraftCache");
-        Directory.CreateDirectory(cacheDir);
+        var cacheDir = PdfCreatorService.DraftCacheDirectory;
 
         var stageIn = Session.Info.FilePath;
         if (AnnotationsStore.Count > 0 || FormFields.Count > 0 || PendingComments.Count > 0)
@@ -601,6 +665,11 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
             stageIn = baked;
         }
 
+        // Preserve isolated snapshot for document-level Undo before applying transform
+        var undoSnapshot = Path.Combine(cacheDir, $"undo_{Guid.NewGuid():N}.pdf");
+        File.Copy(stageIn, undoSnapshot, overwrite: true);
+        _tempCacheFiles.Add(undoSnapshot);
+
         var nextCache = Path.Combine(cacheDir, $"edit_{Guid.NewGuid():N}.pdf");
         await transformAsync(stageIn, nextCache);
         _tempCacheFiles.Add(nextCache);
@@ -609,17 +678,143 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         var oldCache = Cache;
         var oldSession = Session;
 
+        PushDocumentUndo(undoSnapshot);
+        _docRedoStack.Clear();
+
         Session = newSession;
         Cache = new ViewportPageCache(newSession, prefetchMargin: 2);
-        AnnotationsStore.Clear();
-        PendingComments.Clear();
+        _suppressDirtyTracking = true;
+        try
+        {
+            SelectedAnnotation = null;
+            AnnotationsStore.ClearSilent();
+            PendingComments.Clear();
+        }
+        finally
+        {
+            _suppressDirtyTracking = false;
+        }
+
+        HasBakedDocumentEdits = true;
         IsDirty = true;
+        RebuildThumbnails();
 
         oldCache.Dispose();
         oldSession.Dispose();
 
+        OnPropertyChanged(nameof(CanUndo));
+        OnPropertyChanged(nameof(CanRedo));
+        OnPropertyChanged(nameof(CanUndoDocument));
+        OnPropertyChanged(nameof(CanRedoDocument));
+        OnPropertyChanged(nameof(FileSizeDisplay));
+
         await LoadDocumentMetadataAsync();
         LayoutOptionsChanged?.Invoke();
+        DocumentPagesChanged?.Invoke();
+        ScheduleRecoverySnapshot(immediate: true, forceBasePdf: true);
+    }
+
+    public async Task<bool> UndoDocumentTransformAsync()
+    {
+        if (_docUndoStack.Count == 0 || _disposed) return false;
+
+        var targetSnapshot = _docUndoStack.Pop();
+        if (!File.Exists(targetSnapshot))
+        {
+            OnPropertyChanged(nameof(CanUndoDocument));
+            return false;
+        }
+
+        var currentForRedo = Path.Combine(PdfCreatorService.DraftCacheDirectory, $"redo_{Guid.NewGuid():N}.pdf");
+        File.Copy(Session.Info.FilePath, currentForRedo, overwrite: true);
+        _tempCacheFiles.Add(currentForRedo);
+        _docRedoStack.Push(currentForRedo);
+
+        await SwapSessionFromSnapshotAsync(targetSnapshot);
+        return true;
+    }
+
+    public async Task<bool> RedoDocumentTransformAsync()
+    {
+        if (_docRedoStack.Count == 0 || _disposed) return false;
+
+        var targetSnapshot = _docRedoStack.Pop();
+        if (!File.Exists(targetSnapshot))
+        {
+            OnPropertyChanged(nameof(CanRedoDocument));
+            return false;
+        }
+
+        var currentForUndo = Path.Combine(PdfCreatorService.DraftCacheDirectory, $"undo_{Guid.NewGuid():N}.pdf");
+        File.Copy(Session.Info.FilePath, currentForUndo, overwrite: true);
+        _tempCacheFiles.Add(currentForUndo);
+        PushDocumentUndo(currentForUndo);
+
+        await SwapSessionFromSnapshotAsync(targetSnapshot);
+        return true;
+    }
+
+    private async Task SwapSessionFromSnapshotAsync(string snapshotPath)
+    {
+        var newSession = await PdfiumDocumentSession.OpenAsync(snapshotPath, DocumentPassword);
+        var oldCache = Cache;
+        var oldSession = Session;
+
+        Session = newSession;
+        Cache = new ViewportPageCache(newSession, prefetchMargin: 2);
+        _suppressDirtyTracking = true;
+        try
+        {
+            SelectedAnnotation = null;
+            AnnotationsStore.ClearSilent();
+            PendingComments.Clear();
+        }
+        finally
+        {
+            _suppressDirtyTracking = false;
+        }
+
+        HasBakedDocumentEdits = true;
+        IsDirty = true;
+        RebuildThumbnails();
+
+        oldCache.Dispose();
+        oldSession.Dispose();
+
+        OnPropertyChanged(nameof(CanUndo));
+        OnPropertyChanged(nameof(CanRedo));
+        OnPropertyChanged(nameof(CanUndoDocument));
+        OnPropertyChanged(nameof(CanRedoDocument));
+        OnPropertyChanged(nameof(FileSizeDisplay));
+
+        await LoadDocumentMetadataAsync();
+        LayoutOptionsChanged?.Invoke();
+        DocumentPagesChanged?.Invoke();
+        ScheduleRecoverySnapshot(immediate: true, forceBasePdf: true);
+    }
+
+    private void PushDocumentUndo(string snapshotPath)
+    {
+        _docUndoStack.Push(snapshotPath);
+        if (_docUndoStack.Count > MaxDocumentUndoDepth)
+        {
+            var items = _docUndoStack.ToArray(); // top-first
+            _docUndoStack.Clear();
+            for (var i = MaxDocumentUndoDepth - 1; i >= 0; i--)
+                _docUndoStack.Push(items[i]);
+        }
+    }
+
+    private void RebuildThumbnails()
+    {
+        var paneW = Thumbnails.Count > 0 ? Thumbnails[0].ThumbnailWidth + 44.0 : 244.0;
+        Thumbnails.Clear();
+        for (var i = 0; i < Session.Pages.Count; i++)
+        {
+            Thumbnails.Add(new PageThumbnailItem(i, Session.Pages[i].AspectRatio, paneW));
+        }
+        PageCount = Session.PageCount;
+        CurrentPageNumber = PageCount > 0 ? Math.Clamp(CurrentPageNumber, 1, PageCount) : 0;
     }
 
     public void PlaceSignature(int pageIndex, double centerX, double centerY, SavedSignatureEntry sig)
@@ -664,25 +859,324 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
     public async Task SaveToPathAsync(string destinationPath, bool flatten = false, CancellationToken ct = default)
     {
         var sourcePath = Session.Info.FilePath;
-        await PdfAnnotationSaver.SaveAsync(
-            sourcePath,
-            destinationPath,
-            AnnotationsStore.Items.ToList(),
-            FormFields.ToList(),
-            PendingComments.ToList(),
-            flatten,
-            ct,
-            DocumentPassword);
+        var fullSrc = Path.GetFullPath(sourcePath);
+        var fullDst = Path.GetFullPath(destinationPath);
+        var isSameFile = string.Equals(fullSrc, fullDst, StringComparison.OrdinalIgnoreCase);
+
+        // If saving in-place on an already clean document with no edits, still confirm cleanly without rewriting
+        if (!flatten && isSameFile && !HasUnsavedChanges && AnnotationsStore.Count == 0 && PendingComments.Count == 0 && !HasBakedDocumentEdits)
+        {
+            CancelAndDeleteRecovery();
+            if (!PdfCreatorService.IsInternalDraftPath(fullDst))
+                RecentFilesStore.Record(fullDst, PageCount);
+            SavedSuccessfully?.Invoke();
+            return;
+        }
+
+        var releasedForMove = false;
+        Action? beforeReplace = null;
+        if (isSameFile && Session.HoldsFileHandle)
+        {
+            beforeReplace = () =>
+            {
+                Cache.Dispose();
+                Session.Dispose();
+                releasedForMove = true;
+            };
+        }
+
+        try
+        {
+            await PdfAnnotationSaver.SaveAsync(
+                sourcePath,
+                destinationPath,
+                AnnotationsStore.Items.ToList(),
+                FormFields.ToList(),
+                PendingComments.ToList(),
+                flatten,
+                ct,
+                DocumentPassword,
+                beforeReplace);
+        }
+        catch
+        {
+            // If we released a file-backed session before an unsuccessful move, reopen so the tab stays alive
+            if (releasedForMove && !_disposed && File.Exists(sourcePath))
+            {
+                try
+                {
+                    var recoveredSession = await PdfiumDocumentSession.OpenAsync(sourcePath, DocumentPassword);
+                    Session = recoveredSession;
+                    Cache = new ViewportPageCache(recoveredSession, prefetchMargin: 2);
+                    LayoutOptionsChanged?.Invoke();
+                }
+                catch
+                {
+                }
+            }
+            throw;
+        }
 
         if (!flatten)
         {
+            var newSession = await PdfiumDocumentSession.OpenAsync(destinationPath, DocumentPassword, ct);
+            var oldCache = Cache;
+            var oldSession = Session;
+
+            Session = newSession;
+            Cache = new ViewportPageCache(newSession, prefetchMargin: 2);
+
+            if (!releasedForMove)
+            {
+                oldCache.Dispose();
+                oldSession.Dispose();
+            }
+
+            _suppressDirtyTracking = true;
+            try
+            {
+                SelectedAnnotation = null;
+                AnnotationsStore.ClearSilent();
+                PendingComments.Clear();
+            }
+            finally
+            {
+                _suppressDirtyTracking = false;
+            }
+
+            var oldLegacyDraft = LegacyDraftSourcePath;
+            LegacyDraftSourcePath = null;
+
             SavedFilePath = destinationPath;
             DisplayTitle = Path.GetFileName(destinationPath);
             IsUnsavedDraft = false;
             IsDirty = false;
+            HasBakedDocumentEdits = false;
+            _docUndoStack.Clear();
+            _docRedoStack.Clear();
+            RebuildThumbnails();
+
+            // Remove old temp cache files that are no longer needed
+            foreach (var tempPath in _tempCacheFiles.ToArray())
+            {
+                if (!string.Equals(Path.GetFullPath(tempPath), fullDst, StringComparison.OrdinalIgnoreCase))
+                    PdfCreatorService.TryDeleteDraftFile(tempPath);
+            }
+            _tempCacheFiles.Clear();
+
+            // Clean up legacy internal draft once user has saved it to a real location
+            if (!string.IsNullOrWhiteSpace(oldLegacyDraft) &&
+                !string.Equals(Path.GetFullPath(oldLegacyDraft), fullDst, StringComparison.OrdinalIgnoreCase))
+            {
+                RecentFilesStore.Remove(oldLegacyDraft);
+                PdfCreatorService.TryDeleteLegacyDraftFile(oldLegacyDraft);
+            }
+
+            CancelAndDeleteRecovery();
+
+            OnPropertyChanged(nameof(ActiveFilePath));
+            OnPropertyChanged(nameof(FileSizeDisplay));
+            OnPropertyChanged(nameof(CanUndo));
+            OnPropertyChanged(nameof(CanRedo));
+            OnPropertyChanged(nameof(CanUndoDocument));
+            OnPropertyChanged(nameof(CanRedoDocument));
+            OnPropertyChanged(nameof(HasUnsavedChanges));
+
+            await LoadDocumentMetadataAsync();
+            LayoutOptionsChanged?.Invoke();
+            VisualOptionsChanged?.Invoke();
+            InteractiveOverlaysChanged?.Invoke();
+            DocumentPagesChanged?.Invoke();
+            SavedSuccessfully?.Invoke();
         }
-        RecentFilesStore.Record(destinationPath, PageCount);
+        else if (releasedForMove && !_disposed && File.Exists(sourcePath))
+        {
+            var reopened = await PdfiumDocumentSession.OpenAsync(sourcePath, DocumentPassword, ct);
+            Session = reopened;
+            Cache = new ViewportPageCache(reopened, prefetchMargin: 2);
+            LayoutOptionsChanged?.Invoke();
+        }
+
+        if (!PdfCreatorService.IsInternalDraftPath(destinationPath))
+            RecentFilesStore.Record(destinationPath, PageCount);
         LoadUserBookmarks();
+    }
+
+    public void RestoreRecoveredState(RecoveryManifest manifest)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        _recoveryCreatedUtc = manifest.CreatedUtc == default ? DateTimeOffset.UtcNow : manifest.CreatedUtc;
+
+        _suppressDirtyTracking = true;
+        try
+        {
+            if (manifest.Annotations.Count > 0)
+                AnnotationsStore.RestoreItems(manifest.Annotations);
+
+            PendingComments.Clear();
+            foreach (var c in manifest.PendingComments)
+                PendingComments.Add(c);
+
+            if (manifest.FormFieldValues.Count > 0)
+            {
+                _pendingRecoveredFormValues = manifest.FormFieldValues.ToList();
+                ApplyPendingRecoveredFormValues();
+            }
+        }
+        finally
+        {
+            _suppressDirtyTracking = false;
+        }
+
+        if (manifest.CurrentPageNumber >= 1 && manifest.CurrentPageNumber <= PageCount)
+            CurrentPageNumber = manifest.CurrentPageNumber;
+
+        HasBakedDocumentEdits = manifest.HasBakedDocumentEdits;
+        if (!IsUnsavedDraft)
+            IsDirty = true;
+
+        RebuildAnnotationsList();
+        OnPropertyChanged(nameof(CanUndo));
+        OnPropertyChanged(nameof(CanRedo));
+        InteractiveOverlaysChanged?.Invoke();
+
+        // Claim ownership of this recovery entry with our current PID
+        ScheduleRecoverySnapshot(immediate: true, forceBasePdf: false);
+    }
+
+    public void ScheduleRecoverySnapshot(bool immediate = false, bool forceBasePdf = false)
+    {
+        if (_disposed) return;
+        if (!HasUnsavedChanges && AnnotationsStore.Count == 0 && PendingComments.Count == 0 && !HasBakedDocumentEdits)
+            return;
+
+        CancellationToken token;
+        lock (_recoverySync)
+        {
+            _recoveryDebounceCts?.Cancel();
+            _recoveryDebounceCts?.Dispose();
+            _recoveryDebounceCts = new CancellationTokenSource();
+            token = _recoveryDebounceCts.Token;
+        }
+
+        var manifest = BuildRecoveryManifest();
+        var basePdfPath = Session.Info.FilePath;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (!immediate)
+                    await Task.Delay(900, token);
+                if (token.IsCancellationRequested || _disposed) return;
+
+                RecoveryStore.SaveSnapshot(manifest, basePdfPath, forceCopyBasePdf: forceBasePdf);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch
+            {
+            }
+        });
+    }
+
+    public void FlushRecoverySnapshotSync()
+    {
+        if (_disposed) return;
+        if (!HasUnsavedChanges && AnnotationsStore.Count == 0 && PendingComments.Count == 0 && !HasBakedDocumentEdits)
+            return;
+
+        lock (_recoverySync)
+        {
+            _recoveryDebounceCts?.Cancel();
+        }
+
+        try
+        {
+            var manifest = BuildRecoveryManifest();
+            RecoveryStore.SaveSnapshot(manifest, Session.Info.FilePath, forceCopyBasePdf: false);
+        }
+        catch
+        {
+        }
+    }
+
+    private void CancelAndDeleteRecovery()
+    {
+        lock (_recoverySync)
+        {
+            _recoveryDebounceCts?.Cancel();
+            _recoveryDebounceCts?.Dispose();
+            _recoveryDebounceCts = null;
+        }
+        RecoveryStore.Delete(RecoveryId);
+    }
+
+    private RecoveryManifest BuildRecoveryManifest()
+    {
+        var formValues = FormFields
+            .Select(f => new RecoveryFormFieldValue
+            {
+                Name = f.Name,
+                Kind = f.Kind,
+                TextValue = f.TextValue,
+                BoolValue = f.BoolValue
+            })
+            .ToList();
+
+        return new RecoveryManifest
+        {
+            RecoveryId = RecoveryId,
+            DisplayTitle = DisplayTitle,
+            OriginalFilePath = IsUnsavedDraft ? null : SavedFilePath,
+            LegacyDraftSourcePath = LegacyDraftSourcePath,
+            IsUnsavedDraft = IsUnsavedDraft,
+            HasBakedDocumentEdits = HasBakedDocumentEdits,
+            IsPasswordProtected = IsPasswordProtected,
+            PageCount = PageCount,
+            CurrentPageNumber = Math.Clamp(CurrentPageNumber, 1, Math.Max(1, PageCount)),
+            CreatedUtc = _recoveryCreatedUtc,
+            LastUpdatedUtc = DateTimeOffset.UtcNow,
+            OwnerProcessId = Environment.ProcessId,
+            Annotations = AnnotationsStore.Items.ToList(),
+            FormFieldValues = formValues,
+            PendingComments = PendingComments.ToList()
+        };
+    }
+
+    private void ApplyPendingRecoveredFormValues()
+    {
+        if (_pendingRecoveredFormValues is null || _pendingRecoveredFormValues.Count == 0 || FormFields.Count == 0)
+            return;
+
+        var map = _pendingRecoveredFormValues.ToDictionary(v => v.Name, StringComparer.Ordinal);
+        foreach (var field in FormFields)
+        {
+            if (map.TryGetValue(field.Name, out var saved))
+            {
+                if (field.Kind == PdfFormFieldKind.CheckBox)
+                    field.BoolValue = saved.BoolValue;
+                else
+                    field.TextValue = saved.TextValue;
+            }
+        }
+        _pendingRecoveredFormValues = null;
+    }
+
+    private static bool IsRecoveryPath(string? filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath)) return false;
+        try
+        {
+            var full = Path.GetFullPath(filePath);
+            var root = Path.GetFullPath(RecoveryStore.RecoveryRootDirectory).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            return full.StartsWith(root, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     partial void OnZoomFactorChanged(float value) => OnPropertyChanged(nameof(ZoomPercentText));
@@ -763,6 +1257,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
             foreach (var f in formsTask.Result)
                 FormFields.Add(f);
 
+            ApplyPendingRecoveredFormValues();
             InteractiveOverlaysChanged?.Invoke();
         }
         catch
@@ -902,10 +1397,27 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
     public override void Dispose()
     {
         if (_disposed) return;
+
+        // Preserve crash/unexpected-close recovery unless the user explicitly saved or closed/discarded this tab
+        if (DiscardRecoveryOnDispose || !HasUnsavedChanges)
+        {
+            CancelAndDeleteRecovery();
+        }
+        else
+        {
+            FlushRecoverySnapshotSync();
+        }
+
         _disposed = true;
         AnnotationsStore.Changed -= OnAnnotationStoreChanged;
         _searchCts?.Cancel();
         _searchCts?.Dispose();
+        lock (_recoverySync)
+        {
+            _recoveryDebounceCts?.Cancel();
+            _recoveryDebounceCts?.Dispose();
+            _recoveryDebounceCts = null;
+        }
         Cache.Dispose();
         Session.Dispose();
 

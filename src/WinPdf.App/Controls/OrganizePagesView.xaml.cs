@@ -1,0 +1,364 @@
+using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.Runtime.InteropServices.WindowsRuntime;
+using CommunityToolkit.Mvvm.ComponentModel;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media.Imaging;
+using WinPdf.App.Services;
+using WinPdf.App.ViewModels;
+using WinPdf.Core.Models;
+
+namespace WinPdf.App.Controls;
+
+public sealed partial class OrganizePageCardItem : ObservableObject
+{
+    public OrganizePageCardItem(int pageIndex, double widthPoints, double heightPoints, double cardWidth)
+    {
+        OriginalPageIndex = pageIndex;
+        WidthPoints = widthPoints;
+        HeightPoints = heightPoints;
+        PageLabel = $"Page {pageIndex + 1}";
+        DimensionsText = $"{widthPoints / 72.0:0.0} × {heightPoints / 72.0:0.0} in";
+        UpdateScale(cardWidth);
+    }
+
+    public int OriginalPageIndex { get; }
+    public double WidthPoints { get; }
+    public double HeightPoints { get; }
+    public string PageLabel { get; }
+    public string DimensionsText { get; }
+
+    [ObservableProperty]
+    public partial double CardWidth { get; set; } = 188.0;
+
+    [ObservableProperty]
+    public partial double PreviewHeight { get; set; } = 212.0;
+
+    public void UpdateScale(double cardWidth)
+    {
+        var clamped = Math.Clamp(cardWidth, 140.0, 280.0);
+        CardWidth = clamped;
+        PreviewHeight = Math.Round((clamped - 20.0) * 1.22);
+    }
+}
+
+public sealed partial class OrganizePagesView : UserControl
+{
+    private DocumentTabViewModel? _vm;
+    private readonly ObservableCollection<OrganizePageCardItem> _cards = [];
+    private bool _isRebuilding;
+    private bool _pendingReorderDispatch;
+    private long _renderEpoch;
+    private double _cardWidth = 188.0;
+
+    public OrganizePagesView()
+    {
+        InitializeComponent();
+        PagesGridView.ItemsSource = _cards;
+        _cards.CollectionChanged += Cards_CollectionChanged;
+    }
+
+    public event Action? SelectionChanged;
+    public event Action<IReadOnlyList<int>>? ReorderRequested;
+    public event Action<IReadOnlyList<int>, int>? RotateRequested;
+    public event Action<IReadOnlyList<int>>? DuplicateRequested;
+    public event Action<IReadOnlyList<int>>? DeleteRequested;
+    public event Action<int>? InsertBlankAtRequested;
+    public event Action<IReadOnlyList<int>>? ExtractRequested;
+    public event Action<int>? OpenPageInReadModeRequested;
+
+    public IReadOnlyList<int> GetSelectedPageIndices()
+    {
+        return PagesGridView.SelectedItems
+            .OfType<OrganizePageCardItem>()
+            .Select(c => c.OriginalPageIndex)
+            .Distinct()
+            .OrderBy(i => i)
+            .ToList();
+    }
+
+    public int SelectedCount => PagesGridView.SelectedItems.Count;
+
+    public void Attach(DocumentTabViewModel viewModel)
+    {
+        Detach();
+        _vm = viewModel;
+        _vm.DocumentPagesChanged += OnDocumentPagesChanged;
+        RefreshCards();
+    }
+
+    public void Detach()
+    {
+        if (_vm is not null)
+        {
+            _vm.DocumentPagesChanged -= OnDocumentPagesChanged;
+            _vm = null;
+        }
+        _renderEpoch++;
+        _isRebuilding = true;
+        try
+        {
+            _cards.Clear();
+        }
+        finally
+        {
+            _isRebuilding = false;
+        }
+    }
+
+    public void RefreshCards(IReadOnlyCollection<int>? restoreSelection = null)
+    {
+        if (_vm is null) return;
+        _renderEpoch++;
+        _isRebuilding = true;
+        try
+        {
+            _cards.Clear();
+            var pages = _vm.Session.Pages;
+            for (var i = 0; i < pages.Count; i++)
+            {
+                _cards.Add(new OrganizePageCardItem(i, pages[i].WidthPoints, pages[i].HeightPoints, _cardWidth));
+            }
+
+            if (restoreSelection is { Count: > 0 })
+            {
+                var set = new HashSet<int>(restoreSelection);
+                foreach (var card in _cards)
+                {
+                    if (set.Contains(card.OriginalPageIndex))
+                        PagesGridView.SelectedItems.Add(card);
+                }
+            }
+        }
+        finally
+        {
+            _isRebuilding = false;
+        }
+
+        UpdateStatusHint();
+        SelectionChanged?.Invoke();
+    }
+
+    public void SelectAll()
+    {
+        PagesGridView.SelectAll();
+        UpdateStatusHint();
+        SelectionChanged?.Invoke();
+    }
+
+    public void ClearSelection()
+    {
+        PagesGridView.SelectedItems.Clear();
+        UpdateStatusHint();
+        SelectionChanged?.Invoke();
+    }
+
+    public void SelectOddPages()
+    {
+        PagesGridView.SelectedItems.Clear();
+        for (var i = 0; i < _cards.Count; i += 2)
+            PagesGridView.SelectedItems.Add(_cards[i]);
+        UpdateStatusHint();
+        SelectionChanged?.Invoke();
+    }
+
+    public void SelectEvenPages()
+    {
+        PagesGridView.SelectedItems.Clear();
+        for (var i = 1; i < _cards.Count; i += 2)
+            PagesGridView.SelectedItems.Add(_cards[i]);
+        UpdateStatusHint();
+        SelectionChanged?.Invoke();
+    }
+
+    public void InvertSelection()
+    {
+        var currentlySelected = new HashSet<OrganizePageCardItem>(PagesGridView.SelectedItems.OfType<OrganizePageCardItem>());
+        PagesGridView.SelectedItems.Clear();
+        foreach (var card in _cards)
+        {
+            if (!currentlySelected.Contains(card))
+                PagesGridView.SelectedItems.Add(card);
+        }
+        UpdateStatusHint();
+        SelectionChanged?.Invoke();
+    }
+
+    private void OnDocumentPagesChanged()
+    {
+        DispatcherQueue.TryEnqueue(() => RefreshCards());
+    }
+
+    private void Cards_CollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (_isRebuilding || _vm is null) return;
+        if (e.Action != NotifyCollectionChangedAction.Add && e.Action != NotifyCollectionChangedAction.Move)
+            return;
+
+        if (_pendingReorderDispatch) return;
+        _pendingReorderDispatch = true;
+
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            _pendingReorderDispatch = false;
+            if (_isRebuilding || _vm is null) return;
+            if (_cards.Count != _vm.PageCount) return;
+
+            var newOrder = _cards.Select(c => c.OriginalPageIndex).ToList();
+            var isIdentity = true;
+            for (var i = 0; i < newOrder.Count; i++)
+            {
+                if (newOrder[i] != i)
+                {
+                    isIdentity = false;
+                    break;
+                }
+            }
+
+            if (!isIdentity)
+            {
+                ReorderRequested?.Invoke(newOrder);
+            }
+        });
+    }
+
+    private void PagesGridView_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        if (args.ItemContainer.ContentTemplateRoot is not FrameworkElement root) return;
+        if (root.FindName("CardPreviewImage") is not Image img) return;
+
+        if (args.InRecycleQueue)
+        {
+            img.Source = null;
+            return;
+        }
+
+        if (args.Item is not OrganizePageCardItem card) return;
+
+        if (args.Phase == 0)
+        {
+            img.Source = null;
+            args.RegisterUpdateCallback(LoadPreviewAsync);
+            args.Handled = true;
+        }
+
+        async void LoadPreviewAsync(ListViewBase s, ContainerContentChangingEventArgs e)
+        {
+            var vm = _vm;
+            var epoch = _renderEpoch;
+            if (vm is null || e.InRecycleQueue || card.OriginalPageIndex >= vm.Session.PageCount) return;
+
+            try
+            {
+                var renderW = Math.Clamp((int)Math.Round(_cardWidth * 1.6), 220, 460);
+                using var bmp = await vm.Session.RenderPageAsync(card.OriginalPageIndex, renderW, ReadingTheme.Light, 0);
+                if (e.InRecycleQueue || _vm != vm || epoch != _renderEpoch) return;
+
+                var wb = new WriteableBitmap(bmp.PixelWidth, bmp.PixelHeight);
+                using (var stream = wb.PixelBuffer.AsStream())
+                {
+                    stream.Write(bmp.Pixels);
+                }
+                wb.Invalidate();
+                img.Source = wb;
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private void PagesGridView_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isRebuilding) return;
+        UpdateStatusHint();
+        SelectionChanged?.Invoke();
+    }
+
+    private void UpdateStatusHint()
+    {
+        var total = _cards.Count;
+        var sel = PagesGridView.SelectedItems.Count;
+        StatusHintText.Text = sel > 0
+            ? $"{sel} of {total} {(total == 1 ? "page" : "pages")} selected · Drag any page to reorder · Double-click to open"
+            : $"{total} {(total == 1 ? "page" : "pages")} · Drag pages to reorder · Ctrl+Click or Shift+Click to multi-select";
+    }
+
+    private void CardSizeSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        _cardWidth = e.NewValue;
+        foreach (var card in _cards)
+            card.UpdateScale(_cardWidth);
+    }
+
+    private IReadOnlyList<int> ResolveActionTargets(int clickedPageIndex)
+    {
+        var selected = GetSelectedPageIndices();
+        if (selected.Count > 0 && selected.Contains(clickedPageIndex))
+            return selected;
+        return new[] { clickedPageIndex };
+    }
+
+    private void CardContextFlyout_Opening(object sender, object e)
+    {
+        if (sender is MenuFlyout flyout)
+            SystemEffectsService.ApplyToFlyout(flyout);
+    }
+
+    private void PageCard_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is int idx)
+            OpenPageInReadModeRequested?.Invoke(idx);
+    }
+
+    private void ContextOpenPage_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is int idx)
+            OpenPageInReadModeRequested?.Invoke(idx);
+    }
+
+    private void CardRotateLeft_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is int idx)
+            RotateRequested?.Invoke(ResolveActionTargets(idx), -90);
+    }
+
+    private void CardRotateRight_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is int idx)
+            RotateRequested?.Invoke(ResolveActionTargets(idx), 90);
+    }
+
+    private void CardDuplicate_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is int idx)
+            DuplicateRequested?.Invoke(ResolveActionTargets(idx));
+    }
+
+    private void CardDelete_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is int idx)
+            DeleteRequested?.Invoke(ResolveActionTargets(idx));
+    }
+
+    private void ContextInsertBefore_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is int idx)
+            InsertBlankAtRequested?.Invoke(idx);
+    }
+
+    private void ContextInsertAfter_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is int idx)
+            InsertBlankAtRequested?.Invoke(idx + 1);
+    }
+
+    private void ContextExtract_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is int idx)
+            ExtractRequested?.Invoke(ResolveActionTargets(idx));
+    }
+}

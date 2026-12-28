@@ -31,6 +31,7 @@ public sealed partial class DocumentTabView : UserControl
     private bool _isFullScreenChrome;
     private bool _appliedInitialZoom;
     private bool _isSmallToolbar;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _saveFeedbackTimer;
 
     public DocumentTabView()
     {
@@ -39,6 +40,11 @@ public sealed partial class DocumentTabView : UserControl
         SystemEffectsService.PreferencesChanged += OnSystemPreferencesChanged;
         SystemEffectsService.AttachComboBox(ModeDropdownCombo);
         SystemEffectsService.AttachComboBox(NavSectionCombo);
+
+        _saveFeedbackTimer = DispatcherQueue.CreateTimer();
+        _saveFeedbackTimer.Interval = TimeSpan.FromMilliseconds(1800);
+        _saveFeedbackTimer.IsRepeating = false;
+        _saveFeedbackTimer.Tick += (_, _) => ResetSaveFeedbackUi();
     }
 
     public DocumentTabViewModel? ViewModel => _vm;
@@ -99,6 +105,8 @@ public sealed partial class DocumentTabView : UserControl
         SystemEffectsService.ApplyToFlyout(InsertElementsFlyout);
         SystemEffectsService.ApplyToFlyout(ProtectFlyout);
         SystemEffectsService.ApplyToFlyout(EditOverflowFlyout);
+        SystemEffectsService.ApplyToFlyout(OrganizeInsertFlyout);
+        SystemEffectsService.ApplyToFlyout(OrganizeOverflowFlyout);
         SystemEffectsService.ApplyToFlyout(CustomColorFlyout);
         SystemEffectsService.ApplyToFloatingSurface(SearchBarBorder);
         SyncAnnotationToolUi();
@@ -134,7 +142,19 @@ public sealed partial class DocumentTabView : UserControl
         EditRedactLabel.Visibility = Visibility.Visible;
         EditProtectLabel.Visibility = Visibility.Visible;
 
-        // 3. Shared Save button label hides cleanly on very small windows
+        // 3. Organize toolbar responsive overflow
+        var narrowOrganize = w < 940.0;
+        var compactOrgLabels = w < 660.0;
+        OrganizeSecondaryGroup.Visibility = narrowOrganize ? Visibility.Collapsed : Visibility.Visible;
+        OrganizeOverflowBtn.Visibility = narrowOrganize ? Visibility.Visible : Visibility.Collapsed;
+        var orgLabelVis = compactOrgLabels ? Visibility.Collapsed : Visibility.Visible;
+        OrgRotateLeftLabel.Visibility = orgLabelVis;
+        OrgRotateRightLabel.Visibility = orgLabelVis;
+        OrgInsertLabel.Visibility = orgLabelVis;
+        OrgDuplicateLabel.Visibility = orgLabelVis;
+        OrgDeleteLabel.Visibility = orgLabelVis;
+
+        // 4. Shared Save button label hides cleanly on very small windows
         SubToolbarSaveLabel.Visibility = w < 600.0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
@@ -221,8 +241,10 @@ public sealed partial class DocumentTabView : UserControl
     public void Attach(DocumentTabViewModel viewModel)
     {
         Detach();
+        SystemEffectsService.PreferencesChanged += OnSystemPreferencesChanged;
         _vm = viewModel;
         _vm.PropertyChanged += OnViewModelPropertyChanged;
+        _vm.SavedSuccessfully += OnViewModelSavedSuccessfully;
 
         ThumbnailsList.ItemsSource = _vm.Thumbnails;
         OutlineTree.ItemsSource = _vm.Bookmarks;
@@ -279,12 +301,16 @@ public sealed partial class DocumentTabView : UserControl
         Viewport.AttachmentPinDeleteRequested -= Viewport_AttachmentPinDeleteRequested;
         Viewport.AttachmentPinDeleteRequested += Viewport_AttachmentPinDeleteRequested;
         SyncAnnotationToolUi();
+        WireOrganizeEvents();
+        OrganizePagesGrid.Attach(_vm);
         Viewport.Attach(_vm);
     }
 
     public void Detach()
     {
         SystemEffectsService.PreferencesChanged -= OnSystemPreferencesChanged;
+        UnwireOrganizeEvents();
+        OrganizePagesGrid.Detach();
         _printService?.Dispose();
         _printService = null;
         Viewport.CommentSpotClicked -= Viewport_CommentSpotClicked;
@@ -303,19 +329,74 @@ public sealed partial class DocumentTabView : UserControl
         Viewport.AttachmentPinMoved -= Viewport_AttachmentPinMoved;
         Viewport.AttachmentPinDeleteRequested -= Viewport_AttachmentPinDeleteRequested;
 
+        _saveFeedbackTimer.Stop();
+        ResetSaveFeedbackUi();
         if (_vm is not null)
         {
             _vm.PropertyChanged -= OnViewModelPropertyChanged;
+            _vm.SavedSuccessfully -= OnViewModelSavedSuccessfully;
             _vm = null;
         }
         Viewport.Detach();
     }
 
-    public void Undo() { if (_vm?.ActiveMode is AppWorkspaceMode.Annotate or AppWorkspaceMode.Edit) _vm.UndoAnnotation(); }
-    public void Redo() { if (_vm?.ActiveMode is AppWorkspaceMode.Annotate or AppWorkspaceMode.Edit) _vm.RedoAnnotation(); }
-    public bool TryDeleteSelectedAnnotation() =>
-        _vm?.ActiveMode is AppWorkspaceMode.Annotate or AppWorkspaceMode.Edit &&
-        _vm.DeleteSelectedAnnotation();
+    private void OnViewModelSavedSuccessfully()
+    {
+        DispatcherQueue.TryEnqueue(ShowSavedFeedbackUi);
+    }
+
+    private void ShowSavedFeedbackUi()
+    {
+        _saveFeedbackTimer.Stop();
+        SubToolbarSaveIcon.Glyph = "\uE73E";
+        SubToolbarSaveLabel.Text = "Saved";
+        InspectorSaveIcon.Glyph = "\uE73E";
+        InspectorSaveLabel.Text = "Saved";
+        OrganizeInspectorSaveIcon.Glyph = "\uE73E";
+        OrganizeInspectorSaveLabel.Text = "Saved";
+        _saveFeedbackTimer.Start();
+    }
+
+    private void ResetSaveFeedbackUi()
+    {
+        SubToolbarSaveIcon.Glyph = "\uE74E";
+        SubToolbarSaveLabel.Text = "Save";
+        InspectorSaveIcon.Glyph = "\uE74E";
+        InspectorSaveLabel.Text = "Save PDF";
+        OrganizeInspectorSaveIcon.Glyph = "\uE74E";
+        OrganizeInspectorSaveLabel.Text = "Save PDF";
+    }
+
+    public void Undo()
+    {
+        if (_vm is null) return;
+        if (_vm.ActiveMode == AppWorkspaceMode.Organize) _ = _vm.UndoDocumentTransformAsync();
+        else if (_vm.ActiveMode is AppWorkspaceMode.Annotate or AppWorkspaceMode.Edit) _vm.UndoAnnotation();
+    }
+
+    public void Redo()
+    {
+        if (_vm is null) return;
+        if (_vm.ActiveMode == AppWorkspaceMode.Organize) _ = _vm.RedoDocumentTransformAsync();
+        else if (_vm.ActiveMode is AppWorkspaceMode.Annotate or AppWorkspaceMode.Edit) _vm.RedoAnnotation();
+    }
+
+    public bool TryDeleteSelectedAnnotation()
+    {
+        if (_vm is null) return false;
+        if (_vm.ActiveMode == AppWorkspaceMode.Organize)
+        {
+            var selected = OrganizePagesGrid.GetSelectedPageIndices();
+            if (selected.Count > 0)
+            {
+                _ = ExecuteDeletePagesAsync(selected);
+                return true;
+            }
+            return false;
+        }
+        return _vm.ActiveMode is AppWorkspaceMode.Annotate or AppWorkspaceMode.Edit &&
+            _vm.DeleteSelectedAnnotation();
+    }
 
     public bool TryClearActiveTool()
     {
@@ -384,7 +465,10 @@ public sealed partial class DocumentTabView : UserControl
         {
             case nameof(DocumentTabViewModel.DisplayTitle):
             case nameof(DocumentTabViewModel.IsUnsavedDraft):
+            case nameof(DocumentTabViewModel.FileSizeDisplay):
+            case nameof(DocumentTabViewModel.PageCount):
                 UpdateDocumentInfoText();
+                PageCountText.Text = $"/ {_vm.PageCount}";
                 break;
             case nameof(DocumentTabViewModel.CurrentPageNumber):
                 if (PageNumberBox.FocusState == FocusState.Unfocused)
@@ -419,7 +503,10 @@ public sealed partial class DocumentTabView : UserControl
             case nameof(DocumentTabViewModel.SelectedAnnotation):
             case nameof(DocumentTabViewModel.CanUndo):
             case nameof(DocumentTabViewModel.CanRedo):
+            case nameof(DocumentTabViewModel.CanUndoDocument):
+            case nameof(DocumentTabViewModel.CanRedoDocument):
                 SyncAnnotationToolUi();
+                UpdateOrganizeUiState();
                 break;
         }
     }
@@ -810,6 +897,7 @@ public sealed partial class DocumentTabView : UserControl
     private void ApplyWorkspaceMode(AppWorkspaceMode mode)
     {
         if (_vm is null) return;
+        var previousMode = _vm.ActiveMode;
         _vm.ActiveMode = mode;
 
         _syncingControls = true;
@@ -825,14 +913,20 @@ public sealed partial class DocumentTabView : UserControl
 
         var isAnnotate = mode == AppWorkspaceMode.Annotate;
         var isEdit = mode == AppWorkspaceMode.Edit;
-        var showSubBar = isAnnotate || isEdit;
+        var isOrganize = mode == AppWorkspaceMode.Organize;
+        var showSubBar = isAnnotate || isEdit || isOrganize;
 
         AnnotationToolbarBorder.Visibility = showSubBar ? Visibility.Visible : Visibility.Collapsed;
         AnnotateToolsRow.Visibility = isAnnotate ? Visibility.Visible : Visibility.Collapsed;
         EditToolsRow.Visibility = isEdit ? Visibility.Visible : Visibility.Collapsed;
-        AddCommentActionBar.Visibility = showSubBar ? Visibility.Visible : Visibility.Collapsed;
+        OrganizeToolsRow.Visibility = isOrganize ? Visibility.Visible : Visibility.Collapsed;
+        AddCommentActionBar.Visibility = (isAnnotate || isEdit) ? Visibility.Visible : Visibility.Collapsed;
 
-        AnnotationInspectorSection.Visibility = showSubBar ? Visibility.Visible : Visibility.Collapsed;
+        Viewport.Visibility = isOrganize ? Visibility.Collapsed : Visibility.Visible;
+        OrganizePagesGrid.Visibility = isOrganize ? Visibility.Visible : Visibility.Collapsed;
+
+        AnnotationInspectorSection.Visibility = (isAnnotate || isEdit) ? Visibility.Visible : Visibility.Collapsed;
+        OrganizeInspectorSection.Visibility = isOrganize ? Visibility.Visible : Visibility.Collapsed;
         InspectorEditControls.Visibility = isEdit ? Visibility.Visible : Visibility.Collapsed;
         InspectorFlattenBtn.Visibility = isEdit ? Visibility.Visible : Visibility.Collapsed;
 
@@ -844,17 +938,27 @@ public sealed partial class DocumentTabView : UserControl
         UpdateModeContextCopy(mode);
         SyncAnnotationToolUi();
 
-        // On small windows, auto-hide the nav panel in Annotate/Edit so the inspector sits cleanly beside
-        // the PDF and the window can still shrink down to a small minimum size
-        if (isAnnotate || isEdit)
+        if (isOrganize)
+        {
+            if (previousMode != AppWorkspaceMode.Organize)
+                _wasLeftPaneOpenBeforeOrganize = _vm.IsLeftPaneOpen;
+            _vm.IsLeftPaneOpen = false;
+            _vm.IsRightPaneOpen = true;
+            OrganizePagesGrid.RefreshCards();
+            UpdateOrganizeUiState();
+        }
+        else if (isAnnotate || isEdit)
         {
             if (ActualWidth > 0 && ActualWidth < 960.0)
                 _vm.IsLeftPaneOpen = false;
             _vm.IsRightPaneOpen = true;
         }
-        else if (mode != AppWorkspaceMode.Read && !_isSmallToolbar)
+        else
         {
-            _vm.IsRightPaneOpen = true;
+            if (previousMode == AppWorkspaceMode.Organize)
+                _vm.IsLeftPaneOpen = _wasLeftPaneOpenBeforeOrganize;
+            if (mode != AppWorkspaceMode.Read && !_isSmallToolbar)
+                _vm.IsRightPaneOpen = true;
         }
     }
 
@@ -873,7 +977,7 @@ public sealed partial class DocumentTabView : UserControl
         {
             AppWorkspaceMode.Read => ("Read mode", "Pinch or Ctrl+Scroll to zoom, drag to pan, Ctrl+F to search."),
             AppWorkspaceMode.Convert => ("Convert & OCR (M4)", "Offline Office/image conversion and Windows OCR unlock in Milestone 4."),
-            AppWorkspaceMode.Organize => ("Organize pages (M3)", "Merge, split, extract, reorder, crop, resize & compress unlock in Milestone 3."),
+            AppWorkspaceMode.Organize => ("Organize pages", "Drag thumbnails to reorder, multi-select to rotate/delete/extract, or merge, split, crop, resize & compress."),
             _ => ("Read mode", string.Empty)
         };
     }
@@ -1079,8 +1183,8 @@ public sealed partial class DocumentTabView : UserControl
                 t is AnnotationToolKind.Link or AnnotationToolKind.Redact;
             SetDropdownButtonActive(EditOverflowBtn, editOverflowActive, null);
 
-            UndoAnnotBtn.IsEnabled = _vm.CanUndo;
-            RedoAnnotBtn.IsEnabled = _vm.CanRedo;
+            UndoAnnotBtn.IsEnabled = _vm.ActiveMode == AppWorkspaceMode.Organize ? _vm.CanUndoDocument : _vm.CanUndo;
+            RedoAnnotBtn.IsEnabled = _vm.ActiveMode == AppWorkspaceMode.Organize ? _vm.CanRedoDocument : _vm.CanRedo;
 
             // Contextual Inspector Panels (show only relevant controls for active tool or selected element)
             var hasColor = effectiveKind is not (AnnotationToolKind.Image or AnnotationToolKind.Redact or AnnotationToolKind.Eraser);
@@ -2291,8 +2395,8 @@ public sealed partial class DocumentTabView : UserControl
         if (_vm is not null) _vm.SignatureWidthFraction = e.NewValue / 100.0;
     }
 
-    private void UndoAnnot_Click(object sender, RoutedEventArgs e) => _vm?.UndoAnnotation();
-    private void RedoAnnot_Click(object sender, RoutedEventArgs e) => _vm?.RedoAnnotation();
+    private void UndoAnnot_Click(object sender, RoutedEventArgs e) => Undo();
+    private void RedoAnnot_Click(object sender, RoutedEventArgs e) => Redo();
     private void SavePdf_Click(object sender, RoutedEventArgs e) { if (_vm is not null) SaveRequested?.Invoke(_vm); }
     private void FlattenPdf_Click(object sender, RoutedEventArgs e) { if (_vm is not null) FlattenRequested?.Invoke(_vm); }
 
