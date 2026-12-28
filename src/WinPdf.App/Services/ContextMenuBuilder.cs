@@ -39,6 +39,8 @@ public sealed class DocumentContextMenuActions
     public Action? HighlightSelectedText { get; init; }
     public Action? UnderlineSelectedText { get; init; }
     public Action? StrikethroughSelectedText { get; init; }
+    public Action? SelectAllPageText { get; init; }
+    public Action? ClearTextSelection { get; init; }
     public required Action AddBookmark { get; init; }
     public required Action Search { get; init; }
     public required Action ToggleFullScreen { get; init; }
@@ -191,6 +193,33 @@ public static class ContextMenuBuilder
             if (insertIdx > 0)
                 flyout.SecondaryCommands.Insert(insertIdx, new AppBarSeparator());
         }
+
+        SystemEffectsService.ApplyToFlyout(flyout);
+        return flyout;
+    }
+
+    public static MenuFlyout BuildTextSelectionMenu(DocumentContextMenuActions actions)
+    {
+        var flyout = new MenuFlyout
+        {
+            Placement = FlyoutPlacementMode.Top
+        };
+
+        if (actions.CopySelectedText is { } copyItem)
+            flyout.Items.Add(MakeMenuItem("Copy text", "\uE8C8", copyItem, "Ctrl+C"));
+        if (actions.HighlightSelectedText is { } hlItem)
+            flyout.Items.Add(MakeMenuItem("Highlight selection", "\uE7E6", hlItem));
+        if (actions.UnderlineSelectedText is { } ulItem)
+            flyout.Items.Add(MakeMenuItem("Underline selection", "\uE8DC", ulItem));
+        if (actions.StrikethroughSelectedText is { } stItem)
+            flyout.Items.Add(MakeMenuItem("Strikethrough selection", "\uEDE0", stItem));
+
+        if (actions.SelectAllPageText is not null || actions.ClearTextSelection is not null)
+            flyout.Items.Add(new MenuFlyoutSeparator());
+        if (actions.SelectAllPageText is { } selAll)
+            flyout.Items.Add(MakeMenuItem("Select all on page", "\uE8B3", selAll, "Ctrl+A"));
+        if (actions.ClearTextSelection is { } clearSel)
+            flyout.Items.Add(MakeMenuItem("Clear selection", "\uE894", clearSel, "Esc"));
 
         SystemEffectsService.ApplyToFlyout(flyout);
         return flyout;

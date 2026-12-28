@@ -153,7 +153,19 @@ public sealed partial class PdfViewportControl : UserControl
     private NormalizedPoint _textSelectDragStartNorm;
     private NormalizedPoint _textSelectDragEndNorm;
     private bool _textSelectDragging;
+    private bool _textSelectWordSnap;
+    private int _textSelectHandleDragMode; // 0 = none, 1 = start handle, 2 = end handle
+    private Point _lastTextTapPos;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _textSelectThrottleTimer;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _textSelectAutoScrollTimer;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _touchLongPressTimer;
+    private PageSlot? _touchLongPressSlot;
+    private uint? _touchLongPressPointerId;
+    private Pointer? _touchLongPressPointer;
+    private Point _touchLongPressStartLocal;
+    private NormalizedPoint _touchLongPressNorm;
+    private Point _lastTextSelectViewportPos;
+    private bool _hasLastTextSelectViewportPos;
     private long _lastTextSelectQueryTicks;
     private bool _hasPendingTextSelectEnd;
 
@@ -169,12 +181,20 @@ public sealed partial class PdfViewportControl : UserControl
         _zoomSettleTimer = DispatcherQueue.CreateTimer();
         _zoomSettleTimer.Interval = TimeSpan.FromMilliseconds(200);
         _zoomSettleTimer.IsRepeating = false;
-        _zoomSettleTimer.Tick += (_, _) => _ = RefreshVisiblePagesAsync(forceRerender: true, allowHighRes: true);
+        _zoomSettleTimer.Tick += (_, _) =>
+        {
+            _ = RefreshVisiblePagesAsync(forceRerender: true, allowHighRes: true);
+            RestoreTextSelectionContextMenuIfVisible();
+        };
 
         _scrollSettleTimer = DispatcherQueue.CreateTimer();
         _scrollSettleTimer.Interval = TimeSpan.FromMilliseconds(160);
         _scrollSettleTimer.IsRepeating = false;
-        _scrollSettleTimer.Tick += (_, _) => _ = RefreshVisiblePagesAsync(forceRerender: false, allowHighRes: true);
+        _scrollSettleTimer.Tick += (_, _) =>
+        {
+            _ = RefreshVisiblePagesAsync(forceRerender: false, allowHighRes: true);
+            RestoreTextSelectionContextMenuIfVisible();
+        };
 
         _regionSettleTimer = DispatcherQueue.CreateTimer();
         _regionSettleTimer.Interval = TimeSpan.FromMilliseconds(130);
@@ -184,6 +204,16 @@ public sealed partial class PdfViewportControl : UserControl
         _textSelectThrottleTimer.Interval = TimeSpan.FromMilliseconds(20);
         _textSelectThrottleTimer.IsRepeating = false;
         _textSelectThrottleTimer.Tick += (_, _) => FlushPendingTextSelection();
+
+        _textSelectAutoScrollTimer = DispatcherQueue.CreateTimer();
+        _textSelectAutoScrollTimer.Interval = TimeSpan.FromMilliseconds(16);
+        _textSelectAutoScrollTimer.IsRepeating = true;
+        _textSelectAutoScrollTimer.Tick += (_, _) => OnTextSelectAutoScrollTick();
+
+        _touchLongPressTimer = DispatcherQueue.CreateTimer();
+        _touchLongPressTimer.Interval = TimeSpan.FromMilliseconds(450);
+        _touchLongPressTimer.IsRepeating = false;
+        _touchLongPressTimer.Tick += (_, _) => OnTouchLongPressTick();
         _regionSettleTimer.Tick += (_, _) => _ = RefreshZoomedRegionsAsync();
 
         _idleTrimTimer = DispatcherQueue.CreateTimer();
@@ -240,6 +270,12 @@ public sealed partial class PdfViewportControl : UserControl
     private void RootGrid_RightTapped(object sender, RightTappedRoutedEventArgs e)
     {
         if (e.Handled || _viewModel is null) return;
+        if (HasTextSelection && _textSelectPageIndex >= 0 && _textSelectPageIndex < _slots.Count)
+        {
+            RequestTextSelectionContextMenu(_slots[_textSelectPageIndex]);
+            e.Handled = true;
+            return;
+        }
         var pageIdx = Math.Clamp(_viewModel.CurrentPageNumber - 1, 0, Math.Max(0, _viewModel.PageCount - 1));
         var pos = e.GetPosition(RootGrid);
         PageContextMenuRequested?.Invoke(pageIdx, RootGrid, pos);
@@ -263,11 +299,13 @@ public sealed partial class PdfViewportControl : UserControl
                 _ = RefreshVisiblePagesAsync(forceRerender: true);
             }
         }
+        RestoreTextSelectionContextMenuIfVisible();
     }
 
     private void PdfViewportControl_Unloaded(object sender, RoutedEventArgs e)
     {
         UnsubscribeFromXamlRoot();
+        TextSelectionContextMenuDismissRequested?.Invoke();
     }
 
     private void SubscribeToXamlRoot()
@@ -320,6 +358,8 @@ public sealed partial class PdfViewportControl : UserControl
     public event Action<string, int, double, double>? AttachmentPinMoved;
     public event Action<string>? AttachmentPinDeleteRequested;
     public event Action<int, UIElement, Point>? PageContextMenuRequested;
+    public event Action<int, UIElement, Point, Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode, Rect>? TextSelectionContextMenuRequested;
+    public event Action? TextSelectionContextMenuDismissRequested;
     public event Action<AnnotationItem, UIElement, Point>? AnnotationContextMenuRequested;
 
     public void Attach(DocumentTabViewModel viewModel)
@@ -450,6 +490,8 @@ public sealed partial class PdfViewportControl : UserControl
         _idleTrimTimer.Stop();
         _scrollbarHideTimer.Stop();
         _textSelectThrottleTimer.Stop();
+        _textSelectAutoScrollTimer.Stop();
+        CancelTouchLongPress();
         CancelAndDisposeReflowCts();
         ResetDrawingState();
         ClearTextSelection();
@@ -1131,7 +1173,7 @@ public sealed partial class PdfViewportControl : UserControl
         };
 
         var slotManipulationMode = GetDesiredSlotManipulationMode();
-        var textSelection = new Canvas { IsHitTestVisible = false, Width = width, Height = height };
+        var textSelection = new Canvas { IsHitTestVisible = true, Width = width, Height = height };
         var highlights = new Canvas { IsHitTestVisible = false, Width = width, Height = height };
         var interactive = new Canvas { Width = width, Height = height, ManipulationMode = slotManipulationMode };
         var preview = new Canvas { IsHitTestVisible = false, Width = width, Height = height };
@@ -1216,6 +1258,13 @@ public sealed partial class PdfViewportControl : UserControl
         if (IsInsideInteractiveFormControl(e.OriginalSource as DependencyObject, slot.Interactive))
             return;
 
+        if (HasTextSelection && _textSelectPageIndex >= 0 && _textSelectPageIndex < _slots.Count)
+        {
+            RequestTextSelectionContextMenu(_slots[_textSelectPageIndex]);
+            e.Handled = true;
+            return;
+        }
+
         var pos = e.GetPosition(slot.Grid);
         var normPt = ToUnrotatedNormalized(
             Math.Clamp(pos.X / Math.Max(1.0, slot.LogicalWidth), 0, 1),
@@ -1294,6 +1343,15 @@ public sealed partial class PdfViewportControl : UserControl
             if (vm.ActiveMode == AppWorkspaceMode.Organize)
                 return;
 
+            // 0. Hit-test active PDF text selection start/end handles (touch & mouse)
+            var handleHit = HitTestTextSelectionHandle(slot, pos, vm.RotationSteps, isTouch);
+            if (handleHit != 0)
+            {
+                BeginTextSelectionHandleDrag(slot, handleHit, pos, normPt, e.Pointer);
+                e.Handled = true;
+                return;
+            }
+
             if (vm.ActiveMode == AppWorkspaceMode.Read || ctrlHeld)
             {
                 if (ctrlHeld)
@@ -1310,7 +1368,6 @@ public sealed partial class PdfViewportControl : UserControl
                     _linkClickSlot = slot;
                     _linkClickScreenPos = e.GetCurrentPoint(ViewportScroll).Position;
                     _linkClickNorm = normPt;
-                    return;
                 }
             }
 
@@ -1387,7 +1444,9 @@ public sealed partial class PdfViewportControl : UserControl
 
             // Double-click on page text:
             // - In Edit mode: keep existing in-place text edit
-            // - In Read/Annotate/Convert: select clicked word
+            // Double-click / double-tap on page text:
+            // - In Edit mode: keep existing in-place text edit (mouse/pen)
+            // - In Read/Annotate(Select)/Convert: select word and enter word-snap drag mode
             if (!isTouch)
             {
                 var now = DateTimeOffset.UtcNow;
@@ -1415,6 +1474,18 @@ public sealed partial class PdfViewportControl : UserControl
                         vm.CurrentPageNumber = Math.Clamp(slot.PageIndex + 1, 1, Math.Max(1, vm.PageCount));
                         if (vm.SelectedAnnotation is not null)
                             vm.SelectedAnnotation = null;
+
+                        _textSelectSlot = slot;
+                        _textSelectPointerId = e.Pointer.PointerId;
+                        _textSelectStartLocal = pos;
+                        _textSelectDragStartNorm = normPt;
+                        _textSelectDragEndNorm = normPt;
+                        _textSelectDragging = false;
+                        _textSelectWordSnap = true;
+                        _textSelectHandleDragMode = 0;
+                        _hasPendingTextSelectEnd = false;
+                        slot.Grid.CancelDirectManipulations();
+                        slot.Grid.CapturePointer(e.Pointer);
                         e.Handled = true;
                         return;
                     }
@@ -1427,11 +1498,54 @@ public sealed partial class PdfViewportControl : UserControl
                 _textSelectDragStartNorm = normPt;
                 _textSelectDragEndNorm = normPt;
                 _textSelectDragging = false;
+                _textSelectWordSnap = false;
+                _textSelectHandleDragMode = 0;
                 _hasPendingTextSelectEnd = false;
                 slot.Grid.CancelDirectManipulations();
                 slot.Grid.CapturePointer(e.Pointer);
                 e.Handled = true;
                 return;
+            }
+
+            // Touch text selection in Read / Annotate(Select) / Convert modes:
+            // 1. Double-tap-and-drag on text -> word-snap drag mode
+            // 2. Single-finger long-press (~450ms, <8px move) -> select word & drag; otherwise ScrollViewer pans normally
+            if (vm.ActiveMode is AppWorkspaceMode.Read or AppWorkspaceMode.Annotate or AppWorkspaceMode.Convert)
+            {
+                var now = DateTimeOffset.UtcNow;
+                var clickKey = $"__text_p{slot.PageIndex}";
+                var isDoubleTap = string.Equals(_lastClickedItemId, clickKey, StringComparison.Ordinal) &&
+                    (now - _lastClickTime).TotalMilliseconds < 420 &&
+                    Math.Abs(pos.X - _lastTextTapPos.X) < 36 &&
+                    Math.Abs(pos.Y - _lastTextTapPos.Y) < 36;
+                _lastClickTime = now;
+                _lastClickedItemId = clickKey;
+                _lastTextTapPos = pos;
+
+                if (isDoubleTap && TrySelectWordAt(slot, normPt))
+                {
+                    CancelTouchLongPress();
+                    _linkClickSlot = null;
+                    vm.CurrentPageNumber = Math.Clamp(slot.PageIndex + 1, 1, Math.Max(1, vm.PageCount));
+                    if (vm.SelectedAnnotation is not null)
+                        vm.SelectedAnnotation = null;
+
+                    _textSelectSlot = slot;
+                    _textSelectPointerId = e.Pointer.PointerId;
+                    _textSelectStartLocal = pos;
+                    _textSelectDragStartNorm = normPt;
+                    _textSelectDragEndNorm = normPt;
+                    _textSelectDragging = false;
+                    _textSelectWordSnap = true;
+                    _textSelectHandleDragMode = 0;
+                    _hasPendingTextSelectEnd = false;
+                    slot.Grid.CancelDirectManipulations();
+                    slot.Grid.CapturePointer(e.Pointer);
+                    e.Handled = true;
+                    return;
+                }
+
+                ArmTouchLongPress(slot, e.Pointer, pos, normPt);
             }
 
             // Clicked blank area on touch: deselect cleanly and let ScrollViewer handle pan
@@ -1582,6 +1696,22 @@ public sealed partial class PdfViewportControl : UserControl
         var vm = _viewModel;
         if (vm is null) return;
 
+        if (_touchLongPressPointerId.HasValue && e.Pointer.PointerId == _touchLongPressPointerId.Value)
+        {
+            if (_isTwoFingerGesture || _touchContacts.Count >= 2)
+            {
+                CancelTouchLongPress();
+            }
+            else if (ReferenceEquals(_touchLongPressSlot, slot))
+            {
+                var lpCur = e.GetCurrentPoint(slot.Grid).Position;
+                var ldx = lpCur.X - _touchLongPressStartLocal.X;
+                var ldy = lpCur.Y - _touchLongPressStartLocal.Y;
+                if (ldx * ldx + ldy * ldy > 64.0)
+                    CancelTouchLongPress();
+            }
+        }
+
         if (ReferenceEquals(_textSelectSlot, slot) &&
             _textSelectPointerId.HasValue &&
             e.Pointer.PointerId == _textSelectPointerId.Value)
@@ -1605,16 +1735,22 @@ public sealed partial class PdfViewportControl : UserControl
                     return;
                 }
                 _textSelectDragging = true;
+                TextSelectionContextMenuDismissRequested?.Invoke();
             }
 
-            var endNorm = ToUnrotatedNormalized(cur.X / slot.LogicalWidth, cur.Y / slot.LogicalHeight, vm.RotationSteps);
+            _lastTextSelectViewportPos = e.GetCurrentPoint(ViewportScroll).Position;
+            _hasLastTextSelectViewportPos = true;
+            UpdateTextSelectAutoScrollTimerState();
+
+            var queryY = _textSelectHandleDragMode != 0 ? Math.Clamp(cur.Y - 6.0, 0, slot.LogicalHeight) : cur.Y;
+            var endNorm = ToUnrotatedNormalized(cur.X / slot.LogicalWidth, queryY / slot.LogicalHeight, vm.RotationSteps);
             _textSelectDragEndNorm = endNorm;
             var elapsedMs = System.Diagnostics.Stopwatch.GetElapsedTime(_lastTextSelectQueryTicks).TotalMilliseconds;
             if (elapsedMs >= 20.0)
             {
                 _textSelectThrottleTimer.Stop();
                 _hasPendingTextSelectEnd = false;
-                UpdateTextSelectionRange(slot, _textSelectDragStartNorm, endNorm);
+                UpdateTextSelectionRange(slot, _textSelectDragStartNorm, endNorm, expandToWord: _textSelectWordSnap, preserveOnEmpty: true);
             }
             else
             {
@@ -1775,12 +1911,15 @@ public sealed partial class PdfViewportControl : UserControl
         var vm = _viewModel;
         if (vm is null) return;
 
+        if (_touchLongPressPointerId.HasValue && e.Pointer.PointerId == _touchLongPressPointerId.Value)
+            CancelTouchLongPress();
+
         if (ReferenceEquals(_textSelectSlot, slot) &&
             _textSelectPointerId.HasValue &&
             e.Pointer.PointerId == _textSelectPointerId.Value)
         {
-            slot.Grid.ReleasePointerCapture(e.Pointer);
             ResetTextSelectionDragState();
+            slot.Grid.ReleasePointerCapture(e.Pointer);
             return;
         }
 
@@ -1823,24 +1962,47 @@ public sealed partial class PdfViewportControl : UserControl
         var vm = _viewModel;
         if (vm is null) return;
 
+        if (_touchLongPressPointerId.HasValue && e.Pointer.PointerId == _touchLongPressPointerId.Value)
+            CancelTouchLongPress();
+
         if (ReferenceEquals(_textSelectSlot, slot) &&
             _textSelectPointerId.HasValue &&
             e.Pointer.PointerId == _textSelectPointerId.Value)
         {
-            slot.Grid.ReleasePointerCapture(e.Pointer);
+            // Snapshot state and reset BEFORE ReleasePointerCapture, because ReleasePointerCapture
+            // synchronously raises PointerCaptureLost -> PageSlot_PointerCanceled in WinUI 3.
             var wasDragging = _textSelectDragging;
+            var wasWordSnap = _textSelectWordSnap;
+            var handleDragMode = _textSelectHandleDragMode;
             var startNorm = _textSelectDragStartNorm;
             var endPos = e.GetCurrentPoint(slot.Grid).Position;
             endPos = new Point(Math.Clamp(endPos.X, 0, slot.LogicalWidth), Math.Clamp(endPos.Y, 0, slot.LogicalHeight));
-            var endNorm = ToUnrotatedNormalized(endPos.X / slot.LogicalWidth, endPos.Y / slot.LogicalHeight, vm.RotationSteps);
+            var queryY = handleDragMode != 0 ? Math.Clamp(endPos.Y - 6.0, 0, slot.LogicalHeight) : endPos.Y;
+            var endNorm = ToUnrotatedNormalized(endPos.X / slot.LogicalWidth, queryY / slot.LogicalHeight, vm.RotationSteps);
             ResetTextSelectionDragState();
+            slot.Grid.ReleasePointerCapture(e.Pointer);
 
             if (wasDragging)
             {
-                UpdateTextSelectionRange(slot, startNorm, endNorm);
+                UpdateTextSelectionRange(slot, startNorm, endNorm, expandToWord: wasWordSnap, preserveOnEmpty: true);
                 vm.CurrentPageNumber = Math.Clamp(slot.PageIndex + 1, 1, Math.Max(1, vm.PageCount));
-                if (HasTextSelection && vm.SelectedAnnotation is not null)
-                    vm.SelectedAnnotation = null;
+                if (HasTextSelection)
+                {
+                    if (vm.SelectedAnnotation is not null)
+                        vm.SelectedAnnotation = null;
+                    RequestTextSelectionContextMenu(slot);
+                }
+            }
+            else if (wasWordSnap)
+            {
+                // Crisp release after double-click/double-tap or long-press: preserve the selected word
+                vm.CurrentPageNumber = Math.Clamp(slot.PageIndex + 1, 1, Math.Max(1, vm.PageCount));
+                if (HasTextSelection)
+                {
+                    if (vm.SelectedAnnotation is not null)
+                        vm.SelectedAnnotation = null;
+                    RequestTextSelectionContextMenu(slot);
+                }
             }
             else
             {
@@ -2690,6 +2852,7 @@ public sealed partial class PdfViewportControl : UserControl
         var zoomChanged = Math.Abs(zoom - _lastZoomRendered) > 0.06f;
         if (zoomChanged)
         {
+            TextSelectionContextMenuDismissRequested?.Invoke();
             // Scale already-rendered bitmaps smoothly on the GPU during wheel/pinch bursts
             // and re-render crisp resolution only after zooming settles.
             _scrollSettleTimer.Stop();
@@ -2701,6 +2864,7 @@ public sealed partial class PdfViewportControl : UserControl
 
         if (e.IsIntermediate)
         {
+            TextSelectionContextMenuDismissRequested?.Invoke();
             // Xodo-style smooth scrolling: keep low-res previews only while scrolling
             // and defer high-res / clipped-region rasterization until scrolling stops.
             // Skip redundant refreshes when the visible page range has not changed.
@@ -2721,6 +2885,7 @@ public sealed partial class PdfViewportControl : UserControl
         _lastScrollFirstVisible = settledFirst;
         _lastScrollLastVisible = settledLast;
         _ = RefreshVisiblePagesAsync(forceRerender: false, allowHighRes: false);
+        RestoreTextSelectionContextMenuIfVisible();
         _scrollSettleTimer.Stop();
         _scrollSettleTimer.Start();
         if (zoom > 1.25f)
@@ -4433,6 +4598,7 @@ public sealed partial class PdfViewportControl : UserControl
     public void ClearTextSelection()
     {
         ResetTextSelectionDragState();
+        TextSelectionContextMenuDismissRequested?.Invoke();
         var prevPage = _textSelectPageIndex;
         _textSelectPageIndex = -1;
         _textSelectLineRects = [];
@@ -4479,27 +4645,344 @@ public sealed partial class PdfViewportControl : UserControl
     private void ResetTextSelectionDragState()
     {
         _textSelectThrottleTimer.Stop();
+        _textSelectAutoScrollTimer.Stop();
         _hasPendingTextSelectEnd = false;
+        _hasLastTextSelectViewportPos = false;
         _textSelectSlot = null;
         _textSelectPointerId = null;
         _textSelectDragging = false;
+        _textSelectWordSnap = false;
+        _textSelectHandleDragMode = 0;
+    }
+
+    private void BeginTextSelectionHandleDrag(PageSlot slot, int handleMode, Point pos, NormalizedPoint normPt, Pointer pointer)
+    {
+        if (!HasTextSelection || _textSelectPageIndex != slot.PageIndex || _textSelectLineRects.Count == 0)
+            return;
+
+        CancelTouchLongPress();
+        TextSelectionContextMenuDismissRequested?.Invoke();
+        var firstRaw = _textSelectLineRects[0];
+        var lastRaw = _textSelectLineRects[^1];
+        var fixedNorm = handleMode == 1
+            ? new NormalizedPoint(lastRaw.X + lastRaw.Width, lastRaw.Y + lastRaw.Height * 0.5)
+            : new NormalizedPoint(firstRaw.X, firstRaw.Y + firstRaw.Height * 0.5);
+
+        _linkClickSlot = null;
+        _textSelectSlot = slot;
+        _textSelectPointerId = pointer.PointerId;
+        _textSelectStartLocal = pos;
+        _textSelectDragStartNorm = fixedNorm;
+        _textSelectDragEndNorm = normPt;
+        _textSelectDragging = true;
+        _textSelectWordSnap = false;
+        _textSelectHandleDragMode = handleMode;
+        _hasPendingTextSelectEnd = false;
+        slot.Grid.CancelDirectManipulations();
+        slot.Grid.CapturePointer(pointer);
+    }
+
+    private void UpdateTextSelectAutoScrollTimerState()
+    {
+        if (!_textSelectDragging || !_hasLastTextSelectViewportPos || _textSelectSlot is null)
+        {
+            if (_textSelectAutoScrollTimer.IsRunning) _textSelectAutoScrollTimer.Stop();
+            return;
+        }
+
+        const double edgeMargin = 56.0;
+        var vpW = ViewportScroll.ViewportWidth;
+        var vpH = ViewportScroll.ViewportHeight;
+        var nearY = _lastTextSelectViewportPos.Y < edgeMargin || _lastTextSelectViewportPos.Y > vpH - edgeMargin;
+        var nearX = ViewportScroll.ScrollableWidth > 1 &&
+            (_lastTextSelectViewportPos.X < edgeMargin || _lastTextSelectViewportPos.X > vpW - edgeMargin);
+
+        if (nearY || nearX)
+        {
+            if (!_textSelectAutoScrollTimer.IsRunning) _textSelectAutoScrollTimer.Start();
+        }
+        else if (_textSelectAutoScrollTimer.IsRunning)
+        {
+            _textSelectAutoScrollTimer.Stop();
+        }
+    }
+
+    private void OnTextSelectAutoScrollTick()
+    {
+        var vm = _viewModel;
+        var slot = _textSelectSlot;
+        if (vm is null || slot is null || !_textSelectDragging || !_hasLastTextSelectViewportPos || _isTwoFingerGesture || _touchContacts.Count >= 2)
+        {
+            _textSelectAutoScrollTimer.Stop();
+            return;
+        }
+
+        const double edgeMargin = 56.0;
+        var vpW = ViewportScroll.ViewportWidth;
+        var vpH = ViewportScroll.ViewportHeight;
+        double dx = 0.0, dy = 0.0;
+
+        if (_lastTextSelectViewportPos.Y < edgeMargin)
+        {
+            var t = Math.Clamp((edgeMargin - _lastTextSelectViewportPos.Y) / edgeMargin, 0.15, 1.5);
+            dy = -(6.0 + 18.0 * t);
+        }
+        else if (_lastTextSelectViewportPos.Y > vpH - edgeMargin)
+        {
+            var t = Math.Clamp((_lastTextSelectViewportPos.Y - (vpH - edgeMargin)) / edgeMargin, 0.15, 1.5);
+            dy = 6.0 + 18.0 * t;
+        }
+
+        if (ViewportScroll.ScrollableWidth > 1)
+        {
+            if (_lastTextSelectViewportPos.X < edgeMargin)
+            {
+                var t = Math.Clamp((edgeMargin - _lastTextSelectViewportPos.X) / edgeMargin, 0.15, 1.5);
+                dx = -(6.0 + 14.0 * t);
+            }
+            else if (_lastTextSelectViewportPos.X > vpW - edgeMargin)
+            {
+                var t = Math.Clamp((_lastTextSelectViewportPos.X - (vpW - edgeMargin)) / edgeMargin, 0.15, 1.5);
+                dx = 6.0 + 14.0 * t;
+            }
+        }
+
+        if (Math.Abs(dx) < 0.1 && Math.Abs(dy) < 0.1)
+        {
+            _textSelectAutoScrollTimer.Stop();
+            return;
+        }
+
+        var curH = ViewportScroll.HorizontalOffset;
+        var curV = ViewportScroll.VerticalOffset;
+        var newH = Math.Clamp(curH + dx, 0, Math.Max(0, ViewportScroll.ScrollableWidth));
+        var newV = Math.Clamp(curV + dy, 0, Math.Max(0, ViewportScroll.ScrollableHeight));
+
+        if (Math.Abs(newH - curH) < 0.1 && Math.Abs(newV - curV) < 0.1)
+            return;
+
+        ViewportScroll.ChangeView(newH, newV, null, disableAnimation: true);
+
+        try
+        {
+            var cur = ViewportScroll.TransformToVisual(slot.Grid).TransformPoint(_lastTextSelectViewportPos);
+            cur = new Point(Math.Clamp(cur.X, 0, slot.LogicalWidth), Math.Clamp(cur.Y, 0, slot.LogicalHeight));
+            var queryY = _textSelectHandleDragMode != 0 ? Math.Clamp(cur.Y - 6.0, 0, slot.LogicalHeight) : cur.Y;
+            var endNorm = ToUnrotatedNormalized(cur.X / slot.LogicalWidth, queryY / slot.LogicalHeight, vm.RotationSteps);
+            _textSelectDragEndNorm = endNorm;
+            UpdateTextSelectionRange(slot, _textSelectDragStartNorm, endNorm, expandToWord: _textSelectWordSnap, preserveOnEmpty: true);
+        }
+        catch { }
+    }
+
+    private void RestoreTextSelectionContextMenuIfVisible()
+    {
+        if (!HasTextSelection || _textSelectSlot is not null || _isTwoFingerGesture)
+            return;
+        if (_textSelectPageIndex < 0 || _textSelectPageIndex >= _slots.Count)
+            return;
+        RequestTextSelectionContextMenu(_slots[_textSelectPageIndex]);
+    }
+
+    private void ArmTouchLongPress(PageSlot slot, Pointer pointer, Point startLocal, NormalizedPoint normPt)
+    {
+        CancelTouchLongPress();
+        _touchLongPressSlot = slot;
+        _touchLongPressPointerId = pointer.PointerId;
+        _touchLongPressPointer = pointer;
+        _touchLongPressStartLocal = startLocal;
+        _touchLongPressNorm = normPt;
+        _touchLongPressTimer.Start();
+    }
+
+    private void CancelTouchLongPress()
+    {
+        _touchLongPressTimer.Stop();
+        _touchLongPressSlot = null;
+        _touchLongPressPointerId = null;
+        _touchLongPressPointer = null;
+    }
+
+    private void OnTouchLongPressTick()
+    {
+        var vm = _viewModel;
+        var slot = _touchLongPressSlot;
+        var pid = _touchLongPressPointerId;
+        var ptr = _touchLongPressPointer;
+        var startLocal = _touchLongPressStartLocal;
+        var normPt = _touchLongPressNorm;
+        CancelTouchLongPress();
+
+        if (vm is null || slot is null || !pid.HasValue || ptr is null)
+            return;
+        if (_isTwoFingerGesture || _touchContacts.Count != 1 || !_touchContacts.ContainsKey(pid.Value))
+            return;
+        if (vm.ActiveMode is not (AppWorkspaceMode.Read or AppWorkspaceMode.Annotate or AppWorkspaceMode.Convert))
+            return;
+        if (vm.ActiveAnnotationTool != AnnotationToolKind.None)
+            return;
+
+        if (!TrySelectWordAt(slot, normPt))
+            return;
+
+        _linkClickSlot = null;
+        vm.CurrentPageNumber = Math.Clamp(slot.PageIndex + 1, 1, Math.Max(1, vm.PageCount));
+        if (vm.SelectedAnnotation is not null)
+            vm.SelectedAnnotation = null;
+
+        _textSelectSlot = slot;
+        _textSelectPointerId = pid.Value;
+        _textSelectStartLocal = startLocal;
+        _textSelectDragStartNorm = normPt;
+        _textSelectDragEndNorm = normPt;
+        _textSelectDragging = false;
+        _textSelectWordSnap = true;
+        _textSelectHandleDragMode = 0;
+        _hasPendingTextSelectEnd = false;
+        slot.Grid.CancelDirectManipulations();
+        slot.Grid.CapturePointer(ptr);
+    }
+
+    private int HitTestTextSelectionHandle(PageSlot slot, Point pos, int rotationSteps, bool isTouch)
+    {
+        if (!HasTextSelection || _textSelectPageIndex != slot.PageIndex || _textSelectLineRects.Count == 0)
+            return 0;
+
+        var firstTr = TransformRect(_textSelectLineRects[0], rotationSteps);
+        var lastTr = TransformRect(_textSelectLineRects[^1], rotationSteps);
+        var startCenter = new Point(
+            firstTr.X * slot.LogicalWidth,
+            firstTr.Y * slot.LogicalHeight + Math.Max(4, firstTr.Height * slot.LogicalHeight) + 6.0);
+        var endCenter = new Point(
+            (lastTr.X + lastTr.Width) * slot.LogicalWidth,
+            lastTr.Y * slot.LogicalHeight + Math.Max(4, lastTr.Height * slot.LogicalHeight) + 6.0);
+
+        var r = isTouch ? 42.0 : 14.0;
+        var rSq = r * r;
+        var dStartSq = (pos.X - startCenter.X) * (pos.X - startCenter.X) + (pos.Y - startCenter.Y) * (pos.Y - startCenter.Y);
+        var dEndSq = (pos.X - endCenter.X) * (pos.X - endCenter.X) + (pos.Y - endCenter.Y) * (pos.Y - endCenter.Y);
+
+        if (dStartSq <= rSq && dEndSq <= rSq)
+            return dStartSq <= dEndSq ? 1 : 2;
+        if (dStartSq <= rSq) return 1;
+        if (dEndSq <= rSq) return 2;
+        return 0;
+    }
+
+    private void RequestTextSelectionContextMenu(PageSlot slot)
+    {
+        var vm = _viewModel;
+        if (vm is null || !HasTextSelection || _textSelectPageIndex != slot.PageIndex || _textSelectLineRects.Count == 0)
+            return;
+        if (_textSelectSlot is not null)
+            return;
+
+        double minX = double.PositiveInfinity, minY = double.PositiveInfinity;
+        double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity;
+        foreach (var raw in _textSelectLineRects)
+        {
+            var tr = TransformRect(raw, vm.RotationSteps);
+            var rx1 = tr.X * slot.LogicalWidth;
+            var ry1 = tr.Y * slot.LogicalHeight;
+            var rx2 = (tr.X + tr.Width) * slot.LogicalWidth;
+            var ry2 = (tr.Y + tr.Height) * slot.LogicalHeight;
+            if (rx1 < minX) minX = rx1;
+            if (ry1 < minY) minY = ry1;
+            if (rx2 > maxX) maxX = rx2;
+            if (ry2 > maxY) maxY = ry2;
+        }
+
+        var midX = Math.Clamp((minX + maxX) * 0.5, 16, Math.Max(16, slot.LogicalWidth - 16));
+        var midY = Math.Clamp((minY + maxY) * 0.5, 16, Math.Max(16, slot.LogicalHeight - 16));
+
+        // Build an ExclusionRect covering the entire highlighted text + bottom start/end handles
+        // so WinUI 3 never places the MenuFlyout on top of the selection.
+        var exclX = Math.Max(0, minX - 12.0);
+        var exclY = Math.Max(0, minY - 12.0);
+        var exclW = Math.Max(4.0, Math.Min(slot.LogicalWidth - exclX, (maxX - minX) + 24.0));
+        var exclH = Math.Max(4.0, Math.Min(slot.LogicalHeight - exclY, (maxY - minY) + 42.0));
+        var exclusionRect = new Rect(exclX, exclY, exclW, exclH);
+
+        var placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.Top;
+        var anchorX = midX;
+        double anchorY;
+
+        try
+        {
+            var topInViewport = slot.Grid.TransformToVisual(ViewportScroll).TransformPoint(new Point(midX, minY));
+            var botInViewport = slot.Grid.TransformToVisual(ViewportScroll).TransformPoint(new Point(midX, maxY));
+            var rightInViewport = slot.Grid.TransformToVisual(ViewportScroll).TransformPoint(new Point(maxX, midY));
+            var leftInViewport = slot.Grid.TransformToVisual(ViewportScroll).TransformPoint(new Point(minX, midY));
+
+            if (botInViewport.Y < 0 || topInViewport.Y > ViewportScroll.ViewportHeight)
+                return;
+
+            const double menuHeightEst = 230.0;
+            const double menuWidthEst = 230.0;
+
+            if (topInViewport.Y >= menuHeightEst)
+            {
+                placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.Top;
+                anchorY = Math.Clamp(minY - 14.0, 8, Math.Max(8, slot.LogicalHeight - 8));
+            }
+            else if (ViewportScroll.ViewportHeight - botInViewport.Y >= menuHeightEst + 36.0)
+            {
+                placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.Bottom;
+                anchorY = Math.Clamp(maxY + 34.0, 8, Math.Max(8, slot.LogicalHeight - 8));
+            }
+            else if (ViewportScroll.ViewportWidth - rightInViewport.X >= menuWidthEst)
+            {
+                placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.Right;
+                anchorX = Math.Clamp(maxX + 16.0, 8, Math.Max(8, slot.LogicalWidth - 8));
+                anchorY = midY;
+            }
+            else if (leftInViewport.X >= menuWidthEst)
+            {
+                placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.Left;
+                anchorX = Math.Clamp(minX - 16.0, 8, Math.Max(8, slot.LogicalWidth - 8));
+                anchorY = midY;
+            }
+            else
+            {
+                placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.Bottom;
+                anchorY = Math.Clamp(maxY + 34.0, 8, Math.Max(8, slot.LogicalHeight - 8));
+            }
+        }
+        catch
+        {
+            placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.Top;
+            anchorY = Math.Clamp(minY - 14.0, 8, Math.Max(8, slot.LogicalHeight - 8));
+        }
+
+        var menuPos = new Point(anchorX, anchorY);
+        var pageIndex = slot.PageIndex;
+
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_viewModel is null || !HasTextSelection || _textSelectPageIndex != pageIndex || _textSelectSlot is not null)
+                return;
+            TextSelectionContextMenuRequested?.Invoke(pageIndex, slot.Grid, menuPos, placement, exclusionRect);
+        });
     }
 
     private void FlushPendingTextSelection()
     {
         if (!_hasPendingTextSelectEnd || _textSelectSlot is null) return;
         _hasPendingTextSelectEnd = false;
-        UpdateTextSelectionRange(_textSelectSlot, _textSelectDragStartNorm, _textSelectDragEndNorm);
+        UpdateTextSelectionRange(_textSelectSlot, _textSelectDragStartNorm, _textSelectDragEndNorm, expandToWord: _textSelectWordSnap, preserveOnEmpty: true);
     }
 
-    private void UpdateTextSelectionRange(PageSlot slot, NormalizedPoint startNorm, NormalizedPoint endNorm)
+    private void UpdateTextSelectionRange(PageSlot slot, NormalizedPoint startNorm, NormalizedPoint endNorm, bool expandToWord = false, bool preserveOnEmpty = false)
     {
         var vm = _viewModel;
         if (vm is null) return;
         _lastTextSelectQueryTicks = System.Diagnostics.Stopwatch.GetTimestamp();
-        var res = vm.Session.GetTextSelection(slot.PageIndex, startNorm.X, startNorm.Y, endNorm.X, endNorm.Y, preserveLineBreaks: true);
+        var res = vm.Session.GetTextSelection(slot.PageIndex, startNorm.X, startNorm.Y, endNorm.X, endNorm.Y, preserveLineBreaks: true, expandToWord: expandToWord);
         if (res.LineRects.Count == 0 || string.IsNullOrEmpty(res.SelectedText))
         {
+            if (preserveOnEmpty && HasTextSelection && _textSelectPageIndex == slot.PageIndex)
+                return;
+
             if (_textSelectPageIndex >= 0 && _textSelectPageIndex < _slots.Count)
                 _slots[_textSelectPageIndex].TextSelection.Children.Clear();
             _textSelectPageIndex = -1;
@@ -4562,12 +5045,82 @@ public sealed partial class PdfViewportControl : UserControl
                 Height = Math.Max(4, tr.Height * slot.LogicalHeight),
                 Fill = fill,
                 RadiusX = 1.5,
-                RadiusY = 1.5
+                RadiusY = 1.5,
+                IsHitTestVisible = false
             };
             Canvas.SetLeft(rect, tr.X * slot.LogicalWidth);
             Canvas.SetTop(rect, tr.Y * slot.LogicalHeight);
             canvas.Children.Add(rect);
         }
+
+        var firstTr = TransformRect(_textSelectLineRects[0], vm.RotationSteps);
+        var lastTr = TransformRect(_textSelectLineRects[^1], vm.RotationSteps);
+        var handleBrush = new SolidColorBrush(accent);
+        var handleStroke = new SolidColorBrush(Colors.White);
+        AddSelectionHandle(slot, canvas, 1, firstTr.X * slot.LogicalWidth, firstTr.Y * slot.LogicalHeight, Math.Max(4, firstTr.Height * slot.LogicalHeight), handleBrush, handleStroke);
+        AddSelectionHandle(slot, canvas, 2, (lastTr.X + lastTr.Width) * slot.LogicalWidth, lastTr.Y * slot.LogicalHeight, Math.Max(4, lastTr.Height * slot.LogicalHeight), handleBrush, handleStroke);
+    }
+
+    private void AddSelectionHandle(PageSlot slot, Canvas canvas, int handleMode, double x, double y, double lineHeight, Brush fill, Brush stroke)
+    {
+        const double knobSize = 14.0;
+        const double touchHitSize = 52.0;
+
+        var stem = new Rectangle
+        {
+            Width = 2.0,
+            Height = lineHeight + 2.0,
+            Fill = fill,
+            IsHitTestVisible = false
+        };
+        Canvas.SetLeft(stem, x - 1.0);
+        Canvas.SetTop(stem, y);
+        canvas.Children.Add(stem);
+
+        var knob = new Ellipse
+        {
+            Width = knobSize,
+            Height = knobSize,
+            Fill = fill,
+            Stroke = stroke,
+            StrokeThickness = 1.5,
+            IsHitTestVisible = false
+        };
+        Canvas.SetLeft(knob, x - knobSize * 0.5);
+        Canvas.SetTop(knob, y + lineHeight);
+        canvas.Children.Add(knob);
+
+        // Large transparent hit target with ManipulationMode=None so touch drags on handles
+        // never trigger ScrollViewer panning and are easy to grab on touchscreens.
+        var hitTarget = new Ellipse
+        {
+            Width = touchHitSize,
+            Height = touchHitSize,
+            Fill = new SolidColorBrush(Colors.Transparent),
+            IsHitTestVisible = true,
+            ManipulationMode = ManipulationModes.None
+        };
+        Canvas.SetLeft(hitTarget, x - touchHitSize * 0.5);
+        Canvas.SetTop(hitTarget, y + lineHeight + knobSize * 0.5 - touchHitSize * 0.5);
+        hitTarget.PointerPressed += (_, e) =>
+        {
+            var vm = _viewModel;
+            if (vm is null) return;
+            if (e.Pointer.PointerDeviceType == PointerDeviceType.Touch &&
+                (_activePenDown || _isTwoFingerGesture || _touchContacts.Count >= 2))
+                return;
+            var pt = e.GetCurrentPoint(slot.Grid);
+            if (e.Pointer.PointerDeviceType == PointerDeviceType.Mouse && !pt.Properties.IsLeftButtonPressed)
+                return;
+            var pos = pt.Position;
+            var normPt = ToUnrotatedNormalized(
+                Math.Clamp(pos.X / Math.Max(1.0, slot.LogicalWidth), 0, 1),
+                Math.Clamp(pos.Y / Math.Max(1.0, slot.LogicalHeight), 0, 1),
+                vm.RotationSteps);
+            BeginTextSelectionHandleDrag(slot, handleMode, pos, normPt, e.Pointer);
+            e.Handled = true;
+        };
+        canvas.Children.Add(hitTarget);
     }
 
     private static void DrawHighlightsForSlot(PageSlot slot, DocumentTabViewModel vm, long highlightsVersion)
@@ -4793,6 +5346,7 @@ public sealed partial class PdfViewportControl : UserControl
 
         if (_touchContacts.Count >= 2 && _touchState != TouchGestureState.TwoFingerGesture)
         {
+            CancelTouchLongPress();
             EnterTwoFingerGesture();
         }
     }
@@ -4803,6 +5357,14 @@ public sealed partial class PdfViewportControl : UserControl
         if (!_touchContacts.TryGetValue(e.Pointer.PointerId, out var contact)) return;
 
         contact.CurrentPos = e.GetCurrentPoint(RootGrid).Position;
+
+        if (_touchLongPressPointerId.HasValue && e.Pointer.PointerId == _touchLongPressPointerId.Value)
+        {
+            var ldx = contact.CurrentPos.X - contact.StartPos.X;
+            var ldy = contact.CurrentPos.Y - contact.StartPos.Y;
+            if (ldx * ldx + ldy * ldy > 64.0)
+                CancelTouchLongPress();
+        }
 
         if (_touchState == TouchGestureState.PendingTouch && _touchContacts.Count == 1)
         {
@@ -4868,6 +5430,9 @@ public sealed partial class PdfViewportControl : UserControl
         if (e.Pointer.PointerDeviceType != PointerDeviceType.Touch) return;
         _touchContacts.Remove(e.Pointer.PointerId);
 
+        if (_touchLongPressPointerId.HasValue && _touchLongPressPointerId.Value == e.Pointer.PointerId)
+            CancelTouchLongPress();
+
         if (_pendingSpotPointerId.HasValue && _pendingSpotPointerId.Value == e.Pointer.PointerId)
         {
             if (!_isTwoFingerGesture && _touchState != TouchGestureState.TwoFingerGesture && _pendingSpotSlot is not null)
@@ -4900,6 +5465,7 @@ public sealed partial class PdfViewportControl : UserControl
         _touchState = TouchGestureState.TwoFingerGesture;
         _isTwoFingerGesture = true;
         _linkClickSlot = null;
+        CancelTouchLongPress();
         ClearPendingSpotPlacement();
         RollbackActiveTouchAction();
 

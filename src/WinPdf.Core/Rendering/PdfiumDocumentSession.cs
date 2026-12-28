@@ -842,8 +842,24 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
                     var (pdfX1, pdfY1) = VisualNormToPdfiumPage(page, normX1, normY1);
                     var (pdfX2, pdfY2) = VisualNormToPdfiumPage(page, normX2, normY2);
 
+                    var isSinglePointWord = expandToWord &&
+                        Math.Abs(normX1 - normX2) < 1e-6 &&
+                        Math.Abs(normY1 - normY2) < 1e-6;
+
                     var idx1 = PdfiumNative.FPDFText_GetCharIndexAtPos(textPage, pdfX1, pdfY1, 8.0, 8.0);
                     var idx2 = PdfiumNative.FPDFText_GetCharIndexAtPos(textPage, pdfX2, pdfY2, 8.0, 8.0);
+
+                    if (!isSinglePointWord)
+                    {
+                        if (idx1 < 0)
+                            idx1 = FindNearestCharIndex(textPage, totalChars, pdfX1, pdfY1, maxDistancePt: 24.0);
+                        if (idx2 < 0)
+                        {
+                            idx2 = PdfiumNative.FPDFText_GetCharIndexAtPos(textPage, pdfX2, pdfY2, 24.0, 24.0);
+                            if (idx2 < 0 && idx1 >= 0)
+                                idx2 = FindNearestCharIndex(textPage, totalChars, pdfX2, pdfY2, maxDistancePt: double.PositiveInfinity);
+                        }
+                    }
 
                     var lineRects = new List<PdfNormalizedRect>();
                     var textBuilder = new System.Text.StringBuilder();
@@ -857,17 +873,22 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
                             static bool IsWordChar(char c) =>
                                 char.IsLetterOrDigit(c) || c is '_' or '\'' or '\u2019';
 
-                            var centerCh = (char)PdfiumNative.FPDFText_GetUnicode(textPage, start);
-                            if (IsWordChar(centerCh))
+                            var startCh = (char)PdfiumNative.FPDFText_GetUnicode(textPage, start);
+                            var endCh = (char)PdfiumNative.FPDFText_GetUnicode(textPage, end);
+
+                            if (start == end && char.IsWhiteSpace(startCh))
+                                return new PdfTextSelectionResult([], string.Empty);
+
+                            if (IsWordChar(startCh))
                             {
                                 while (start > 0 && IsWordChar((char)PdfiumNative.FPDFText_GetUnicode(textPage, start - 1)))
                                     start--;
+                            }
+
+                            if (IsWordChar(endCh))
+                            {
                                 while (end + 1 < totalChars && IsWordChar((char)PdfiumNative.FPDFText_GetUnicode(textPage, end + 1)))
                                     end++;
-                            }
-                            else if (char.IsWhiteSpace(centerCh))
-                            {
-                                return new PdfTextSelectionResult([], string.Empty);
                             }
                         }
                         var count = (end - start) + 1;
@@ -934,6 +955,38 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
                 PdfiumNative.FPDF_ClosePage(page);
             }
         }
+    }
+
+    private static int FindNearestCharIndex(IntPtr textPage, int totalChars, double pdfX, double pdfY, double maxDistancePt)
+    {
+        var bestIdx = -1;
+        var bestScore = double.PositiveInfinity;
+        var maxDistSq = double.IsPositiveInfinity(maxDistancePt) ? double.PositiveInfinity : maxDistancePt * maxDistancePt;
+
+        for (var i = 0; i < totalChars; i++)
+        {
+            var ch = PdfiumNative.FPDFText_GetUnicode(textPage, i);
+            if (ch <= 32) continue;
+            if (PdfiumNative.FPDFText_GetCharBox(textPage, i, out var cl, out var cr, out var cb, out var ct) == 0)
+                continue;
+            if (cr - cl <= 0.1 || ct - cb <= 0.1)
+                continue;
+
+            var dx = pdfX < cl ? cl - pdfX : (pdfX > cr ? pdfX - cr : 0.0);
+            var dy = pdfY < cb ? cb - pdfY : (pdfY > ct ? pdfY - ct : 0.0);
+            var distSq = dx * dx + dy * dy;
+            if (distSq > maxDistSq) continue;
+
+            // Weight vertical distance higher so dragging across horizontal margins stays on the same line
+            var score = dx * dx + (dy * 2.5) * (dy * 2.5);
+            if (score < bestScore)
+            {
+                bestScore = score;
+                bestIdx = i;
+            }
+        }
+
+        return bestIdx;
     }
 
     /// <summary>

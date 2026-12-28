@@ -391,6 +391,10 @@ public sealed partial class DocumentTabView : UserControl
         Viewport.AttachmentPinDeleteRequested += Viewport_AttachmentPinDeleteRequested;
         Viewport.PageContextMenuRequested -= Viewport_PageContextMenuRequested;
         Viewport.PageContextMenuRequested += Viewport_PageContextMenuRequested;
+        Viewport.TextSelectionContextMenuRequested -= Viewport_TextSelectionContextMenuRequested;
+        Viewport.TextSelectionContextMenuRequested += Viewport_TextSelectionContextMenuRequested;
+        Viewport.TextSelectionContextMenuDismissRequested -= Viewport_TextSelectionContextMenuDismissRequested;
+        Viewport.TextSelectionContextMenuDismissRequested += Viewport_TextSelectionContextMenuDismissRequested;
         Viewport.AnnotationContextMenuRequested -= Viewport_AnnotationContextMenuRequested;
         Viewport.AnnotationContextMenuRequested += Viewport_AnnotationContextMenuRequested;
         SyncAnnotationToolUi();
@@ -509,6 +513,8 @@ public sealed partial class DocumentTabView : UserControl
         Viewport.AttachmentPinMoved -= Viewport_AttachmentPinMoved;
         Viewport.AttachmentPinDeleteRequested -= Viewport_AttachmentPinDeleteRequested;
         Viewport.PageContextMenuRequested -= Viewport_PageContextMenuRequested;
+        Viewport.TextSelectionContextMenuRequested -= Viewport_TextSelectionContextMenuRequested;
+        Viewport.TextSelectionContextMenuDismissRequested -= Viewport_TextSelectionContextMenuDismissRequested;
         Viewport.AnnotationContextMenuRequested -= Viewport_AnnotationContextMenuRequested;
 
         _saveFeedbackTimer.Stop();
@@ -3110,11 +3116,51 @@ public sealed partial class DocumentTabView : UserControl
         }
     }
 
+    private FlyoutBase? _activeTextSelectionFlyout;
+
     private void Viewport_PageContextMenuRequested(int pageIndex, UIElement target, Windows.Foundation.Point position)
     {
         if (_vm is null) return;
+        if (Viewport.HasTextSelection)
+        {
+            Viewport_TextSelectionContextMenuRequested(pageIndex, target, position, FlyoutPlacementMode.Top, default);
+            return;
+        }
+        _activeTextSelectionFlyout?.Hide();
         var flyout = ContextMenuBuilder.BuildDocumentPageMenu(_vm, pageIndex, CreateDocumentContextMenuActions(pageIndex));
         flyout.ShowAt(target, new FlyoutShowOptions { Position = position });
+    }
+
+    private void Viewport_TextSelectionContextMenuDismissRequested()
+    {
+        _activeTextSelectionFlyout?.Hide();
+    }
+
+    private void Viewport_TextSelectionContextMenuRequested(
+        int pageIndex,
+        UIElement target,
+        Windows.Foundation.Point position,
+        FlyoutPlacementMode placement,
+        Windows.Foundation.Rect exclusionRect)
+    {
+        if (_vm is null || !Viewport.HasTextSelection) return;
+        _activeTextSelectionFlyout?.Hide();
+        var flyout = ContextMenuBuilder.BuildTextSelectionMenu(CreateDocumentContextMenuActions(pageIndex));
+        _activeTextSelectionFlyout = flyout;
+        flyout.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_activeTextSelectionFlyout, flyout))
+                _activeTextSelectionFlyout = null;
+        };
+        var options = new FlyoutShowOptions
+        {
+            Position = position,
+            Placement = placement,
+            ShowMode = FlyoutShowMode.Transient
+        };
+        if (exclusionRect.Width > 0 && exclusionRect.Height > 0)
+            options.ExclusionRect = exclusionRect;
+        flyout.ShowAt(target, options);
     }
 
     private void Viewport_AnnotationContextMenuRequested(AnnotationItem item, UIElement target, Windows.Foundation.Point position)
@@ -3190,6 +3236,8 @@ public sealed partial class DocumentTabView : UserControl
         HighlightSelectedText = () => ApplyMarkupToSelectedText(AnnotationToolKind.Highlight),
         UnderlineSelectedText = () => ApplyMarkupToSelectedText(AnnotationToolKind.Underline),
         StrikethroughSelectedText = () => ApplyMarkupToSelectedText(AnnotationToolKind.Strikethrough),
+        SelectAllPageText = () => Viewport.SelectAllTextOnCurrentPage(),
+        ClearTextSelection = () => Viewport.ClearTextSelection(),
         AddBookmark = () => AddBookmark_Click(this, new RoutedEventArgs()),
         Search = OpenAndFocusSearch,
         ToggleFullScreen = () => ToggleFullScreenRequested?.Invoke(),
