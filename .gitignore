@@ -37,6 +37,9 @@ Package.StoreAssociation.xml
 *.cer
 *.pfx
 
+# Installer build outputs (Inno Setup)
+installer/[Oo]utput/
+
 # MSBuild & compilation intermediates
 *.binlog
 *.Cache
