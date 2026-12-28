@@ -124,6 +124,40 @@ internal static class Program
                     case PdfWorkerCommand.Render:
                     {
                         if (session is null) return Fail("InvalidOperationException", "No document open.");
+                        if (!req.CropMargins)
+                        {
+                            var dr = await Task.Run(() => session.RenderPageDirect(
+                                req.PageIndex,
+                                req.TargetWidthPx,
+                                AcquireSharedMemoryPointer,
+                                req.Theme,
+                                req.RotationSteps,
+                                CancellationToken.None,
+                                req.CustomPalette,
+                                req.HideAnnotations,
+                                req.ComputeLuminanceGrid,
+                                req.MaxWidthPx,
+                                req.MaxMegapixels)).ConfigureAwait(false);
+
+                            return new WorkerResponse
+                            {
+                                Ok = true,
+                                RenderResult = new WorkerRenderResult
+                                {
+                                    SharedMemoryName = sharedMemName,
+                                    PixelWidth = dr.PixelWidth,
+                                    PixelHeight = dr.PixelHeight,
+                                    ByteLength = dr.ByteLength,
+                                    RotationSteps = dr.RotationSteps,
+                                    CropMargins = false,
+                                    HideAnnotations = dr.HideAnnotations,
+                                    Theme = dr.Theme,
+                                    CustomPalette = dr.CustomPalette,
+                                    LuminanceCells = dr.LuminanceGrid?.CopyCells()
+                                }
+                            };
+                        }
+
                         using var bmp = await session.RenderPageAsync(
                             req.PageIndex,
                             req.TargetWidthPx,
@@ -163,21 +197,18 @@ internal static class Program
                     case PdfWorkerCommand.RenderRegion:
                     {
                         if (session is null) return Fail("InvalidOperationException", "No document open.");
-                        using var bmp = await session.RenderPageRegionAsync(
+                        var dr = await Task.Run(() => session.RenderPageRegionDirect(
                             req.PageIndex,
                             req.TargetWidthPx,
                             new PdfNormalizedRect(req.ClipX, req.ClipY, req.ClipW, req.ClipH),
+                            AcquireSharedMemoryPointer,
                             req.Theme,
                             req.RotationSteps,
                             CancellationToken.None,
                             req.CustomPalette,
                             req.HideAnnotations,
                             req.MaxWidthPx,
-                            req.MaxMegapixels).ConfigureAwait(false);
-
-                        EnsureSharedMemory(bmp.ByteLength);
-                        var seg = bmp.GetBufferSegment();
-                        sharedView!.WriteArray(0, seg.Array!, seg.Offset, seg.Count);
+                            req.MaxMegapixels)).ConfigureAwait(false);
 
                         return new WorkerResponse
                         {
@@ -185,14 +216,14 @@ internal static class Program
                             RenderResult = new WorkerRenderResult
                             {
                                 SharedMemoryName = sharedMemName,
-                                PixelWidth = bmp.PixelWidth,
-                                PixelHeight = bmp.PixelHeight,
-                                ByteLength = bmp.ByteLength,
-                                RotationSteps = bmp.RotationSteps,
+                                PixelWidth = dr.PixelWidth,
+                                PixelHeight = dr.PixelHeight,
+                                ByteLength = dr.ByteLength,
+                                RotationSteps = dr.RotationSteps,
                                 CropMargins = false,
-                                HideAnnotations = bmp.HideAnnotations,
-                                Theme = bmp.Theme,
-                                CustomPalette = bmp.CustomPalette,
+                                HideAnnotations = dr.HideAnnotations,
+                                Theme = dr.Theme,
+                                CustomPalette = dr.CustomPalette,
                                 LuminanceCells = null
                             }
                         };
@@ -292,6 +323,16 @@ internal static class Program
             {
                 return Fail(ex.GetType().Name, ex.Message);
             }
+        }
+
+        unsafe (IntPtr Pointer, Action Release) AcquireSharedMemoryPointer(int requiredBytes)
+        {
+            EnsureSharedMemory(requiredBytes);
+            var view = sharedView!;
+            byte* basePtr = null;
+            view.SafeMemoryMappedViewHandle.AcquirePointer(ref basePtr);
+            var offset = view.PointerOffset;
+            return ((IntPtr)(basePtr + offset), () => view.SafeMemoryMappedViewHandle.ReleasePointer());
         }
 
         void EnsureSharedMemory(int requiredBytes)

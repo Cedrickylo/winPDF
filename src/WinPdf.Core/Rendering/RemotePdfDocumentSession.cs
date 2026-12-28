@@ -149,6 +149,11 @@ public sealed class RemotePdfDocumentSession : IPdfDocumentSession
                 try
                 {
                     if (_disposed || !_pipe.IsConnected) return;
+                    _cachedView?.Dispose();
+                    _cachedShm?.Dispose();
+                    _cachedView = null;
+                    _cachedShm = null;
+                    _cachedShmName = null;
                     await PdfWorkerProtocol.WriteMessageAsync(_pipe, new WorkerRequest { Command = PdfWorkerCommand.TrimMemory }, PdfWorkerJsonContext.Default.WorkerRequest).ConfigureAwait(false);
                     _ = await PdfWorkerProtocol.ReadMessageAsync(_pipe, PdfWorkerJsonContext.Default.WorkerResponse).ConfigureAwait(false);
                 }
@@ -205,7 +210,7 @@ public sealed class RemotePdfDocumentSession : IPdfDocumentSession
 
             buffer = BitmapBufferPool.Rent(rr.ByteLength, out isPooled);
             EnsureSharedMemoryView(rr.SharedMemoryName);
-            _cachedView!.ReadArray(0, buffer, 0, rr.ByteLength);
+            CopyFromSharedMemory(buffer, rr.ByteLength);
 
             PageLuminanceGrid? grid = null;
             if (rr.LuminanceCells is { Length: PageLuminanceGrid.GridSize * PageLuminanceGrid.GridSize })
@@ -294,7 +299,7 @@ public sealed class RemotePdfDocumentSession : IPdfDocumentSession
 
             buffer = BitmapBufferPool.Rent(rr.ByteLength, out isPooled);
             EnsureSharedMemoryView(rr.SharedMemoryName);
-            _cachedView!.ReadArray(0, buffer, 0, rr.ByteLength);
+            CopyFromSharedMemory(buffer, rr.ByteLength);
 
             var result = new RenderedPageBitmap(
                 pageIndex,
@@ -474,6 +479,24 @@ public sealed class RemotePdfDocumentSession : IPdfDocumentSession
 
     private WorkerResponse SendSync(WorkerRequest request) =>
         SendAsync(request, CancellationToken.None).GetAwaiter().GetResult();
+
+    private unsafe void CopyFromSharedMemory(byte[] destination, int byteLength)
+    {
+        var view = _cachedView!;
+        byte* basePtr = null;
+        view.SafeMemoryMappedViewHandle.AcquirePointer(ref basePtr);
+        try
+        {
+            fixed (byte* dstPtr = destination)
+            {
+                Buffer.MemoryCopy(basePtr + view.PointerOffset, dstPtr, destination.Length, byteLength);
+            }
+        }
+        finally
+        {
+            view.SafeMemoryMappedViewHandle.ReleasePointer();
+        }
+    }
 
     private void EnsureSharedMemoryView(string shmName)
     {

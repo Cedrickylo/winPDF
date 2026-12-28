@@ -81,13 +81,49 @@ public sealed class RenderedPageBitmap : IDisposable
     public bool CropMargins { get; }
     public bool HideAnnotations { get; }
     public PageLuminanceGrid? LuminanceGrid { get; }
-    public int ByteLength => _byteLength;
+    public int ByteLength
+    {
+        get
+        {
+            lock (_gate) return _buffer is null ? 0 : _byteLength;
+        }
+    }
+
+    public bool HasPixels
+    {
+        get
+        {
+            lock (_gate) return _buffer is not null;
+        }
+    }
+
     public bool IsDisposed
     {
         get
         {
             lock (_gate) return _buffer is null;
         }
+    }
+
+    /// <summary>
+    /// Releases the managed BGRA pixel buffer back to the pool once pixels have been uploaded
+    /// to a GPU/UI surface (e.g. WriteableBitmap), keeping lightweight metadata and the luminance grid alive.
+    /// Returns the number of resident bytes freed.
+    /// </summary>
+    public int ReleasePixelBuffer()
+    {
+        byte[]? buf;
+        int freed;
+        lock (_gate)
+        {
+            buf = _buffer;
+            if (buf is null) return 0;
+            freed = _byteLength;
+            _buffer = null;
+        }
+
+        BitmapBufferPool.Return(buf, _isPooled);
+        return freed;
     }
 
     public ReadOnlySpan<byte> Pixels

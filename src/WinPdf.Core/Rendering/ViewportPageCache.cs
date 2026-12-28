@@ -140,7 +140,7 @@ public sealed class ViewportPageCache : IDisposable
         lock (_gate)
         {
             if (_cached.TryGetValue(pageIndex, out var entry) &&
-                !entry.Bitmap.IsDisposed &&
+                entry.Bitmap.HasPixels &&
                 Math.Abs(entry.Bitmap.PixelWidth - targetWidthPx) <= RenderWidthTolerancePx &&
                 entry.Bitmap.Theme == theme &&
                 entry.Bitmap.RotationSteps == ((rotationSteps % 4) + 4) % 4 &&
@@ -263,6 +263,23 @@ public sealed class ViewportPageCache : IDisposable
             }
 
             linkedCts.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Releases the CPU-side BGRA buffer for a cached page after it has been uploaded to a UI surface,
+    /// avoiding duplicate pixel storage in the UI process while preserving metadata and byte accounting.
+    /// </summary>
+    public void ReleasePagePixelBuffer(int pageIndex, RenderedPageBitmap expectedBitmap)
+    {
+        lock (_gate)
+        {
+            if (_cached.TryGetValue(pageIndex, out var entry) && ReferenceEquals(entry.Bitmap, expectedBitmap))
+            {
+                var freed = entry.Bitmap.ReleasePixelBuffer();
+                if (freed > 0)
+                    _cachedBytes = Math.Max(0, _cachedBytes - freed);
+            }
         }
     }
 

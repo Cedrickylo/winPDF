@@ -815,7 +815,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         RebuildUnifiedHistoryFromDocumentStacks();
 
         Session = newSession;
-        Cache = new ViewportPageCache(newSession, prefetchMargin: 2);
+        ReplaceCache(newSession);
         _suppressDirtyTracking = true;
         try
         {
@@ -891,7 +891,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         var oldSession = Session;
 
         Session = newSession;
-        Cache = new ViewportPageCache(newSession, prefetchMargin: 2);
+        ReplaceCache(newSession);
         _suppressDirtyTracking = true;
         try
         {
@@ -1144,7 +1144,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
                 {
                     var recoveredSession = await PdfDocumentSessionFactory.OpenAsync(sourcePath, DocumentPassword);
                     Session = recoveredSession;
-                    Cache = new ViewportPageCache(recoveredSession, prefetchMargin: 2);
+                    ReplaceCache(recoveredSession);
                     LayoutOptionsChanged?.Invoke();
                 }
                 catch
@@ -1161,7 +1161,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
             var oldSession = Session;
 
             Session = newSession;
-            Cache = new ViewportPageCache(newSession, prefetchMargin: 2);
+            ReplaceCache(newSession);
 
             if (!releasedForMove)
             {
@@ -1235,7 +1235,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
             var reopened = await PdfDocumentSessionFactory.OpenAsync(sourcePath, DocumentPassword, ct);
             Session = reopened;
             AttachCrashHandler(reopened);
-            Cache = new ViewportPageCache(reopened, prefetchMargin: 2);
+            ReplaceCache(reopened);
             DocumentReloadedPreservingView?.Invoke();
         }
 
@@ -1768,14 +1768,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
 
             Session = reopened;
             AttachCrashHandler(reopened);
-            Cache = new ViewportPageCache(
-                reopened,
-                prefetchMargin: Services.PowerEfficiencyService.ActivePrefetchMargin,
-                maxCacheBytes: Services.PowerEfficiencyService.ActiveCacheBudgetBytes)
-            {
-                MaxRenderWidthPx = Services.PowerEfficiencyService.ActiveMaxRenderWidthPx,
-                MaxRenderMegapixels = Services.PowerEfficiencyService.ActiveMaxRenderMegapixels
-            };
+            ReplaceCache(reopened);
             IsSleeping = false;
             LastActiveUtc = DateTimeOffset.UtcNow;
             UpdateHeader();
@@ -1787,6 +1780,23 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
             WakeFailed?.Invoke($"Could not reload '{DisplayTitle}': {ex.Message}");
             return false;
         }
+    }
+
+    public event Action<ViewportPageCache, ViewportPageCache>? CacheReplaced;
+
+    private void ReplaceCache(IPdfDocumentSession session)
+    {
+        var oldCache = Cache;
+        var newCache = new ViewportPageCache(
+            session,
+            prefetchMargin: Services.PowerEfficiencyService.ActivePrefetchMargin,
+            maxCacheBytes: Services.PowerEfficiencyService.ActiveCacheBudgetBytes)
+        {
+            MaxRenderWidthPx = Services.PowerEfficiencyService.ActiveMaxRenderWidthPx,
+            MaxRenderMegapixels = Services.PowerEfficiencyService.ActiveMaxRenderMegapixels
+        };
+        Cache = newCache;
+        CacheReplaced?.Invoke(oldCache, newCache);
     }
 
     public void ApplyPowerBudget()
@@ -1846,14 +1856,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
 
             Session = reopened;
             AttachCrashHandler(reopened);
-            Cache = new ViewportPageCache(
-                reopened,
-                prefetchMargin: Services.PowerEfficiencyService.ActivePrefetchMargin,
-                maxCacheBytes: Services.PowerEfficiencyService.ActiveCacheBudgetBytes)
-            {
-                MaxRenderWidthPx = Services.PowerEfficiencyService.ActiveMaxRenderWidthPx,
-                MaxRenderMegapixels = Services.PowerEfficiencyService.ActiveMaxRenderMegapixels
-            };
+            ReplaceCache(reopened);
             IsSleeping = false;
             LastActiveUtc = DateTimeOffset.UtcNow;
             UpdateHeader();

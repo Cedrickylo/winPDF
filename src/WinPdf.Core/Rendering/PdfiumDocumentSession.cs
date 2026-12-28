@@ -481,6 +481,266 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
     }
 
     /// <summary>
+    /// Metadata returned by direct-to-pointer rendering methods used by the out-of-process worker.
+    /// </summary>
+    public readonly record struct DirectRenderResult(
+        int PixelWidth,
+        int PixelHeight,
+        int ByteLength,
+        int RotationSteps,
+        bool HideAnnotations,
+        ReadingTheme Theme,
+        ReadingColorPalette CustomPalette,
+        PageLuminanceGrid? LuminanceGrid);
+
+    /// <summary>
+    /// Renders a full page directly into caller-provided unmanaged memory (such as a MemoryMappedFile view),
+    /// eliminating the intermediate managed pixel buffer and copy.
+    /// </summary>
+    public unsafe DirectRenderResult RenderPageDirect(
+        int pageIndex,
+        int targetWidthPx,
+        Func<int, (IntPtr Pointer, Action Release)> acquireTarget,
+        ReadingTheme theme = ReadingTheme.Light,
+        int rotationSteps = 0,
+        CancellationToken ct = default,
+        ReadingColorPalette? customPalette = null,
+        bool hideAnnotations = false,
+        bool computeLuminanceGrid = true,
+        int maxWidthPx = 3200,
+        double maxMegapixels = 12.0)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if ((uint)pageIndex >= (uint)Pages.Count)
+            throw new ArgumentOutOfRangeException(nameof(pageIndex));
+
+        ct.ThrowIfCancellationRequested();
+
+        var palette = customPalette ?? ReadingColorPalette.DefaultCustom;
+        var normRot = ((rotationSteps % 4) + 4) % 4;
+        var pageInfo = Pages[pageIndex];
+        var rotated = (normRot & 1) == 1;
+        var logicalW = rotated ? pageInfo.HeightPoints : pageInfo.WidthPoints;
+        var logicalH = rotated ? pageInfo.WidthPoints : pageInfo.HeightPoints;
+
+        var (widthPx, heightPx) = DisplayScaleMath.ComputeBoundedPdfBitmapSize(
+            logicalW,
+            logicalH,
+            targetWidthPx,
+            minDimPx: 32,
+            maxWidthPx: maxWidthPx,
+            maxHeightPx: Math.Max(2400, (int)(maxWidthPx * 1.5)),
+            maxMegapixels: maxMegapixels);
+        var stride = widthPx * 4;
+        var byteLength = stride * heightPx;
+
+        var (targetPtr, releaseTarget) = acquireTarget(byteLength);
+        try
+        {
+            var ptr = (byte*)targetPtr;
+            ct.ThrowIfCancellationRequested();
+
+            lock (PdfiumNative.SyncRoot)
+            {
+                ObjectDisposedException.ThrowIf(_disposed || _docHandle == IntPtr.Zero, this);
+
+                var page = PdfiumNative.FPDF_LoadPage(_docHandle, pageIndex);
+                if (page == IntPtr.Zero)
+                    throw new InvalidOperationException($"Failed to load PDF page {pageIndex + 1}.");
+
+                try
+                {
+                    var bmp = PdfiumNative.FPDFBitmap_CreateEx(
+                        widthPx,
+                        heightPx,
+                        PdfiumNative.FPDFBitmap_BGRA,
+                        ptr,
+                        stride);
+
+                    if (bmp == IntPtr.Zero)
+                        throw new OutOfMemoryException($"Failed to allocate PDFium bitmap {widthPx}x{heightPx}.");
+
+                    try
+                    {
+                        PdfiumNative.FPDFBitmap_FillRect(bmp, 0, 0, widthPx, heightPx, 0xFFFFFFFF);
+                        var renderFlags = hideAnnotations
+                            ? PdfiumNative.FPDF_LCD_TEXT
+                            : (PdfiumNative.FPDF_ANNOT | PdfiumNative.FPDF_LCD_TEXT);
+                        PdfiumNative.FPDF_RenderPageBitmap(
+                            bmp,
+                            page,
+                            0,
+                            0,
+                            widthPx,
+                            heightPx,
+                            normRot,
+                            renderFlags);
+                    }
+                    finally
+                    {
+                        PdfiumNative.FPDFBitmap_Destroy(bmp);
+                    }
+                }
+                finally
+                {
+                    PdfiumNative.FPDF_ClosePage(page);
+                }
+            }
+
+            ct.ThrowIfCancellationRequested();
+
+            var span = new Span<byte>(ptr, byteLength);
+            if (theme != ReadingTheme.Light)
+            {
+                ApplyReadingTheme(span, theme, palette);
+            }
+
+            var lumGrid = computeLuminanceGrid
+                ? PageLuminanceGrid.FromBgra(span, widthPx, heightPx)
+                : null;
+            return new DirectRenderResult(widthPx, heightPx, byteLength, normRot, hideAnnotations, theme, palette, lumGrid);
+        }
+        finally
+        {
+            releaseTarget();
+        }
+    }
+
+    /// <summary>
+    /// Renders a clipped sub-region directly into caller-provided unmanaged memory (such as a MemoryMappedFile view),
+    /// eliminating the intermediate managed pixel buffer and copy.
+    /// </summary>
+    public unsafe DirectRenderResult RenderPageRegionDirect(
+        int pageIndex,
+        int fullPageWidthPx,
+        PdfNormalizedRect region,
+        Func<int, (IntPtr Pointer, Action Release)> acquireTarget,
+        ReadingTheme theme = ReadingTheme.Light,
+        int rotationSteps = 0,
+        CancellationToken ct = default,
+        ReadingColorPalette? customPalette = null,
+        bool hideAnnotations = false,
+        int maxRegionWidthPx = 2560,
+        double maxRegionMegapixels = 6.0)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if ((uint)pageIndex >= (uint)Pages.Count)
+            throw new ArgumentOutOfRangeException(nameof(pageIndex));
+
+        ct.ThrowIfCancellationRequested();
+
+        var palette = customPalette ?? ReadingColorPalette.DefaultCustom;
+        var normRot = ((rotationSteps % 4) + 4) % 4;
+        var pageInfo = Pages[pageIndex];
+        var rotated = (normRot & 1) == 1;
+        var logicalW = Math.Max(1.0, rotated ? pageInfo.HeightPoints : pageInfo.WidthPoints);
+        var logicalH = Math.Max(1.0, rotated ? pageInfo.WidthPoints : pageInfo.HeightPoints);
+
+        var fullW = Math.Clamp(fullPageWidthPx, 64, 16384);
+        var fullH = Math.Max(64, (int)Math.Round(fullW * (logicalH / logicalW)));
+
+        var rx = Math.Clamp(region.X, 0.0, 0.999);
+        var ry = Math.Clamp(region.Y, 0.0, 0.999);
+        var rw = Math.Clamp(region.Width, 0.001, 1.0 - rx);
+        var rh = Math.Clamp(region.Height, 0.001, 1.0 - ry);
+
+        var clipX = Math.Clamp((int)Math.Floor(rx * fullW), 0, Math.Max(0, fullW - 1));
+        var clipY = Math.Clamp((int)Math.Floor(ry * fullH), 0, Math.Max(0, fullH - 1));
+        var clipW = Math.Clamp((int)Math.Ceiling(rw * fullW), 1, fullW - clipX);
+        var clipH = Math.Clamp((int)Math.Ceiling(rh * fullH), 1, fullH - clipY);
+
+        double scale = 1.0;
+        if (clipW > maxRegionWidthPx)
+            scale = Math.Min(scale, maxRegionWidthPx / (double)clipW);
+        var maxRegionHeightPx = Math.Max(1024, (int)(maxRegionWidthPx * 1.5));
+        if (clipH * scale > maxRegionHeightPx)
+            scale = Math.Min(scale, maxRegionHeightPx / (double)clipH);
+        var maxPixels = Math.Max(100_000.0, maxRegionMegapixels * 1_000_000.0);
+        var scaledPixels = (clipW * scale) * (clipH * scale);
+        if (scaledPixels > maxPixels)
+            scale *= Math.Sqrt(maxPixels / scaledPixels);
+
+        if (scale < 0.999)
+        {
+            fullW = Math.Max(64, (int)Math.Round(fullW * scale));
+            fullH = Math.Max(64, (int)Math.Round(fullH * scale));
+            clipX = Math.Clamp((int)Math.Floor(rx * fullW), 0, Math.Max(0, fullW - 1));
+            clipY = Math.Clamp((int)Math.Floor(ry * fullH), 0, Math.Max(0, fullH - 1));
+            clipW = Math.Clamp((int)Math.Ceiling(rw * fullW), 1, fullW - clipX);
+            clipH = Math.Clamp((int)Math.Ceiling(rh * fullH), 1, fullH - clipY);
+        }
+
+        var stride = clipW * 4;
+        var byteLength = stride * clipH;
+        var (targetPtr, releaseTarget) = acquireTarget(byteLength);
+        try
+        {
+            var ptr = (byte*)targetPtr;
+            ct.ThrowIfCancellationRequested();
+
+            lock (PdfiumNative.SyncRoot)
+            {
+                ObjectDisposedException.ThrowIf(_disposed || _docHandle == IntPtr.Zero, this);
+
+                var page = PdfiumNative.FPDF_LoadPage(_docHandle, pageIndex);
+                if (page == IntPtr.Zero)
+                    throw new InvalidOperationException($"Failed to load PDF page {pageIndex + 1}.");
+
+                try
+                {
+                    var bmp = PdfiumNative.FPDFBitmap_CreateEx(
+                        clipW,
+                        clipH,
+                        PdfiumNative.FPDFBitmap_BGRA,
+                        ptr,
+                        stride);
+
+                    if (bmp == IntPtr.Zero)
+                        throw new OutOfMemoryException($"Failed to allocate PDFium region bitmap {clipW}x{clipH}.");
+
+                    try
+                    {
+                        PdfiumNative.FPDFBitmap_FillRect(bmp, 0, 0, clipW, clipH, 0xFFFFFFFF);
+                        var renderFlags = hideAnnotations
+                            ? PdfiumNative.FPDF_LCD_TEXT
+                            : (PdfiumNative.FPDF_ANNOT | PdfiumNative.FPDF_LCD_TEXT);
+                        PdfiumNative.FPDF_RenderPageBitmap(
+                            bmp,
+                            page,
+                            -clipX,
+                            -clipY,
+                            fullW,
+                            fullH,
+                            normRot,
+                            renderFlags);
+                    }
+                    finally
+                    {
+                        PdfiumNative.FPDFBitmap_Destroy(bmp);
+                    }
+                }
+                finally
+                {
+                    PdfiumNative.FPDF_ClosePage(page);
+                }
+            }
+
+            ct.ThrowIfCancellationRequested();
+
+            if (theme != ReadingTheme.Light)
+            {
+                ApplyReadingTheme(new Span<byte>(ptr, byteLength), theme, palette);
+            }
+
+            return new DirectRenderResult(clipW, clipH, byteLength, normRot, hideAnnotations, theme, palette, LuminanceGrid: null);
+        }
+        finally
+        {
+            releaseTarget();
+        }
+    }
+
+    /// <summary>
     /// Detects the tight non-white content bounding box and returns a cropped BGRA buffer with small padding.
     /// Returns null if the page is blank or already tight.
     /// </summary>
