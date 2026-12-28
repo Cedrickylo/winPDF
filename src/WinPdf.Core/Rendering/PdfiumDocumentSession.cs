@@ -129,6 +129,10 @@ public sealed class PdfiumDocumentSession : IDisposable
 
                 var title = ReadMetaText(doc, "Title");
                 var author = ReadMetaText(doc, "Author");
+                var subject = ReadMetaText(doc, "Subject");
+                var keywords = ReadMetaText(doc, "Keywords");
+                var creator = ReadMetaText(doc, "Creator");
+                var producer = ReadMetaText(doc, "Producer");
 
                 var docInfo = new PdfDocumentInfo(
                     filePath,
@@ -136,7 +140,12 @@ public sealed class PdfiumDocumentSession : IDisposable
                     string.IsNullOrWhiteSpace(title) ? null : title,
                     string.IsNullOrWhiteSpace(author) ? null : author,
                     pageCount,
-                    fileInfo.Length);
+                    fileInfo.Length,
+                    string.IsNullOrWhiteSpace(subject) ? null : subject,
+                    string.IsNullOrWhiteSpace(keywords) ? null : keywords,
+                    string.IsNullOrWhiteSpace(creator) ? null : creator,
+                    string.IsNullOrWhiteSpace(producer) ? null : producer,
+                    fileInfo.Exists ? new DateTimeOffset(fileInfo.LastWriteTimeUtc, TimeSpan.Zero) : null);
 
                 return new PdfiumDocumentSession(doc, docInfo, pages, memHandle, isPasswordProtected: !string.IsNullOrEmpty(password));
             }

@@ -428,9 +428,23 @@ public sealed partial class DocumentTabView : UserControl
         SearchQueryBox.SelectAll();
     }
 
-    public void ZoomIn() => Viewport.StepZoom(0.2f);
-    public void ZoomOut() => Viewport.StepZoom(-0.2f);
-    public void ResetZoom() => Viewport.SetZoom(1.0f);
+    public void ZoomIn()
+    {
+        if (_vm?.ActiveMode == AppWorkspaceMode.Organize) OrganizePagesGrid.StepZoom(24);
+        else Viewport.StepZoom(0.2f);
+    }
+
+    public void ZoomOut()
+    {
+        if (_vm?.ActiveMode == AppWorkspaceMode.Organize) OrganizePagesGrid.StepZoom(-24);
+        else Viewport.StepZoom(-0.2f);
+    }
+
+    public void ResetZoom()
+    {
+        if (_vm?.ActiveMode == AppWorkspaceMode.Organize) OrganizePagesGrid.ResetZoom();
+        else Viewport.SetZoom(1.0f);
+    }
 
     public async Task PrintDocumentAsync(Window ownerWindow)
     {
@@ -451,6 +465,9 @@ public sealed partial class DocumentTabView : UserControl
     {
         if (_vm is null) return;
         InfoFileName.Text = _vm.DisplayTitle;
+        var pathDisplay = _vm.IsUnsavedDraft ? "Unsaved draft" : _vm.ActiveFilePath;
+        InfoFilePath.Text = pathDisplay;
+        ToolTipService.SetToolTip(InfoFilePath, pathDisplay);
         InfoPages.Text = _vm.PageCount.ToString();
         InfoSize.Text = _vm.FileSizeDisplay;
         InfoAuthor.Text = _vm.Session.Info.Author ?? "—";
@@ -465,6 +482,8 @@ public sealed partial class DocumentTabView : UserControl
         {
             case nameof(DocumentTabViewModel.DisplayTitle):
             case nameof(DocumentTabViewModel.IsUnsavedDraft):
+            case nameof(DocumentTabViewModel.ActiveFilePath):
+            case nameof(DocumentTabViewModel.SavedFilePath):
             case nameof(DocumentTabViewModel.FileSizeDisplay):
             case nameof(DocumentTabViewModel.PageCount):
                 UpdateDocumentInfoText();
@@ -651,11 +670,12 @@ public sealed partial class DocumentTabView : UserControl
         if (_vm is null) return;
 
         var overflowVis = _isSmallToolbar ? Visibility.Visible : Visibility.Collapsed;
+        var isOrganize = _vm.ActiveMode == AppWorkspaceMode.Organize;
         OverflowSearchItem.Visibility = overflowVis;
         OverflowPrintItem.Visibility = overflowVis;
         OverflowInspectorItem.Visibility = overflowVis;
-        OverflowFitWidthItem.Visibility = overflowVis;
-        OverflowFitPageItem.Visibility = overflowVis;
+        OverflowFitWidthItem.Visibility = (!isOrganize && _isSmallToolbar) ? Visibility.Visible : Visibility.Collapsed;
+        OverflowFitPageItem.Visibility = (!isOrganize && _isSmallToolbar) ? Visibility.Visible : Visibility.Collapsed;
         OverflowSeparator.Visibility = overflowVis;
 
         DeleteDraftMenuItem.Visibility = _vm.IsUnsavedDraft ? Visibility.Visible : Visibility.Collapsed;
@@ -883,6 +903,8 @@ public sealed partial class DocumentTabView : UserControl
         _vm.IsSearchOpen = false;
         _vm.ClearSearch();
         ApplySearchBarVisibility();
+        if (_vm.ActiveMode == AppWorkspaceMode.Read)
+            _vm.IsRightPaneOpen = false;
     }
 
     private void ModeSegment_Click(object sender, RoutedEventArgs e)
@@ -924,6 +946,7 @@ public sealed partial class DocumentTabView : UserControl
 
         Viewport.Visibility = isOrganize ? Visibility.Collapsed : Visibility.Visible;
         OrganizePagesGrid.Visibility = isOrganize ? Visibility.Visible : Visibility.Collapsed;
+        CenterViewportControls.Visibility = isOrganize ? Visibility.Collapsed : Visibility.Visible;
 
         AnnotationInspectorSection.Visibility = (isAnnotate || isEdit) ? Visibility.Visible : Visibility.Collapsed;
         OrganizeInspectorSection.Visibility = isOrganize ? Visibility.Visible : Visibility.Collapsed;
@@ -957,8 +980,16 @@ public sealed partial class DocumentTabView : UserControl
         {
             if (previousMode == AppWorkspaceMode.Organize)
                 _vm.IsLeftPaneOpen = _wasLeftPaneOpenBeforeOrganize;
-            if (mode != AppWorkspaceMode.Read && !_isSmallToolbar)
+            if (mode == AppWorkspaceMode.Read)
+            {
+                // Always auto-hide Document Inspector when entering Read mode to maximize viewable space
+                _vm.IsRightPaneOpen = false;
+                ApplyPaneVisibility();
+            }
+            else if (!_isSmallToolbar)
+            {
                 _vm.IsRightPaneOpen = true;
+            }
         }
     }
 
@@ -2789,6 +2820,103 @@ public sealed partial class DocumentTabView : UserControl
     }
 
     private void ShowInspector_Click(object sender, RoutedEventArgs e) { if (_vm is not null) _vm.IsRightPaneOpen = true; }
+
+    private async void DocumentProperties_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null || XamlRoot is null) return;
+
+        var info = _vm.Session.Info;
+
+        StackPanel MakeField(string label, string value)
+        {
+            var sp = new StackPanel { Spacing = 3 };
+            sp.Children.Add(new TextBlock { Text = label, FontSize = 12, Opacity = 0.68 });
+            sp.Children.Add(new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(value) ? "—" : value,
+                FontSize = 13,
+                TextWrapping = TextWrapping.Wrap,
+                IsTextSelectionEnabled = true
+            });
+            return sp;
+        }
+
+        var pageSizeDisplay = "—";
+        if (_vm.Session.Pages.Count > 0)
+        {
+            var p0 = _vm.Session.Pages[0];
+            var wIn = p0.WidthPoints / 72.0;
+            var hIn = p0.HeightPoints / 72.0;
+            pageSizeDisplay = $"{wIn:0.0} × {hIn:0.0} in ({p0.WidthPoints * 25.4 / 72.0:0} × {p0.HeightPoints * 25.4 / 72.0:0} mm)";
+        }
+
+        var fileSizeFull = $"{_vm.FileSizeDisplay} ({info.FileSizeBytes:N0} bytes)";
+        var modifiedDisplay = _vm.IsUnsavedDraft
+            ? "Unsaved draft"
+            : (info.LastModifiedUtc.HasValue ? info.LastModifiedUtc.Value.ToLocalTime().ToString("g") : "—");
+        var securityDisplay = _vm.IsPasswordProtected ? "Password protected" : "None";
+        var locationDisplay = _vm.IsUnsavedDraft ? "Unsaved draft (not yet saved to disk)" : _vm.ActiveFilePath;
+
+        var grid = new Grid { ColumnSpacing = 28, RowSpacing = 14 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        for (var r = 0; r < 6; r++)
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        void Place(int row, int col, FrameworkElement el)
+        {
+            Grid.SetRow(el, row);
+            Grid.SetColumn(el, col);
+            grid.Children.Add(el);
+        }
+
+        Place(0, 0, MakeField("Title", info.Title ?? Path.GetFileNameWithoutExtension(_vm.DisplayTitle)));
+        Place(0, 1, MakeField("File name", _vm.DisplayTitle));
+        Place(1, 0, MakeField("Author", info.Author ?? "—"));
+        Place(1, 1, MakeField("Pages", _vm.PageCount.ToString()));
+        Place(2, 0, MakeField("Page size", pageSizeDisplay));
+        Place(2, 1, MakeField("File size", fileSizeFull));
+        Place(3, 0, MakeField("Notes & annotations", _vm.Annotations.Count.ToString()));
+        Place(3, 1, MakeField("Item type", ".pdf"));
+        Place(4, 0, MakeField("Subject", info.Subject ?? "—"));
+        Place(4, 1, MakeField("Security", securityDisplay));
+        Place(5, 0, MakeField("Creator", info.Creator ?? info.Producer ?? "—"));
+        Place(5, 1, MakeField("Modified", modifiedDisplay));
+
+        var rootPanel = new StackPanel { Spacing = 14, MinWidth = 460, MaxWidth = 520 };
+        rootPanel.Children.Add(grid);
+
+        var locationSection = MakeField("File location", locationDisplay);
+        rootPanel.Children.Add(locationSection);
+
+        if (!_vm.IsUnsavedDraft && File.Exists(_vm.ActiveFilePath))
+        {
+            var openLocPath = _vm.ActiveFilePath;
+            var openLocLink = new HyperlinkButton
+            {
+                Content = "Open file location",
+                Padding = new Thickness(0, 2, 0, 2),
+                Margin = new Thickness(0, -4, 0, 0)
+            };
+            openLocLink.Click += (_, _) =>
+            {
+                try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{openLocPath}\"") { UseShellExecute = true }); } catch { }
+            };
+            rootPanel.Children.Add(openLocLink);
+        }
+
+        var dlg = new ContentDialog
+        {
+            Title = "Properties",
+            Content = rootPanel,
+            CloseButtonText = "Close",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = XamlRoot,
+            RequestedTheme = SystemEffectsService.EffectiveTheme
+        };
+
+        await dlg.ShowAsync();
+    }
 
     private async Task ShowInfoDialogAsync(string title, string message)
     {

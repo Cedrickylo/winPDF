@@ -2,11 +2,13 @@ using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.Runtime.InteropServices.WindowsRuntime;
 using CommunityToolkit.Mvvm.ComponentModel;
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.System;
 using WinPdf.App.Services;
 using WinPdf.App.ViewModels;
 using WinPdf.Core.Models;
@@ -35,13 +37,41 @@ public sealed partial class OrganizePageCardItem : ObservableObject
     public partial double CardWidth { get; set; } = 188.0;
 
     [ObservableProperty]
-    public partial double PreviewHeight { get; set; } = 212.0;
+    public partial double StageHeight { get; set; } = 192.0;
+
+    [ObservableProperty]
+    public partial double PaperWidth { get; set; } = 139.0;
+
+    [ObservableProperty]
+    public partial double PaperHeight { get; set; } = 180.0;
 
     public void UpdateScale(double cardWidth)
     {
-        var clamped = Math.Clamp(cardWidth, 140.0, 280.0);
+        var clamped = Math.Clamp(cardWidth, 120.0, 320.0);
         CardWidth = clamped;
-        PreviewHeight = Math.Round((clamped - 20.0) * 1.22);
+
+        var stageW = Math.Max(60.0, clamped - 20.0);
+        var stageH = Math.Round(stageW * 1.14);
+        StageHeight = stageH;
+
+        var availW = Math.Max(32.0, stageW - 12.0);
+        var availH = Math.Max(32.0, stageH - 12.0);
+        var aspect = HeightPoints > 0.1 ? Math.Clamp(WidthPoints / HeightPoints, 0.25, 4.0) : (8.5 / 11.0);
+
+        double pw, ph;
+        if (availW / availH > aspect)
+        {
+            ph = availH;
+            pw = ph * aspect;
+        }
+        else
+        {
+            pw = availW;
+            ph = pw / aspect;
+        }
+
+        PaperWidth = Math.Max(24.0, Math.Round(pw));
+        PaperHeight = Math.Max(24.0, Math.Round(ph));
     }
 }
 
@@ -51,14 +81,69 @@ public sealed partial class OrganizePagesView : UserControl
     private readonly ObservableCollection<OrganizePageCardItem> _cards = [];
     private bool _isRebuilding;
     private bool _pendingReorderDispatch;
+    private bool _syncingZoomSlider;
     private long _renderEpoch;
     private double _cardWidth = 188.0;
+    private const double MinCardWidth = 120.0;
+    private const double MaxCardWidth = 320.0;
+    private const double DefaultCardWidth = 188.0;
 
     public OrganizePagesView()
     {
         InitializeComponent();
         PagesGridView.ItemsSource = _cards;
         _cards.CollectionChanged += Cards_CollectionChanged;
+        OrganizeRootGrid.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(PagesGridView_PointerWheelChanged), handledEventsToo: true);
+        OrganizeRootGrid.AddHandler(UIElement.ManipulationDeltaEvent, new ManipulationDeltaEventHandler(OrganizeRootGrid_ManipulationDelta), handledEventsToo: true);
+    }
+
+    public void StepZoom(double deltaPixels) => ApplyCardWidth(_cardWidth + deltaPixels);
+    public void ResetZoom() => ApplyCardWidth(DefaultCardWidth);
+
+    private void ApplyCardWidth(double targetWidth)
+    {
+        var clamped = Math.Clamp(Math.Round(targetWidth), MinCardWidth, MaxCardWidth);
+        if (Math.Abs(clamped - _cardWidth) < 0.5) return;
+
+        _cardWidth = clamped;
+        _syncingZoomSlider = true;
+        try
+        {
+            CardSizeSlider.Value = clamped;
+        }
+        finally
+        {
+            _syncingZoomSlider = false;
+        }
+
+        foreach (var card in _cards)
+            card.UpdateScale(_cardWidth);
+    }
+
+    private void PagesGridView_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        var isCtrlDown = e.KeyModifiers.HasFlag(VirtualKeyModifiers.Control) ||
+            InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
+                .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        if (!isCtrlDown) return;
+
+        var delta = e.GetCurrentPoint(PagesGridView).Properties.MouseWheelDelta;
+        if (delta == 0) return;
+
+        // Works smoothly for both discrete mouse wheel notches (+/-120) and precision trackpad pinch deltas
+        var step = (delta / 120.0) * 24.0;
+        if (Math.Abs(step) < 1.0) step = delta > 0 ? 1.0 : -1.0;
+        ApplyCardWidth(_cardWidth + step);
+        e.Handled = true;
+    }
+
+    private void OrganizeRootGrid_ManipulationDelta(object sender, ManipulationDeltaRoutedEventArgs e)
+    {
+        var scale = e.Delta.Scale;
+        if (Math.Abs(scale - 1.0f) < 0.001f) return;
+
+        ApplyCardWidth(_cardWidth * scale);
+        e.Handled = true;
     }
 
     public event Action? SelectionChanged;
@@ -253,7 +338,7 @@ public sealed partial class OrganizePagesView : UserControl
 
             try
             {
-                var renderW = Math.Clamp((int)Math.Round(_cardWidth * 1.6), 220, 460);
+                var renderW = Math.Clamp((int)Math.Round(card.PaperWidth * 1.8), 220, 520);
                 using var bmp = await vm.Session.RenderPageAsync(card.OriginalPageIndex, renderW, ReadingTheme.Light, 0);
                 if (e.InRecycleQueue || _vm != vm || epoch != _renderEpoch) return;
 
@@ -289,9 +374,8 @@ public sealed partial class OrganizePagesView : UserControl
 
     private void CardSizeSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
-        _cardWidth = e.NewValue;
-        foreach (var card in _cards)
-            card.UpdateScale(_cardWidth);
+        if (_syncingZoomSlider) return;
+        ApplyCardWidth(e.NewValue);
     }
 
     private IReadOnlyList<int> ResolveActionTargets(int clickedPageIndex)

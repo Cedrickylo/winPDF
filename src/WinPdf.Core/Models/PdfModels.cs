@@ -27,7 +27,12 @@ public sealed record PdfDocumentInfo(
     string? Title,
     string? Author,
     int PageCount,
-    long FileSizeBytes);
+    long FileSizeBytes,
+    string? Subject = null,
+    string? Keywords = null,
+    string? Creator = null,
+    string? Producer = null,
+    DateTimeOffset? LastModifiedUtc = null);
 
 public sealed record PdfPageInfo(
     int PageIndex,

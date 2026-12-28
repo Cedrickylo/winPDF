@@ -73,8 +73,8 @@
                     </ComboBox>
                 </StackPanel>
 
-                <!-- Center: Page Indicator + Full Zoom Controls + Fit Width / Fit Page + View Mode -->
-                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <!-- Center: Page Indicator + Full Zoom Controls + Fit Width / Fit Page + View Mode (hidden in Organize mode) -->
+                <StackPanel x:Name="CenterViewportControls" Grid.Column="1" Orientation="Horizontal" Spacing="4" HorizontalAlignment="Center" VerticalAlignment="Center">
                     <TextBox
                         x:Name="PageNumberBox"
                         Width="48"
@@ -355,7 +355,7 @@
                                     </MenuFlyoutItem.Icon>
                                 </MenuFlyoutItem>
                                 <MenuFlyoutSeparator />
-                                <MenuFlyoutItem Text="Document properties" Click="ShowInspector_Click">
+                                <MenuFlyoutItem Text="Document properties" Click="DocumentProperties_Click">
                                     <MenuFlyoutItem.Icon>
                                         <FontIcon Glyph="&#xE946;" />
                                     </MenuFlyoutItem.Icon>
@@ -690,7 +690,11 @@
                 <StackPanel x:Name="OrganizeToolsRow" Grid.Column="0" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Visibility="Collapsed">
                     <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Rotate selected pages left 90°" Click="OrganizeRotateLeft_Click">
                         <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                            <FontIcon Glyph="&#xE7A7;" FontSize="13" />
+                            <FontIcon Glyph="&#xE7AD;" FontSize="13" RenderTransformOrigin="0.5,0.5">
+                                <FontIcon.RenderTransform>
+                                    <ScaleTransform ScaleX="-1" />
+                                </FontIcon.RenderTransform>
+                            </FontIcon>
                             <TextBlock x:Name="OrgRotateLeftLabel" Text="Rotate L" FontSize="12" />
                         </StackPanel>
                     </Button>
@@ -1455,22 +1459,26 @@
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
 
                             <TextBlock Grid.Row="0" Grid.Column="0" Text="File" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             <TextBlock x:Name="InfoFileName" Grid.Row="0" Grid.Column="1" FontSize="12" TextTrimming="CharacterEllipsis" />
 
-                            <TextBlock Grid.Row="1" Grid.Column="0" Text="Pages" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            <TextBlock x:Name="InfoPages" Grid.Row="1" Grid.Column="1" FontSize="12" />
+                            <TextBlock Grid.Row="1" Grid.Column="0" Text="Path" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Top" />
+                            <TextBlock x:Name="InfoFilePath" Grid.Row="1" Grid.Column="1" FontSize="11.5" TextWrapping="Wrap" IsTextSelectionEnabled="True" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
 
-                            <TextBlock Grid.Row="2" Grid.Column="0" Text="Size" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            <TextBlock x:Name="InfoSize" Grid.Row="2" Grid.Column="1" FontSize="12" />
+                            <TextBlock Grid.Row="2" Grid.Column="0" Text="Pages" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBlock x:Name="InfoPages" Grid.Row="2" Grid.Column="1" FontSize="12" />
 
-                            <TextBlock Grid.Row="3" Grid.Column="0" Text="Author" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            <TextBlock x:Name="InfoAuthor" Grid.Row="3" Grid.Column="1" FontSize="12" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Grid.Row="3" Grid.Column="0" Text="Size" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBlock x:Name="InfoSize" Grid.Row="3" Grid.Column="1" FontSize="12" />
 
-                            <TextBlock Grid.Row="4" Grid.Column="0" Text="Notes" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            <TextBlock x:Name="InfoAnnotCount" Grid.Row="4" Grid.Column="1" FontSize="12" />
+                            <TextBlock Grid.Row="4" Grid.Column="0" Text="Author" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBlock x:Name="InfoAuthor" Grid.Row="4" Grid.Column="1" FontSize="12" TextTrimming="CharacterEllipsis" />
+
+                            <TextBlock Grid.Row="5" Grid.Column="0" Text="Notes" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBlock x:Name="InfoAnnotCount" Grid.Row="5" Grid.Column="1" FontSize="12" />
                         </Grid>
                     </StackPanel>
                 </ScrollViewer>
