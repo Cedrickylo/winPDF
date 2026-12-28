@@ -28,6 +28,8 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
     private List<RecoveryFormFieldValue>? _pendingRecoveredFormValues;
     private DateTimeOffset _recoveryCreatedUtc = DateTimeOffset.UtcNow;
     private bool _suppressDirtyTracking;
+    private bool _startedWithBakedEdits;
+    private bool _hasFormFieldEdits;
     private IReadOnlyDictionary<int, IReadOnlySet<int>> _loadedAnnotIndices = new Dictionary<int, IReadOnlySet<int>>();
 
     /// <summary>Annotation indices (per page) already in the PDF that are loaded as editable items and rewritten on save.</summary>
@@ -60,6 +62,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         RecoveryId = string.IsNullOrWhiteSpace(recoveryId) ? Guid.NewGuid().ToString("N") : recoveryId;
         LegacyDraftSourcePath = legacyDraftSourcePath;
         HasBakedDocumentEdits = hasBakedDocumentEdits;
+        _startedWithBakedEdits = hasBakedDocumentEdits;
         IsUnsavedDraft = isUnsavedDraft;
         DocumentPassword = documentPassword;
 
@@ -85,6 +88,12 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         LayoutMode = prefs.DefaultLayoutMode;
         IsVerticalScrolling = prefs.DefaultVerticalScrolling;
         ZoomFactor = prefs.DefaultZoom == DefaultZoomPreference.Zoom125 ? 1.25f : 1.0f;
+        IsLeftPaneOpen = prefs.DefaultNavPaneOpen;
+        HideAnnotations = prefs.DefaultHideAnnotations;
+        HighlightFormFields = prefs.DefaultHighlightFormFields;
+        ActiveFontSize = Math.Clamp(prefs.DefaultFontSize, 8.0, 48.0);
+        ActiveEraserMode = (EraserMode)Math.Clamp(prefs.DefaultEraserMode, 0, 1);
+        ActiveEraserBrushSize = Math.Clamp(prefs.DefaultEraserBrushSize, 6.0, 48.0);
 
         PageCount = session.PageCount;
         CurrentPageNumber = session.PageCount > 0 ? 1 : 0;
@@ -137,6 +146,12 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
 
     [ObservableProperty]
     public partial AnnotationToolKind ActiveAnnotationTool { get; set; } = AnnotationToolKind.None;
+
+    [ObservableProperty]
+    public partial EraserMode ActiveEraserMode { get; set; } = EraserMode.Stroke;
+
+    [ObservableProperty]
+    public partial double ActiveEraserBrushSize { get; set; } = 18.0;
 
     [ObservableProperty]
     public partial uint ActiveAnnotationColorArgb { get; set; } = 0xFFFFD400;
@@ -361,16 +376,27 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         OnPropertyChanged(nameof(NextRedoLabel));
     }
 
+    private void RecomputeDirtyState()
+    {
+        IsDirty = HasBakedDocumentEdits
+            || PendingComments.Count > 0
+            || AnnotationsStore.HasUserEdits
+            || _hasFormFieldEdits;
+    }
+
     private void OnAnnotationStoreChanged()
     {
         if (_suppressDirtyTracking) return;
-        IsDirty = true;
+        RecomputeDirtyState();
         if (SelectedAnnotation is not null && !AnnotationsStore.Items.Contains(SelectedAnnotation))
             SelectedAnnotation = null;
         RebuildAnnotationsList();
         NotifyUndoRedoProperties();
         InteractiveOverlaysChanged?.Invoke();
-        ScheduleRecoverySnapshot();
+        if (IsDirty)
+            ScheduleRecoverySnapshot();
+        else if (!IsUnsavedDraft)
+            CancelAndDeleteRecovery();
     }
 
     private void RebuildAnnotationsList()
@@ -538,6 +564,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
 
     public void MarkEdited()
     {
+        _hasFormFieldEdits = true;
         IsDirty = true;
         ScheduleRecoverySnapshot();
     }
@@ -545,6 +572,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
     public void AddComment(int pageIndex, PdfNormalizedRect rect, string contents, string? author = null)
     {
         if (string.IsNullOrWhiteSpace(contents)) return;
+        var defaultAuthor = AppSettingsStore.Current.DefaultAnnotationAuthor;
         AnnotationsStore.Add(new AnnotationItem
         {
             PageIndex = pageIndex,
@@ -552,7 +580,9 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
             Bounds = rect,
             ColorArgb = 0xFFFFD400,
             Text = contents.Trim(),
-            Author = string.IsNullOrWhiteSpace(author) ? Environment.UserName : author.Trim()
+            Author = string.IsNullOrWhiteSpace(author)
+                ? (string.IsNullOrWhiteSpace(defaultAuthor) ? Environment.UserName : defaultAuthor.Trim())
+                : author.Trim()
         });
     }
 
@@ -873,8 +903,8 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
             _suppressDirtyTracking = false;
         }
 
-        HasBakedDocumentEdits = true;
-        IsDirty = true;
+        HasBakedDocumentEdits = _docUndoStack.Count > 0 || _startedWithBakedEdits;
+        RecomputeDirtyState();
         RebuildThumbnails();
         RebuildUnifiedHistoryFromDocumentStacks();
 
@@ -887,7 +917,10 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         await LoadDocumentMetadataAsync();
         LayoutOptionsChanged?.Invoke();
         DocumentPagesChanged?.Invoke();
-        ScheduleRecoverySnapshot(immediate: true, forceBasePdf: true);
+        if (HasUnsavedChanges)
+            ScheduleRecoverySnapshot(immediate: true, forceBasePdf: true);
+        else
+            CancelAndDeleteRecovery();
     }
 
     private void RebuildUnifiedHistoryFromDocumentStacks()
@@ -1155,6 +1188,8 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
             IsUnsavedDraft = false;
             IsDirty = false;
             HasBakedDocumentEdits = false;
+            _startedWithBakedEdits = false;
+            _hasFormFieldEdits = false;
             _docUndoStack.Clear();
             _docRedoStack.Clear();
             _unifiedUndoOrder.Clear();
@@ -1237,6 +1272,7 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
             CurrentPageNumber = manifest.CurrentPageNumber;
 
         HasBakedDocumentEdits = manifest.HasBakedDocumentEdits;
+        _startedWithBakedEdits = manifest.HasBakedDocumentEdits;
         if (!IsUnsavedDraft)
             IsDirty = true;
 

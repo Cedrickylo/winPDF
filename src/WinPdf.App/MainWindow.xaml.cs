@@ -55,6 +55,7 @@ public sealed partial class MainWindow : Window
 
     private bool _isHomeSelected = true;
     private bool _isSettingsOpen;
+    private bool _suppressTabSelectionChanged;
     private TabViewItem? _lastSelectedDocTab;
     private bool _isCompactWindow;
     private bool _isSlideshowActive;
@@ -197,6 +198,12 @@ public sealed partial class MainWindow : Window
     {
         _isWindowActivated = args.WindowActivationState != WindowActivationState.Deactivated;
         NotifyGlobalWindowActivity();
+        if (_isWindowActivated)
+        {
+            _homeView.UpdateDefaultPdfBanner();
+            if (_isSettingsOpen)
+                _settingsView.Refresh();
+        }
     }
 
     private static void NotifyGlobalWindowActivity()
@@ -211,7 +218,6 @@ public sealed partial class MainWindow : Window
     {
         DispatcherQueue.TryEnqueue(() =>
         {
-            UpdateEcoModeBadge(mode, reason);
             foreach (var tab in MainTabView.TabItems.OfType<TabViewItem>())
             {
                 if (tab.Content is DocumentTabView docView)
@@ -237,24 +243,6 @@ public sealed partial class MainWindow : Window
             if (_isSettingsOpen)
                 _settingsView.UpdatePerformanceStats(SleepingTabCount);
         });
-    }
-
-    private void UpdateEcoModeBadge(AppPowerMode mode, string reason)
-    {
-        if (EcoModeBadge is null) return;
-        if (mode == AppPowerMode.Normal)
-        {
-            EcoModeBadge.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        EcoModeBadge.Visibility = Visibility.Visible;
-        EcoModeText.Text = mode == AppPowerMode.Suspended ? "Suspended" : "Eco";
-        EcoModeIcon.Glyph = mode == AppPowerMode.Suspended ? "\uE769" : "\uE945";
-        var tip = string.IsNullOrWhiteSpace(reason)
-            ? $"{EcoModeText.Text} mode active"
-            : $"{EcoModeText.Text} mode active ({reason})";
-        ToolTipService.SetToolTip(EcoModeBadge, tip);
     }
 
     private void SleepEligibleBackgroundTabs(bool forceAllInactive)
@@ -453,8 +441,15 @@ public sealed partial class MainWindow : Window
         _fsHideTimer.Stop();
         if (_isSlideshowActive) SlideshowOverlay.Stop();
 
+        var activeTab = MainTabView.SelectedItem as TabViewItem;
         foreach (var item in MainTabView.TabItems.OfType<TabViewItem>().ToArray())
+        {
+            if (ReferenceEquals(item, activeTab)) continue;
             DisposeTabResources(item);
+        }
+        // Dispose the active tab last so its NavigationPaneWidth wins when the window closes.
+        if (activeTab is not null)
+            DisposeTabResources(activeTab);
 
         App.UnregisterWindow(this);
     }
@@ -1204,24 +1199,58 @@ public sealed partial class MainWindow : Window
 
     private void ForceCloseTab(TabViewItem tab)
     {
+        var wasOnHome = _isHomeSelected;
+        var wasOnSettings = _isSettingsOpen;
+        var previousSelectedTab = MainTabView.SelectedItem as TabViewItem;
+        var closingActiveTab = !wasOnHome && !wasOnSettings && ReferenceEquals(previousSelectedTab, tab);
+
         if (ReferenceEquals(tab, _lastSelectedDocTab))
             _lastSelectedDocTab = null;
 
         if (tab.Tag is DocumentTabViewModel vm)
             vm.DiscardRecoveryOnDispose = true;
 
-        MainTabView.TabItems.Remove(tab);
+        if (!closingActiveTab)
+        {
+            _suppressTabSelectionChanged = true;
+            try
+            {
+                MainTabView.TabItems.Remove(tab);
+                if (wasOnHome || wasOnSettings)
+                {
+                    MainTabView.SelectedIndex = -1;
+                }
+                else if (previousSelectedTab is not null &&
+                         MainTabView.TabItems.Contains(previousSelectedTab) &&
+                         !ReferenceEquals(MainTabView.SelectedItem, previousSelectedTab))
+                {
+                    MainTabView.SelectedItem = previousSelectedTab;
+                }
+            }
+            finally
+            {
+                _suppressTabSelectionChanged = false;
+            }
+        }
+        else
+        {
+            MainTabView.TabItems.Remove(tab);
+        }
+
         DisposeTabResources(tab);
         RefreshHomeRecoveryList();
 
-        if (MainTabView.TabItems.Count == 0 && !_isSettingsOpen)
+        if (closingActiveTab && MainTabView.TabItems.Count == 0 && !_isSettingsOpen)
             SelectHomeTab();
     }
 
     private static void DisposeTabResources(TabViewItem tab)
     {
         if (tab.Content is DocumentTabView docView)
+        {
+            docView.PersistNavigationPaneWidth();
             docView.Detach();
+        }
         else if (tab.Content is BatchToolsView batchView)
             batchView.ClearHostHandlers();
         if (tab.Tag is IDisposable disposable)
@@ -1247,6 +1276,8 @@ public sealed partial class MainWindow : Window
 
     private void MainTabView_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (_suppressTabSelectionChanged) return;
+
         var now = DateTimeOffset.UtcNow;
         foreach (var removed in e.RemovedItems.OfType<TabViewItem>())
         {

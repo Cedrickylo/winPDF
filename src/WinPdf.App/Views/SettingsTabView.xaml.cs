@@ -1,3 +1,5 @@
+using System.Reflection;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using WinPdf.App.Services;
@@ -19,8 +21,22 @@ public sealed partial class SettingsTabView : UserControl
         SystemEffectsService.AttachComboBox(DefaultReadingThemeCombo);
         SystemEffectsService.AttachComboBox(DefaultLayoutCombo);
         SystemEffectsService.AttachComboBox(DefaultZoomCombo);
+        SystemEffectsService.AttachComboBox(WheelZoomStepCombo);
+        SystemEffectsService.AttachComboBox(DefaultEraserModeCombo);
+        SystemEffectsService.AttachComboBox(DefaultFontSizeCombo);
+        SystemEffectsService.AttachComboBox(TabSleepTimeoutCombo);
+        SystemEffectsService.AttachComboBox(MemoryThresholdCombo);
         SystemEffectsService.AttachComboBox(EfficiencyModeCombo);
-        Loaded += (_, _) => Refresh();
+        Loaded += (_, _) =>
+        {
+            var iconFile = Path.Combine(AppContext.BaseDirectory, "Assets", "winpdf-256.png");
+            if (AppAboutIcon is not null && File.Exists(iconFile))
+                AppAboutIcon.Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(iconFile));
+            if (AppVersionText is not null)
+                AppVersionText.Text = GetAppVersionDisplay();
+            Refresh();
+            UpdateLibrariesColumns(SettingsContainerGrid.ActualWidth > 0 ? SettingsContainerGrid.ActualWidth : 760.0);
+        };
         SystemEffectsService.PreferencesChanged += OnSystemPreferencesChanged;
         Unloaded += (_, _) => SystemEffectsService.PreferencesChanged -= OnSystemPreferencesChanged;
         RightTapped += SettingsTabView_RightTapped;
@@ -55,8 +71,83 @@ public sealed partial class SettingsTabView : UserControl
     private void SettingsScroll_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         var padX = e.NewSize.Width < 560 ? 16.0 : 28.0;
-        SettingsScroll.Padding = new Thickness(padX, 24, padX, 44);
-        SettingsContainerGrid.Width = Math.Clamp(e.NewSize.Width - padX * 2, 280.0, 760.0);
+        SettingsContainerGrid.Margin = new Thickness(padX, 24, padX, 44);
+        var containerW = Math.Clamp(e.NewSize.Width - padX * 2, 280.0, 760.0);
+        SettingsContainerGrid.Width = containerW;
+        UpdateLibrariesColumns(containerW);
+    }
+
+    private void SettingsExpander_Expanding(Expander sender, ExpanderExpandingEventArgs args)
+    {
+        void ScrollIntoView()
+        {
+            if (SettingsScroll is null) return;
+            sender.UpdateLayout();
+            var transform = sender.TransformToVisual(SettingsScroll);
+            var topLeft = transform.TransformPoint(new Windows.Foundation.Point(0, 0));
+            var cardBottom = topLeft.Y + sender.ActualHeight;
+            var viewportH = SettingsScroll.ViewportHeight;
+            if (viewportH <= 0) return;
+
+            var bottomPadding = 24.0;
+            var targetOffset = SettingsScroll.VerticalOffset;
+            if (cardBottom > viewportH - bottomPadding)
+            {
+                var overflow = cardBottom - (viewportH - bottomPadding);
+                // Keep the header visible at the top if the expanded card is taller than the viewport
+                var maxShiftToKeepHeader = Math.Max(0.0, topLeft.Y - 16.0);
+                targetOffset += Math.Min(overflow, maxShiftToKeepHeader);
+            }
+            else if (topLeft.Y < 0)
+            {
+                targetOffset += topLeft.Y - 16.0;
+            }
+            else
+            {
+                return;
+            }
+
+            var clamped = Math.Clamp(targetOffset, 0.0, SettingsScroll.ScrollableHeight);
+            SettingsScroll.ChangeView(null, clamped, null, disableAnimation: !SystemEffectsService.EffectiveAnimationsEnabled);
+        }
+
+        // Wait for the Expander content layout pass to finish before measuring its height.
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, ScrollIntoView);
+    }
+
+    private static string GetAppVersionDisplay()
+    {
+        var assembly = typeof(SettingsTabView).Assembly;
+        var info = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(info))
+        {
+            var plus = info.IndexOf('+');
+            var clean = plus >= 0 ? info[..plus] : info;
+            return $"v{clean}";
+        }
+
+        var v = assembly.GetName().Version;
+        return v is not null ? $"v{v.Major}.{v.Minor}.{v.Build}" : "v1.0.1";
+    }
+
+    private void UpdateLibrariesColumns(double width)
+    {
+        if (LibrariesGrid is null) return;
+        var cols = width >= 660 ? 3 : width >= 430 ? 2 : 1;
+        LibCol1.Width = cols >= 2 ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        LibCol2.Width = cols >= 3 ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+
+        FrameworkElement[] items =
+        [
+            LibItem0, LibItem1, LibItem2, LibItem3, LibItem4,
+            LibItem5, LibItem6, LibItem7, LibItem8, LibItem9
+        ];
+
+        for (var i = 0; i < items.Length; i++)
+        {
+            Grid.SetRow(items[i], i / cols);
+            Grid.SetColumn(items[i], i % cols);
+        }
     }
 
     public void Refresh()
@@ -72,6 +163,41 @@ public sealed partial class SettingsTabView : UserControl
             DefaultLayoutCombo.SelectedIndex = (int)s.DefaultLayoutMode;
             DefaultZoomCombo.SelectedIndex = (int)s.DefaultZoom;
             DefaultVerticalSwitch.IsOn = s.DefaultVerticalScrolling;
+            DefaultNavPaneOpenSwitch.IsOn = s.DefaultNavPaneOpen;
+            NavPaneWidthText.Text = $"{Math.Round(s.NavigationPaneWidth)} px (updated when tabs or windows close)";
+            DefaultHideAnnotationsSwitch.IsOn = s.DefaultHideAnnotations;
+            DefaultHighlightFormsSwitch.IsOn = s.DefaultHighlightFormFields;
+            WheelZoomStepCombo.SelectedIndex = s.WheelZoomStep <= 0.11f ? 0 : s.WheelZoomStep >= 0.19f ? 2 : 1;
+            DefaultEraserModeCombo.SelectedIndex = Math.Clamp(s.DefaultEraserMode, 0, 1);
+            DefaultEraserBrushSlider.Value = Math.Clamp(s.DefaultEraserBrushSize, 6, 48);
+            DefaultEraserBrushLabel.Text = $"{Math.Round(DefaultEraserBrushSlider.Value)} px";
+            DefaultAuthorBox.Text = s.DefaultAnnotationAuthor ?? Environment.UserName;
+            DefaultFontSizeCombo.SelectedIndex = Math.Round(s.DefaultFontSize) switch
+            {
+                <= 10 => 0,
+                <= 12 => 1,
+                <= 13 => 2,
+                <= 14 => 3,
+                <= 16 => 4,
+                <= 18 => 5,
+                _ => 6
+            };
+            TabSleepTimeoutCombo.SelectedIndex = s.BackgroundTabSleepSeconds switch
+            {
+                <= 30 => 0,
+                <= 60 => 1,
+                <= 120 => 2,
+                _ => 3
+            };
+            MemoryThresholdCombo.SelectedIndex = s.MemoryPressureThresholdMb switch
+            {
+                <= 256 => 0,
+                <= 512 => 1,
+                <= 768 => 2,
+                <= 1024 => 3,
+                _ => 4
+            };
+            OpenFolderAfterBatchSwitch.IsOn = s.OpenFolderAfterBatch;
             EfficiencyModeCombo.SelectedIndex = (int)s.EfficiencyMode;
             AutoSleepTabsSwitch.IsOn = s.AutoSleepBackgroundTabs;
             SuspendMinimizedSwitch.IsOn = s.SuspendWhenMinimized;
@@ -155,6 +281,105 @@ public sealed partial class SettingsTabView : UserControl
     {
         if (_loading) return;
         AppSettingsStore.Current.DefaultVerticalScrolling = DefaultVerticalSwitch.IsOn;
+        AppSettingsStore.Save();
+    }
+
+    private void DefaultNavPaneOpenSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        AppSettingsStore.Current.DefaultNavPaneOpen = DefaultNavPaneOpenSwitch.IsOn;
+        AppSettingsStore.Save();
+    }
+
+    private void ResetNavPaneWidth_Click(object sender, RoutedEventArgs e)
+    {
+        AppSettingsStore.Current.NavigationPaneWidth = 244.0;
+        AppSettingsStore.Save();
+        NavPaneWidthText.Text = "244 px (updated when tabs or windows close)";
+    }
+
+    private void DefaultHideAnnotationsSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        AppSettingsStore.Current.DefaultHideAnnotations = DefaultHideAnnotationsSwitch.IsOn;
+        AppSettingsStore.Save();
+    }
+
+    private void DefaultHighlightFormsSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        AppSettingsStore.Current.DefaultHighlightFormFields = DefaultHighlightFormsSwitch.IsOn;
+        AppSettingsStore.Save();
+    }
+
+    private void WheelZoomStepCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || WheelZoomStepCombo.SelectedItem is not ComboBoxItem item || item.Tag is not string tag) return;
+        if (float.TryParse(tag, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var val))
+        {
+            AppSettingsStore.Current.WheelZoomStep = val;
+            AppSettingsStore.Save();
+        }
+    }
+
+    private void DefaultEraserModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || DefaultEraserModeCombo.SelectedIndex < 0) return;
+        AppSettingsStore.Current.DefaultEraserMode = DefaultEraserModeCombo.SelectedIndex;
+        AppSettingsStore.Save();
+    }
+
+    private void DefaultEraserBrushSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        if (DefaultEraserBrushLabel is not null)
+            DefaultEraserBrushLabel.Text = $"{Math.Round(e.NewValue)} px";
+        if (_loading) return;
+        AppSettingsStore.Current.DefaultEraserBrushSize = e.NewValue;
+        AppSettingsStore.Save();
+    }
+
+    private void DefaultAuthorBox_LostFocus(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        var val = DefaultAuthorBox.Text.Trim();
+        AppSettingsStore.Current.DefaultAnnotationAuthor = string.IsNullOrEmpty(val) ? Environment.UserName : val;
+        AppSettingsStore.Save();
+    }
+
+    private void DefaultFontSizeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || DefaultFontSizeCombo.SelectedItem is not ComboBoxItem item || item.Tag is not string tag) return;
+        if (double.TryParse(tag, out var val))
+        {
+            AppSettingsStore.Current.DefaultFontSize = val;
+            AppSettingsStore.Save();
+        }
+    }
+
+    private void TabSleepTimeoutCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || TabSleepTimeoutCombo.SelectedItem is not ComboBoxItem item || item.Tag is not string tag) return;
+        if (int.TryParse(tag, out var val))
+        {
+            AppSettingsStore.Current.BackgroundTabSleepSeconds = val;
+            AppSettingsStore.Save();
+        }
+    }
+
+    private void MemoryThresholdCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || MemoryThresholdCombo.SelectedItem is not ComboBoxItem item || item.Tag is not string tag) return;
+        if (int.TryParse(tag, out var val))
+        {
+            AppSettingsStore.Current.MemoryPressureThresholdMb = val;
+            AppSettingsStore.Save();
+        }
+    }
+
+    private void OpenFolderAfterBatchSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        AppSettingsStore.Current.OpenFolderAfterBatch = OpenFolderAfterBatchSwitch.IsOn;
         AppSettingsStore.Save();
     }
 

@@ -9,10 +9,10 @@
         x:Name="HomeScroll"
         HorizontalScrollBarVisibility="Disabled"
         VerticalScrollBarVisibility="Auto"
-        Padding="28,32,28,44"
+        Padding="0"
         SizeChanged="HomeScroll_SizeChanged">
 
-        <Grid x:Name="HomeContainerGrid" HorizontalAlignment="Center" MaxWidth="920">
+        <Grid x:Name="HomeContainerGrid" HorizontalAlignment="Center" MaxWidth="920" Margin="28,32,28,44">
             <StackPanel Spacing="24">
 
                 <!-- Default PDF Viewer Prompt Banner -->
@@ -319,10 +319,7 @@
                                 <Border Width="34" Height="34" CornerRadius="6" Background="{ThemeResource ControlFillColorSecondaryBrush}">
                                     <FontIcon Glyph="&#xE8A5;" FontSize="15" Foreground="{ThemeResource AccentFillColorDefaultBrush}" />
                                 </Border>
-                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                                    <TextBlock Text="Word to PDF" FontWeight="SemiBold" FontSize="13" />
-                                    <TextBlock Text="Batch convert .docx files" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
-                                </StackPanel>
+                                <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="Word to PDF" FontWeight="SemiBold" FontSize="13" />
                             </Grid>
                         </Button>
 
@@ -346,10 +343,7 @@
                                 <Border Width="34" Height="34" CornerRadius="6" Background="{ThemeResource ControlFillColorSecondaryBrush}">
                                     <FontIcon Glyph="&#xE8AB;" FontSize="15" Foreground="{ThemeResource AccentFillColorDefaultBrush}" />
                                 </Border>
-                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                                    <TextBlock Text="PDF to Word" FontWeight="SemiBold" FontSize="13" />
-                                    <TextBlock Text="Export PDFs to .docx + OCR" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
-                                </StackPanel>
+                                <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="PDF to Word" FontWeight="SemiBold" FontSize="13" />
                             </Grid>
                         </Button>
 
@@ -373,10 +367,7 @@
                                 <Border Width="34" Height="34" CornerRadius="6" Background="{ThemeResource ControlFillColorSecondaryBrush}">
                                     <FontIcon Glyph="&#xEB9F;" FontSize="15" Foreground="{ThemeResource AccentFillColorDefaultBrush}" />
                                 </Border>
-                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                                    <TextBlock Text="PDF to Image" FontWeight="SemiBold" FontSize="13" />
-                                    <TextBlock Text="PNG, JPEG, BMP, TIFF" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
-                                </StackPanel>
+                                <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="PDF to Image" FontWeight="SemiBold" FontSize="13" />
                             </Grid>
                         </Button>
 
@@ -400,10 +391,7 @@
                                 <Border Width="34" Height="34" CornerRadius="6" Background="{ThemeResource ControlFillColorSecondaryBrush}">
                                     <FontIcon Glyph="&#xEA3C;" FontSize="15" Foreground="{ThemeResource AccentFillColorDefaultBrush}" />
                                 </Border>
-                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                                    <TextBlock Text="Merge PDF" FontWeight="SemiBold" FontSize="13" />
-                                    <TextBlock Text="Combine multiple PDFs" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
-                                </StackPanel>
+                                <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="Merge PDF" FontWeight="SemiBold" FontSize="13" />
                             </Grid>
                         </Button>
 
@@ -427,10 +415,7 @@
                                 <Border Width="34" Height="34" CornerRadius="6" Background="{ThemeResource ControlFillColorSecondaryBrush}">
                                     <FontIcon Glyph="&#xE8C6;" FontSize="15" Foreground="{ThemeResource AccentFillColorDefaultBrush}" />
                                 </Border>
-                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                                    <TextBlock Text="Split PDF" FontWeight="SemiBold" FontSize="13" />
-                                    <TextBlock Text="Split by pages or ranges" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
-                                </StackPanel>
+                                <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="Split PDF" FontWeight="SemiBold" FontSize="13" />
                             </Grid>
                         </Button>
 
@@ -454,10 +439,7 @@
                                 <Border Width="34" Height="34" CornerRadius="6" Background="{ThemeResource ControlFillColorSecondaryBrush}">
                                     <FontIcon Glyph="&#xE7B8;" FontSize="15" Foreground="{ThemeResource AccentFillColorDefaultBrush}" />
                                 </Border>
-                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                                    <TextBlock Text="Compress PDF" FontWeight="SemiBold" FontSize="13" />
-                                    <TextBlock Text="Batch reduce PDF file sizes" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
-                                </StackPanel>
+                                <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="Compress PDF" FontWeight="SemiBold" FontSize="13" />
                             </Grid>
                         </Button>
                     </Grid>
@@ -695,10 +677,7 @@
                                                 <ColumnDefinition Width="*" />
                                             </Grid.ColumnDefinitions>
                                             <FontIcon Glyph="&#xE8A5;" FontSize="15" VerticalAlignment="Center" />
-                                            <StackPanel Grid.Column="1" Spacing="1">
-                                                <TextBlock Text="Read &amp; search" FontWeight="SemiBold" FontSize="13" />
-                                                <TextBlock Text="Multi-tab viewer, spreads, reflow" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                            </StackPanel>
+                                            <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="Read &amp; search" FontWeight="SemiBold" FontSize="13" />
                                         </Grid>
                                     </Button>
 
@@ -715,10 +694,7 @@
                                                 <ColumnDefinition Width="*" />
                                             </Grid.ColumnDefinitions>
                                             <FontIcon Glyph="&#xE710;" FontSize="14" VerticalAlignment="Center" />
-                                            <StackPanel Grid.Column="1" Spacing="1">
-                                                <TextBlock Text="Create PDF" FontWeight="SemiBold" FontSize="13" />
-                                                <TextBlock Text="Blank, lined, grid, or from image" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                            </StackPanel>
+                                            <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="Create PDF" FontWeight="SemiBold" FontSize="13" />
                                         </Grid>
                                     </Button>
 
@@ -735,10 +711,7 @@
                                                 <ColumnDefinition Width="*" />
                                             </Grid.ColumnDefinitions>
                                             <FontIcon Glyph="&#xEE56;" FontSize="15" VerticalAlignment="Center" />
-                                            <StackPanel Grid.Column="1" Spacing="1">
-                                                <TextBlock Text="Annotate &amp; sign" FontWeight="SemiBold" FontSize="13" />
-                                                <TextBlock Text="Ink, highlights, shapes, signatures, flatten" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                            </StackPanel>
+                                            <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="Annotate &amp; sign" FontWeight="SemiBold" FontSize="13" />
                                         </Grid>
                                     </Button>
 
@@ -755,10 +728,7 @@
                                                 <ColumnDefinition Width="*" />
                                             </Grid.ColumnDefinitions>
                                             <FontIcon Glyph="&#xE9D5;" FontSize="15" VerticalAlignment="Center" />
-                                            <StackPanel Grid.Column="1" Spacing="1">
-                                                <TextBlock Text="Fill form" FontWeight="SemiBold" FontSize="13" />
-                                                <TextBlock Text="AcroForm fields, checkmarks, text &amp; sign" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                            </StackPanel>
+                                            <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="Fill form" FontWeight="SemiBold" FontSize="13" />
                                         </Grid>
                                     </Button>
 
@@ -775,10 +745,7 @@
                                                 <ColumnDefinition Width="*" />
                                             </Grid.ColumnDefinitions>
                                             <FontIcon Glyph="&#xE8FD;" FontSize="15" VerticalAlignment="Center" />
-                                            <StackPanel Grid.Column="1" Spacing="1">
-                                                <TextBlock Text="Organize pages" FontWeight="SemiBold" FontSize="13" />
-                                                <TextBlock Text="Merge, split, reorder, crop, resize, compress" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                            </StackPanel>
+                                            <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="Organize pages" FontWeight="SemiBold" FontSize="13" />
                                         </Grid>
                                     </Button>
 
@@ -795,10 +762,7 @@
                                                 <ColumnDefinition Width="*" />
                                             </Grid.ColumnDefinitions>
                                             <FontIcon Glyph="&#xE8AB;" FontSize="15" VerticalAlignment="Center" />
-                                            <StackPanel Grid.Column="1" Spacing="1">
-                                                <TextBlock Text="Convert &amp; OCR" FontWeight="SemiBold" FontSize="13" />
-                                                <TextBlock Text="Word, Excel, PPT, RTF, XML, HTML, images, OCR" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                            </StackPanel>
+                                            <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="Convert &amp; OCR" FontWeight="SemiBold" FontSize="13" />
                                         </Grid>
                                     </Button>
                                 </StackPanel>

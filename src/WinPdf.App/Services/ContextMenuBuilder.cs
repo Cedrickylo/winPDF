@@ -88,13 +88,13 @@ public static class ContextMenuBuilder
             or AnnotationToolKind.Stamp or AnnotationToolKind.StickyNote or AnnotationToolKind.Link;
         if (canEditText)
         {
-            flyout.PrimaryCommands.Add(MakeBarButton("\uE70F", "Edit text", actions.EditSelectedText));
+            flyout.PrimaryCommands.Add(MakeBarButton(flyout, "\uE70F", "Edit text", actions.EditSelectedText));
         }
-        flyout.PrimaryCommands.Add(MakeBarButton("\uE8C8", "Duplicate", actions.DuplicateSelected));
-        flyout.PrimaryCommands.Add(MakeBarButton("\uE74D", "Delete", actions.DeleteSelected));
+        flyout.PrimaryCommands.Add(MakeBarButton(flyout, "\uE8C8", "Duplicate", actions.DuplicateSelected));
+        flyout.PrimaryCommands.Add(MakeBarButton(flyout, "\uE74D", "Delete", actions.DeleteSelected));
 
         // Secondary vertical menu
-        AddUndoRedoItems(flyout.SecondaryCommands, vm, actions);
+        AddUndoRedoItems(flyout, flyout.SecondaryCommands, vm, actions);
         flyout.SecondaryCommands.Add(new AppBarSeparator());
 
         if (item.Kind is not (AnnotationToolKind.Image or AnnotationToolKind.Redact))
@@ -111,7 +111,7 @@ public static class ContextMenuBuilder
             ];
             foreach (var (name, argb) in swatches)
             {
-                var mi = MakeMenuItem(name, null, () => actions.SetSelectedColor(argb));
+                var mi = MakeMenuItem(name, null, () => { flyout.Hide(); actions.SetSelectedColor(argb); });
                 mi.Icon = new FontIcon
                 {
                     Glyph = "\uEA3A",
@@ -129,7 +129,7 @@ public static class ContextMenuBuilder
             foreach (var pct in new[] { 100, 80, 60, 40 })
             {
                 var val = pct / 100.0;
-                opacityMenu.Items.Add(MakeMenuItem($"{pct}%", null, () => actions.SetSelectedOpacity(val)));
+                opacityMenu.Items.Add(MakeMenuItem($"{pct}%", null, () => { flyout.Hide(); actions.SetSelectedOpacity(val); }));
             }
             flyout.SecondaryCommands.Add(opacityBtn);
         }
@@ -139,7 +139,7 @@ public static class ContextMenuBuilder
             var (fontBtn, fontMenu) = MakeSubMenu("Font size", "\uE8D2");
             foreach (var sz in new[] { 10.0, 12.0, 14.0, 18.0, 24.0, 32.0 })
             {
-                fontMenu.Items.Add(MakeMenuItem($"{sz:0} pt", null, () => actions.SetSelectedFontSize(sz)));
+                fontMenu.Items.Add(MakeMenuItem($"{sz:0} pt", null, () => { flyout.Hide(); actions.SetSelectedFontSize(sz); }));
             }
             flyout.SecondaryCommands.Add(fontBtn);
         }
@@ -147,14 +147,14 @@ public static class ContextMenuBuilder
         if (AnnotationRotationMath.IsRotatableKind(item.Kind))
         {
             var (rotBtn, rotMenu) = MakeSubMenu("Rotate", "\uE7AD");
-            rotMenu.Items.Add(MakeMenuItem("Rotate left 90°", null, () => actions.RotateSelectedBy(-90)));
-            rotMenu.Items.Add(MakeMenuItem("Rotate right 90°", null, () => actions.RotateSelectedBy(90)));
-            rotMenu.Items.Add(MakeMenuItem("Reset rotation (0°)", null, actions.ResetSelectedRotation));
+            rotMenu.Items.Add(MakeMenuItem("Rotate left 90°", null, () => { flyout.Hide(); actions.RotateSelectedBy(-90); }));
+            rotMenu.Items.Add(MakeMenuItem("Rotate right 90°", null, () => { flyout.Hide(); actions.RotateSelectedBy(90); }));
+            rotMenu.Items.Add(MakeMenuItem("Reset rotation (0°)", null, () => { flyout.Hide(); actions.ResetSelectedRotation(); }));
             flyout.SecondaryCommands.Add(rotBtn);
         }
 
         flyout.SecondaryCommands.Add(new AppBarSeparator());
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE72D", "Properties", () => actions.SwitchMode(AppWorkspaceMode.Edit)));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE72D", "Properties", () => actions.SwitchMode(AppWorkspaceMode.Edit)));
         SystemEffectsService.ApplyToFlyout(flyout);
         return flyout;
     }
@@ -184,38 +184,38 @@ public static class ContextMenuBuilder
         var flyout = new CommandBarFlyout { AlwaysExpanded = true };
 
         // PDFgear-style compact quick action top bar
-        var delBtn = MakeBarButton("\uE74D", "Delete selected annotation", actions.DeleteSelected);
+        var delBtn = MakeBarButton(flyout, "\uE74D", "Delete selected annotation", actions.DeleteSelected);
         delBtn.IsEnabled = vm.SelectedAnnotation is not null;
         flyout.PrimaryCommands.Add(delBtn);
-        flyout.PrimaryCommands.Add(MakeRotateLeftBarButton(actions.RotatePageLeft));
-        flyout.PrimaryCommands.Add(MakeBarButton("\uE7AD", "Rotate right 90°", actions.RotatePageRight));
-        flyout.PrimaryCommands.Add(MakeBarButton("\uE749", "Print", actions.Print));
+        flyout.PrimaryCommands.Add(MakeRotateLeftBarButton(flyout, actions.RotatePageLeft));
+        flyout.PrimaryCommands.Add(MakeBarButton(flyout, "\uE7AD", "Rotate right 90°", actions.RotatePageRight));
+        flyout.PrimaryCommands.Add(MakeBarButton(flyout, "\uE749", "Print", actions.Print));
 
         // Vertical menu
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE721", "Find in document", actions.Search, "Ctrl+F"));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE8A3", "Reset zoom", actions.ResetZoom, "Ctrl+0"));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE8C8", $"Copy page {pageIndex + 1} text", actions.CopyPageText));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE8B3", "Copy all text", actions.CopyAllDocumentText));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE8A4", "Add bookmark", actions.AddBookmark, "Ctrl+B"));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE721", "Find in document", actions.Search, "Ctrl+F"));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE8A3", "Reset zoom", actions.ResetZoom, "Ctrl+0"));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE8C8", $"Copy page {pageIndex + 1} text", actions.CopyPageText));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE8B3", "Copy all text", actions.CopyAllDocumentText));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE8A4", "Add bookmark", actions.AddBookmark, "Ctrl+B"));
         flyout.SecondaryCommands.Add(new AppBarSeparator());
 
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE786", "Slideshow", actions.StartSlideshow, "F5"));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE740", "Full screen", actions.ToggleFullScreen, "F11"));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE786", "Slideshow", actions.StartSlideshow, "F5"));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE740", "Full screen", actions.ToggleFullScreen, "F11"));
         flyout.SecondaryCommands.Add(new AppBarSeparator());
 
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE70F", "Switch to Annotate", () => actions.SwitchMode(AppWorkspaceMode.Annotate)));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE8D2", "Switch to Edit", () => actions.SwitchMode(AppWorkspaceMode.Edit)));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE80A", "Switch to Organize", () => actions.SwitchMode(AppWorkspaceMode.Organize)));
-        flyout.SecondaryCommands.Add(MakeConvertSubMenu(actions));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE70F", "Switch to Annotate", () => actions.SwitchMode(AppWorkspaceMode.Annotate)));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE8D2", "Switch to Edit", () => actions.SwitchMode(AppWorkspaceMode.Edit)));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE80A", "Switch to Organize", () => actions.SwitchMode(AppWorkspaceMode.Organize)));
+        flyout.SecondaryCommands.Add(MakeConvertSubMenu(flyout, actions));
 
         if (vm.CanUndoAny || vm.CanRedoAny)
         {
             flyout.SecondaryCommands.Add(new AppBarSeparator());
-            AddUndoRedoItems(flyout.SecondaryCommands, vm, actions);
+            AddUndoRedoItems(flyout, flyout.SecondaryCommands, vm, actions);
         }
 
         flyout.SecondaryCommands.Add(new AppBarSeparator());
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE946", "Document properties", actions.DocumentProperties, "Ctrl+D"));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE946", "Document properties", actions.DocumentProperties, "Ctrl+D"));
         return flyout;
     }
 
@@ -226,37 +226,37 @@ public static class ContextMenuBuilder
         var flyout = new CommandBarFlyout { AlwaysExpanded = true };
 
         // Primary quick tool bar: 6 core markup/draw icons (fits on one row with zero overflow)
-        flyout.PrimaryCommands.Add(MakeBarButton("\uE8B0", "Select / Move", () => actions.SelectTool(AnnotationToolKind.None)));
-        flyout.PrimaryCommands.Add(MakeBarButton("\uE7E6", "Highlight", () => actions.SelectTool(AnnotationToolKind.Highlight)));
-        flyout.PrimaryCommands.Add(MakeBarButton("\uE8DC", "Underline", () => actions.SelectTool(AnnotationToolKind.Underline)));
-        flyout.PrimaryCommands.Add(MakeBarButton("\uEDE0", "Strikethrough", () => actions.SelectTool(AnnotationToolKind.Strikethrough)));
-        flyout.PrimaryCommands.Add(MakeBarButton("\uEE56", "Ink / Pen", () => actions.SelectTool(AnnotationToolKind.Ink)));
-        flyout.PrimaryCommands.Add(MakeBarButton("\uE75C", "Eraser", () => actions.SelectTool(AnnotationToolKind.Eraser)));
+        flyout.PrimaryCommands.Add(MakeBarButton(flyout, "\uE8B0", "Select / Move", () => actions.SelectTool(AnnotationToolKind.None)));
+        flyout.PrimaryCommands.Add(MakeBarButton(flyout, "\uE7E6", "Highlight", () => actions.SelectTool(AnnotationToolKind.Highlight)));
+        flyout.PrimaryCommands.Add(MakeBarButton(flyout, "\uE8DC", "Underline", () => actions.SelectTool(AnnotationToolKind.Underline)));
+        flyout.PrimaryCommands.Add(MakeBarButton(flyout, "\uEDE0", "Strikethrough", () => actions.SelectTool(AnnotationToolKind.Strikethrough)));
+        flyout.PrimaryCommands.Add(MakeBarButton(flyout, "\uEE56", "Ink / Pen", () => actions.SelectTool(AnnotationToolKind.Ink)));
+        flyout.PrimaryCommands.Add(MakeBarButton(flyout, "\uE75C", "Eraser", () => actions.SelectTool(AnnotationToolKind.Eraser)));
 
         // Remaining annotation tools as clean single-label secondary menu items
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE8D2", "Text box", () => actions.SelectTool(AnnotationToolKind.TextBox)));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE90A", "Sticky note", () => actions.SelectTool(AnnotationToolKind.StickyNote)));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE8D2", "Text box", () => actions.SelectTool(AnnotationToolKind.TextBox)));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE90A", "Sticky note", () => actions.SelectTool(AnnotationToolKind.StickyNote)));
 
         var (shapesBtn, shapesMenu) = MakeSubMenu("Shapes", "\uF158");
-        shapesMenu.Items.Add(MakeMenuItem("Rectangle", "\uF158", () => actions.SelectTool(AnnotationToolKind.Rectangle)));
-        shapesMenu.Items.Add(MakeMenuItem("Oval", "\uEA3A", () => actions.SelectTool(AnnotationToolKind.Ellipse)));
-        shapesMenu.Items.Add(MakeMenuItem("Arrow", "\uE72A", () => actions.SelectTool(AnnotationToolKind.Arrow)));
-        shapesMenu.Items.Add(MakeMenuItem("Line", "\uE94E", () => actions.SelectTool(AnnotationToolKind.Line)));
+        shapesMenu.Items.Add(MakeMenuItem("Rectangle", "\uF158", () => { flyout.Hide(); actions.SelectTool(AnnotationToolKind.Rectangle); }));
+        shapesMenu.Items.Add(MakeMenuItem("Oval", "\uEA3A", () => { flyout.Hide(); actions.SelectTool(AnnotationToolKind.Ellipse); }));
+        shapesMenu.Items.Add(MakeMenuItem("Arrow", "\uE72A", () => { flyout.Hide(); actions.SelectTool(AnnotationToolKind.Arrow); }));
+        shapesMenu.Items.Add(MakeMenuItem("Line", "\uE94E", () => { flyout.Hide(); actions.SelectTool(AnnotationToolKind.Line); }));
         flyout.SecondaryCommands.Add(shapesBtn);
 
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE7C1", "Stamp", () => actions.SelectTool(AnnotationToolKind.Stamp)));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE7C1", "Stamp", () => actions.SelectTool(AnnotationToolKind.Stamp)));
         flyout.SecondaryCommands.Add(new AppBarSeparator());
 
-        AddUndoRedoItems(flyout.SecondaryCommands, vm, actions);
+        AddUndoRedoItems(flyout, flyout.SecondaryCommands, vm, actions);
         flyout.SecondaryCommands.Add(new AppBarSeparator());
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE8A3", "Reset zoom", actions.ResetZoom, "Ctrl+0"));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE8C8", "Copy page text", actions.CopyPageText));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE8B3", "Copy all text", actions.CopyAllDocumentText));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE8A4", "Add bookmark", actions.AddBookmark, "Ctrl+B"));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE8A3", "Reset zoom", actions.ResetZoom, "Ctrl+0"));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE8C8", "Copy page text", actions.CopyPageText));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE8B3", "Copy all text", actions.CopyAllDocumentText));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE8A4", "Add bookmark", actions.AddBookmark, "Ctrl+B"));
         flyout.SecondaryCommands.Add(new AppBarSeparator());
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE7AD", "Rotate right 90°", actions.RotatePageRight));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE749", "Print", actions.Print, "Ctrl+P"));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE946", "Document properties", actions.DocumentProperties, "Ctrl+D"));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE7AD", "Rotate right 90°", actions.RotatePageRight));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE749", "Print", actions.Print, "Ctrl+P"));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE946", "Document properties", actions.DocumentProperties, "Ctrl+D"));
         return flyout;
     }
 
@@ -268,51 +268,51 @@ public static class ContextMenuBuilder
         var flyout = new CommandBarFlyout { AlwaysExpanded = true };
 
         // PDFgear-style top bar: Delete / Rotate Left / Rotate Right / Print
-        var delBtn = MakeBarButton("\uE74D", "Delete selected annotation", actions.DeleteSelected);
+        var delBtn = MakeBarButton(flyout, "\uE74D", "Delete selected annotation", actions.DeleteSelected);
         delBtn.IsEnabled = vm.SelectedAnnotation is not null;
         flyout.PrimaryCommands.Add(delBtn);
-        flyout.PrimaryCommands.Add(MakeRotateLeftBarButton(actions.RotatePageLeft));
-        flyout.PrimaryCommands.Add(MakeBarButton("\uE7AD", "Rotate right 90°", actions.RotatePageRight));
-        flyout.PrimaryCommands.Add(MakeBarButton("\uE749", "Print", actions.Print));
+        flyout.PrimaryCommands.Add(MakeRotateLeftBarButton(flyout, actions.RotatePageLeft));
+        flyout.PrimaryCommands.Add(MakeBarButton(flyout, "\uE7AD", "Rotate right 90°", actions.RotatePageRight));
+        flyout.PrimaryCommands.Add(MakeBarButton(flyout, "\uE749", "Print", actions.Print));
 
         // PDFgear-style Edit / Organize / Convert vertical list with native shortcuts & submenus
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE8D2", "Edit text", actions.AddTextTool));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE8A4", "Add bookmark", actions.AddBookmark, "Ctrl+B"));
-        flyout.SecondaryCommands.Add(MakeMergeSplitSubMenu(actions));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE7B8", "Compress PDF", actions.CompressPdf));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE8D2", "Edit text", actions.AddTextTool));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE8A4", "Add bookmark", actions.AddBookmark, "Ctrl+B"));
+        flyout.SecondaryCommands.Add(MakeMergeSplitSubMenu(flyout, actions));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE7B8", "Compress PDF", actions.CompressPdf));
         flyout.SecondaryCommands.Add(new AppBarSeparator());
 
         var (insertBtn, insertMenu) = MakeSubMenu("Insert pages", "\uE710");
-        insertMenu.Items.Add(MakeMenuItem("Blank page...", "\uE8A5", actions.InsertBlankPage));
-        insertMenu.Items.Add(MakeMenuItem("From PDF...", "\uE8E5", actions.InsertFromPdf));
+        insertMenu.Items.Add(MakeMenuItem("Blank page...", "\uE8A5", () => { flyout.Hide(); actions.InsertBlankPage(); }));
+        insertMenu.Items.Add(MakeMenuItem("From PDF...", "\uE8E5", () => { flyout.Hide(); actions.InsertFromPdf(); }));
         flyout.SecondaryCommands.Add(insertBtn);
 
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE74D", $"Delete page {pageIndex + 1}", actions.DeleteCurrentPage, "Ctrl+Shift+D"));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE8A7", "Extract pages...", actions.ExtractPages, "Ctrl+Shift+E"));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE7A8", "Crop pages...", actions.CropPages, "Ctrl+Shift+C"));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE744", "Page resize...", actions.ResizePages, "Ctrl+Shift+R"));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE8F1", "OCR pages...", actions.OcrMakeSearchable, "Ctrl+Shift+O"));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE74D", $"Delete page {pageIndex + 1}", actions.DeleteCurrentPage, "Ctrl+Shift+D"));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE8A7", "Extract pages...", actions.ExtractPages, "Ctrl+Shift+E"));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE7A8", "Crop pages...", actions.CropPages, "Ctrl+Shift+C"));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE744", "Page resize...", actions.ResizePages, "Ctrl+Shift+R"));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE8F1", "OCR pages...", actions.OcrMakeSearchable, "Ctrl+Shift+O"));
         flyout.SecondaryCommands.Add(new AppBarSeparator());
 
         var (addBtn, addMenu) = MakeSubMenu("Add...", "\uE710");
-        addMenu.Items.Add(MakeMenuItem("Text", "\uE8D2", actions.AddTextTool));
-        addMenu.Items.Add(MakeMenuItem("Image...", "\uEB9F", actions.AddImageTool));
-        addMenu.Items.Add(MakeMenuItem("Link", "\uE71B", actions.AddLinkTool));
-        addMenu.Items.Add(MakeMenuItem("Signature...", "\uE929", actions.AddSignatureTool));
-        addMenu.Items.Add(MakeMenuItem("Redaction", "\uE730", actions.AddRedactTool));
-        addMenu.Items.Add(MakeMenuItem("Attachment...", "\uE723", actions.AttachFile));
+        addMenu.Items.Add(MakeMenuItem("Text", "\uE8D2", () => { flyout.Hide(); actions.AddTextTool(); }));
+        addMenu.Items.Add(MakeMenuItem("Image...", "\uEB9F", () => { flyout.Hide(); actions.AddImageTool(); }));
+        addMenu.Items.Add(MakeMenuItem("Link", "\uE71B", () => { flyout.Hide(); actions.AddLinkTool(); }));
+        addMenu.Items.Add(MakeMenuItem("Signature...", "\uE929", () => { flyout.Hide(); actions.AddSignatureTool(); }));
+        addMenu.Items.Add(MakeMenuItem("Redaction", "\uE730", () => { flyout.Hide(); actions.AddRedactTool(); }));
+        addMenu.Items.Add(MakeMenuItem("Attachment...", "\uE723", () => { flyout.Hide(); actions.AttachFile(); }));
         flyout.SecondaryCommands.Add(addBtn);
 
-        flyout.SecondaryCommands.Add(MakeConvertSubMenu(actions));
+        flyout.SecondaryCommands.Add(MakeConvertSubMenu(flyout, actions));
 
         if (vm.CanUndoAny || vm.CanRedoAny)
         {
             flyout.SecondaryCommands.Add(new AppBarSeparator());
-            AddUndoRedoItems(flyout.SecondaryCommands, vm, actions);
+            AddUndoRedoItems(flyout, flyout.SecondaryCommands, vm, actions);
         }
 
         flyout.SecondaryCommands.Add(new AppBarSeparator());
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE946", "Document properties", actions.DocumentProperties, "Ctrl+D"));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE946", "Document properties", actions.DocumentProperties, "Ctrl+D"));
         return flyout;
     }
 
@@ -322,23 +322,23 @@ public static class ContextMenuBuilder
     {
         var flyout = new CommandBarFlyout { AlwaysExpanded = true };
 
-        flyout.PrimaryCommands.Add(MakeRotateLeftBarButton(actions.RotatePageLeft));
-        flyout.PrimaryCommands.Add(MakeBarButton("\uE7AD", "Rotate right 90°", actions.RotatePageRight));
-        flyout.PrimaryCommands.Add(MakeBarButton("\uE749", "Print", actions.Print));
+        flyout.PrimaryCommands.Add(MakeRotateLeftBarButton(flyout, actions.RotatePageLeft));
+        flyout.PrimaryCommands.Add(MakeBarButton(flyout, "\uE7AD", "Rotate right 90°", actions.RotatePageRight));
+        flyout.PrimaryCommands.Add(MakeBarButton(flyout, "\uE749", "Print", actions.Print));
 
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE8A5", "Export to Word (.docx)", actions.ConvertToWord));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE80A", "Export to Excel (.xlsx)", actions.ConvertToExcel));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE786", "Export to PowerPoint (.pptx)", actions.ConvertToPowerPoint));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uEB9F", "Export to PNG images", actions.ConvertToPng));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uEB9F", "Export to JPEG images", actions.ConvertToJpeg));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE8A5", "Export to Word (.docx)", actions.ConvertToWord));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE80A", "Export to Excel (.xlsx)", actions.ConvertToExcel));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE786", "Export to PowerPoint (.pptx)", actions.ConvertToPowerPoint));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uEB9F", "Export to PNG images", actions.ConvertToPng));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uEB9F", "Export to JPEG images", actions.ConvertToJpeg));
         flyout.SecondaryCommands.Add(new AppBarSeparator());
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE8F1", "Extract text with OCR", actions.OcrExtract));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE721", "Make PDF searchable (OCR)", actions.OcrMakeSearchable, "Ctrl+Shift+O"));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE8F1", "Extract text with OCR", actions.OcrExtract));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE721", "Make PDF searchable (OCR)", actions.OcrMakeSearchable, "Ctrl+Shift+O"));
         flyout.SecondaryCommands.Add(new AppBarSeparator());
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE8A3", "Reset zoom", actions.ResetZoom, "Ctrl+0"));
-        AddUndoRedoItems(flyout.SecondaryCommands, vm, actions);
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE8A3", "Reset zoom", actions.ResetZoom, "Ctrl+0"));
+        AddUndoRedoItems(flyout, flyout.SecondaryCommands, vm, actions);
         flyout.SecondaryCommands.Add(new AppBarSeparator());
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE946", "Document properties", actions.DocumentProperties, "Ctrl+D"));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE946", "Document properties", actions.DocumentProperties, "Ctrl+D"));
         return flyout;
     }
 
@@ -364,34 +364,34 @@ public static class ContextMenuBuilder
     {
         var flyout = new CommandBarFlyout { AlwaysExpanded = true };
 
-        flyout.PrimaryCommands.Add(MakeBarButton("\uE74D", "Delete", delete));
-        flyout.PrimaryCommands.Add(MakeRotateLeftBarButton(rotateLeft));
-        flyout.PrimaryCommands.Add(MakeBarButton("\uE7AD", "Rotate right 90°", rotateRight));
-        flyout.PrimaryCommands.Add(MakeBarButton("\uE8C8", "Duplicate", duplicate));
+        flyout.PrimaryCommands.Add(MakeBarButton(flyout, "\uE74D", "Delete", delete));
+        flyout.PrimaryCommands.Add(MakeRotateLeftBarButton(flyout, rotateLeft));
+        flyout.PrimaryCommands.Add(MakeBarButton(flyout, "\uE7AD", "Rotate right 90°", rotateRight));
+        flyout.PrimaryCommands.Add(MakeBarButton(flyout, "\uE8C8", "Duplicate", duplicate));
 
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE8A5", "Open in Read mode", openInRead));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE8A5", "Open in Read mode", openInRead));
         flyout.SecondaryCommands.Add(new AppBarSeparator());
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE710", "Insert blank page before", insertBefore));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE710", "Insert blank page after", insertAfter));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE8E5", "Insert from PDF...", insertPdf));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE8A7", "Extract selected...", extractSelected, "Ctrl+Shift+E"));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE7A8", "Crop pages...", cropPages, "Ctrl+Shift+C"));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE744", "Page resize...", resizePages, "Ctrl+Shift+R"));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE7B8", "Compress PDF", compressPdf));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE710", "Insert blank page before", insertBefore));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE710", "Insert blank page after", insertAfter));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE8E5", "Insert from PDF...", insertPdf));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE8A7", "Extract selected...", extractSelected, "Ctrl+Shift+E"));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE7A8", "Crop pages...", cropPages, "Ctrl+Shift+C"));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE744", "Page resize...", resizePages, "Ctrl+Shift+R"));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE7B8", "Compress PDF", compressPdf));
         flyout.SecondaryCommands.Add(new AppBarSeparator());
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE8B3", "Select all", selectAll, "Ctrl+A"));
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE8E6", "Clear selection", clearSelection));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE8B3", "Select all", selectAll, "Ctrl+A"));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE8E6", "Clear selection", clearSelection));
         flyout.SecondaryCommands.Add(new AppBarSeparator());
 
-        var undoItem = MakeBarItem("\uE7A7", "Undo", undo, "Ctrl+Z");
+        var undoItem = MakeBarItem(flyout, "\uE7A7", "Undo", undo, "Ctrl+Z");
         undoItem.IsEnabled = vm.CanUndoAny;
         flyout.SecondaryCommands.Add(undoItem);
-        var redoItem = MakeBarItem("\uE7A6", "Redo", redo, "Ctrl+Y");
+        var redoItem = MakeBarItem(flyout, "\uE7A6", "Redo", redo, "Ctrl+Y");
         redoItem.IsEnabled = vm.CanRedoAny;
         flyout.SecondaryCommands.Add(redoItem);
 
         flyout.SecondaryCommands.Add(new AppBarSeparator());
-        flyout.SecondaryCommands.Add(MakeBarItem("\uE749", "Print", print, "Ctrl+P"));
+        flyout.SecondaryCommands.Add(MakeBarItem(flyout, "\uE749", "Print", print, "Ctrl+P"));
 
         SystemEffectsService.ApplyToFlyout(flyout);
         return flyout;
@@ -531,6 +531,7 @@ public static class ContextMenuBuilder
     }
 
     private static void AddUndoRedoItems(
+        CommandBarFlyout flyout,
         IList<ICommandBarElement> target,
         DocumentTabViewModel vm,
         DocumentContextMenuActions actions)
@@ -538,20 +539,20 @@ public static class ContextMenuBuilder
         var undoText = vm.NextUndoLabel is string ul ? $"Undo {ul}" : "Undo";
         var redoText = vm.NextRedoLabel is string rl ? $"Redo {rl}" : "Redo";
 
-        var undoItem = MakeBarItem("\uE7A7", undoText, actions.Undo, "Ctrl+Z");
+        var undoItem = MakeBarItem(flyout, "\uE7A7", undoText, actions.Undo, "Ctrl+Z");
         undoItem.IsEnabled = vm.CanUndoAny;
         target.Add(undoItem);
 
-        var redoItem = MakeBarItem("\uE7A6", redoText, actions.Redo, "Ctrl+Y");
+        var redoItem = MakeBarItem(flyout, "\uE7A6", redoText, actions.Redo, "Ctrl+Y");
         redoItem.IsEnabled = vm.CanRedoAny;
         target.Add(redoItem);
     }
 
-    private static AppBarButton MakeMergeSplitSubMenu(DocumentContextMenuActions actions)
+    private static AppBarButton MakeMergeSplitSubMenu(CommandBarFlyout ownerFlyout, DocumentContextMenuActions actions)
     {
         var sub = new MenuFlyout();
-        sub.Items.Add(MakeMenuItem("Merge PDFs...", "\uE8AB", actions.MergePdfs));
-        sub.Items.Add(MakeMenuItem("Split PDF...", "\uE8B7", actions.SplitPdf));
+        sub.Items.Add(MakeMenuItem("Merge PDFs...", "\uE8AB", () => { ownerFlyout.Hide(); actions.MergePdfs(); }));
+        sub.Items.Add(MakeMenuItem("Split PDF...", "\uE8B7", () => { ownerFlyout.Hide(); actions.SplitPdf(); }));
         SystemEffectsService.ApplyToFlyout(sub);
 
         return new AppBarButton
@@ -562,23 +563,23 @@ public static class ContextMenuBuilder
         };
     }
 
-    private static AppBarButton MakeConvertSubMenu(DocumentContextMenuActions actions)
+    private static AppBarButton MakeConvertSubMenu(CommandBarFlyout ownerFlyout, DocumentContextMenuActions actions)
     {
         var sub = new MenuFlyout();
-        sub.Items.Add(MakeMenuItem("Word (.docx)", "\uE8A5", actions.ConvertToWord));
-        sub.Items.Add(MakeMenuItem("Excel (.xlsx)", "\uE80A", actions.ConvertToExcel));
-        sub.Items.Add(MakeMenuItem("PowerPoint (.pptx)", "\uE786", actions.ConvertToPowerPoint));
+        sub.Items.Add(MakeMenuItem("Word (.docx)", "\uE8A5", () => { ownerFlyout.Hide(); actions.ConvertToWord(); }));
+        sub.Items.Add(MakeMenuItem("Excel (.xlsx)", "\uE80A", () => { ownerFlyout.Hide(); actions.ConvertToExcel(); }));
+        sub.Items.Add(MakeMenuItem("PowerPoint (.pptx)", "\uE786", () => { ownerFlyout.Hide(); actions.ConvertToPowerPoint(); }));
         sub.Items.Add(new MenuFlyoutSeparator());
-        sub.Items.Add(MakeMenuItem("PNG images", "\uEB9F", actions.ConvertToPng));
-        sub.Items.Add(MakeMenuItem("JPEG images", "\uEB9F", actions.ConvertToJpeg));
+        sub.Items.Add(MakeMenuItem("PNG images", "\uEB9F", () => { ownerFlyout.Hide(); actions.ConvertToPng(); }));
+        sub.Items.Add(MakeMenuItem("JPEG images", "\uEB9F", () => { ownerFlyout.Hide(); actions.ConvertToJpeg(); }));
         sub.Items.Add(new MenuFlyoutSeparator());
-        sub.Items.Add(MakeMenuItem("RTF", "\uE8A5", actions.ConvertToRtf));
-        sub.Items.Add(MakeMenuItem("HTML", "\uE774", actions.ConvertToHtml));
-        sub.Items.Add(MakeMenuItem("XML", "\uE943", actions.ConvertToXml));
-        sub.Items.Add(MakeMenuItem("Plain text (.txt)", "\uE8A5", actions.ConvertToText));
+        sub.Items.Add(MakeMenuItem("RTF", "\uE8A5", () => { ownerFlyout.Hide(); actions.ConvertToRtf(); }));
+        sub.Items.Add(MakeMenuItem("HTML", "\uE774", () => { ownerFlyout.Hide(); actions.ConvertToHtml(); }));
+        sub.Items.Add(MakeMenuItem("XML", "\uE943", () => { ownerFlyout.Hide(); actions.ConvertToXml(); }));
+        sub.Items.Add(MakeMenuItem("Plain text (.txt)", "\uE8A5", () => { ownerFlyout.Hide(); actions.ConvertToText(); }));
         sub.Items.Add(new MenuFlyoutSeparator());
-        sub.Items.Add(MakeMenuItem("OCR extract text...", "\uE8F1", actions.OcrExtract));
-        sub.Items.Add(MakeMenuItem("Make searchable (OCR)...", "\uE721", actions.OcrMakeSearchable));
+        sub.Items.Add(MakeMenuItem("OCR extract text...", "\uE8F1", () => { ownerFlyout.Hide(); actions.OcrExtract(); }));
+        sub.Items.Add(MakeMenuItem("Make searchable (OCR)...", "\uE721", () => { ownerFlyout.Hide(); actions.OcrMakeSearchable(); }));
         SystemEffectsService.ApplyToFlyout(sub);
 
         return new AppBarButton
@@ -602,7 +603,7 @@ public static class ContextMenuBuilder
         return (btn, sub);
     }
 
-    private static AppBarButton MakeBarButton(string glyph, string tooltip, Action onClick)
+    private static AppBarButton MakeBarButton(CommandBarFlyout ownerFlyout, string glyph, string tooltip, Action onClick)
     {
         var btn = new AppBarButton
         {
@@ -614,11 +615,15 @@ public static class ContextMenuBuilder
             Height = 40
         };
         ToolTipService.SetToolTip(btn, tooltip);
-        btn.Click += (_, _) => onClick();
+        btn.Click += (_, _) =>
+        {
+            ownerFlyout.Hide();
+            onClick();
+        };
         return btn;
     }
 
-    private static AppBarButton MakeRotateLeftBarButton(Action onClick)
+    private static AppBarButton MakeRotateLeftBarButton(CommandBarFlyout ownerFlyout, Action onClick)
     {
         var icon = new FontIcon
         {
@@ -636,11 +641,15 @@ public static class ContextMenuBuilder
             Height = 40
         };
         ToolTipService.SetToolTip(btn, "Rotate left 90°");
-        btn.Click += (_, _) => onClick();
+        btn.Click += (_, _) =>
+        {
+            ownerFlyout.Hide();
+            onClick();
+        };
         return btn;
     }
 
-    private static AppBarButton MakeBarItem(string glyph, string label, Action onClick, string? shortcut = null)
+    private static AppBarButton MakeBarItem(CommandBarFlyout ownerFlyout, string glyph, string label, Action onClick, string? shortcut = null)
     {
         var btn = new AppBarButton
         {
@@ -649,7 +658,11 @@ public static class ContextMenuBuilder
         };
         if (!string.IsNullOrEmpty(shortcut))
             btn.KeyboardAcceleratorTextOverride = shortcut;
-        btn.Click += (_, _) => onClick();
+        btn.Click += (_, _) =>
+        {
+            ownerFlyout.Hide();
+            onClick();
+        };
         return btn;
     }
 

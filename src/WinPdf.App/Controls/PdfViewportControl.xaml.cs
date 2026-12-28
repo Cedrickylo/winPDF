@@ -28,9 +28,12 @@ public sealed partial class PdfViewportControl : UserControl
     private const double SpreadGap = 12.0;
     private const double HostPaddingX = 24.0;
     private const double HostPaddingY = 18.0;
+    private const double HostPaddingBottom = 32.0;
 
     private DocumentTabViewModel? _viewModel;
     private readonly List<PageSlot> _slots = [];
+    private double _pagesUnscaledWidth;
+    private double _pagesUnscaledHeight;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _zoomSettleTimer;
 
     private bool _isPanning;
@@ -156,6 +159,11 @@ public sealed partial class PdfViewportControl : UserControl
         RootGrid.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(RootGrid_PointerReleased_MultiTouch), true);
         RootGrid.AddHandler(UIElement.PointerCanceledEvent, new PointerEventHandler(RootGrid_PointerReleased_MultiTouch), true);
         RootGrid.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(RootGrid_PointerReleased_MultiTouch), true);
+
+        // Intercept wheel events on ViewportContentHost (inside ScrollViewer) BEFORE ScrollViewer handles them
+        // so Ctrl+Wheel zoom and Shift+Wheel horizontal scroll are never swallowed by ScrollViewer's vertical wheel handler.
+        ViewportContentHost.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(ViewportScroll_PointerWheelChanged), true);
+        ViewportScroll.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(ViewportScroll_PointerWheelChanged), true);
     }
 
     private void RootGrid_RightTapped(object sender, RightTappedRoutedEventArgs e)
@@ -352,7 +360,7 @@ public sealed partial class PdfViewportControl : UserControl
         ReflowHost.Children.Clear();
     }
 
-    public void SetZoom(float targetZoom, bool preserveAutoFitBaseline = false)
+    public void SetZoom(float targetZoom, bool preserveAutoFitBaseline = false, Point? anchorPoint = null)
     {
         if (!preserveAutoFitBaseline)
             _preferredZoomBeforeShrink = null;
@@ -368,24 +376,35 @@ public sealed partial class PdfViewportControl : UserControl
         var prevZoom = ViewportScroll.ZoomFactor;
         if (Math.Abs(clamped - prevZoom) < 0.001f) return;
 
-        var ratio = clamped / prevZoom;
-        var centerH = PageLuminanceGrid.ClampScrollOffset(
-            (ViewportScroll.HorizontalOffset + ViewportScroll.ViewportWidth * 0.5) * ratio - ViewportScroll.ViewportWidth * 0.5,
-            Math.Max(0, ViewportScroll.ExtentWidth * ratio - ViewportScroll.ViewportWidth));
-        var centerV = PageLuminanceGrid.ClampScrollOffset(
-            (ViewportScroll.VerticalOffset + ViewportScroll.ViewportHeight * 0.5) * ratio - ViewportScroll.ViewportHeight * 0.5,
-            Math.Max(0, ViewportScroll.ExtentHeight * ratio - ViewportScroll.ViewportHeight));
+        var isVertical = _viewModel?.IsVerticalScrolling ?? true;
+        var vw = ViewportScroll.ViewportWidth;
+        var vh = ViewportScroll.ViewportHeight;
+        var anchorX = anchorPoint is Point ap ? Math.Clamp(ap.X, 0.0, Math.Max(0.0, vw)) : vw * 0.5;
+        var anchorY = anchorPoint is Point ap2 ? Math.Clamp(ap2.Y, 0.0, Math.Max(0.0, vh)) : vh * 0.5;
+        var (centerH, centerV, nextZoom) = PageLuminanceGrid.ComputeZoomAnchor(
+            ViewportScroll.HorizontalOffset,
+            ViewportScroll.VerticalOffset,
+            prevZoom,
+            clamped,
+            vw,
+            vh,
+            _pagesUnscaledWidth,
+            _pagesUnscaledHeight,
+            anchorX,
+            anchorY,
+            isHorizontallyCentered: isVertical,
+            isVerticallyCentered: !isVertical);
 
-        ViewportScroll.ChangeView(centerH, centerV, clamped, disableAnimation: false);
-        UpdatePagesHostHorizontalAlignment(clamped);
+        UpdateContentHostAlignment();
+        ViewportScroll.ChangeView(centerH, centerV, nextZoom, disableAnimation: !SystemEffectsService.EffectiveAnimationsEnabled);
     }
 
-    public void StepZoom(float delta)
+    public void StepZoom(float delta, Point? anchorPoint = null)
     {
         var current = _viewModel?.LayoutMode == PageLayoutMode.Reflow
             ? _viewModel.ZoomFactor
             : ViewportScroll.ZoomFactor;
-        SetZoom(current + delta);
+        SetZoom(current + delta, anchorPoint: anchorPoint);
     }
 
     public void FitWidth()
@@ -394,13 +413,41 @@ public sealed partial class PdfViewportControl : UserControl
         if (_viewModel.LayoutMode == PageLayoutMode.Reflow) { SetZoom(1.0f); return; }
         if (_slots.Count == 0 || ViewportScroll.ViewportWidth <= 40) return;
 
-        var currentIdx = Math.Clamp(_viewModel.CurrentPageNumber - 1, 0, _slots.Count - 1);
-        var isSpread = _viewModel.LayoutMode is PageLayoutMode.Double or PageLayoutMode.Cover;
-        var targetWidth = isSpread
-            ? (_slots[currentIdx].LogicalWidth * 2 + SpreadGap)
-            : _slots[currentIdx].LogicalWidth;
+        _preferredZoomBeforeShrink = null;
 
-        SetZoom((float)((ViewportScroll.ViewportWidth - 56.0) / Math.Max(100.0, targetWidth)));
+        var currentIdx = Math.Clamp(_viewModel.CurrentPageNumber - 1, 0, _slots.Count - 1);
+        var slot = _slots[currentIdx];
+        var isVertical = _viewModel.IsVerticalScrolling;
+        var isSpread = _viewModel.LayoutMode is PageLayoutMode.Double or PageLayoutMode.Cover;
+        var totalW = isSpread
+            ? (slot.LogicalWidth * 2 + SpreadGap)
+            : slot.LogicalWidth;
+
+        var vw = ViewportScroll.ViewportWidth;
+        var vh = ViewportScroll.ViewportHeight;
+        var targetZoom = Math.Clamp((float)((vw - 56.0) / Math.Max(100.0, totalW)), 0.25f, 5.0f);
+
+        var (_, centerV, nextZoom) = PageLuminanceGrid.ComputeZoomAnchor(
+            ViewportScroll.HorizontalOffset,
+            ViewportScroll.VerticalOffset,
+            ViewportScroll.ZoomFactor,
+            targetZoom,
+            vw,
+            vh,
+            _pagesUnscaledWidth,
+            _pagesUnscaledHeight,
+            vw * 0.5,
+            vh * 0.5,
+            isHorizontallyCentered: isVertical,
+            isVerticallyCentered: !isVertical);
+
+        var scaledW = _pagesUnscaledWidth * nextZoom;
+        var targetH = isVertical
+            ? PageLuminanceGrid.ClampScrollOffset((scaledW - vw) * 0.5, scaledW - vw)
+            : PageLuminanceGrid.ClampScrollOffset((slot.LeftX + totalW * 0.5) * nextZoom - vw * 0.5, scaledW - vw);
+
+        UpdateContentHostAlignment();
+        ViewportScroll.ChangeView(targetH, centerV, nextZoom, disableAnimation: !SystemEffectsService.EffectiveAnimationsEnabled);
     }
 
     public void FitPage()
@@ -409,14 +456,32 @@ public sealed partial class PdfViewportControl : UserControl
         if (_viewModel.LayoutMode == PageLayoutMode.Reflow) { SetZoom(1.0f); return; }
         if (_slots.Count == 0 || ViewportScroll.ViewportWidth <= 40 || ViewportScroll.ViewportHeight <= 40) return;
 
+        _preferredZoomBeforeShrink = null;
+
         var currentIdx = Math.Clamp(_viewModel.CurrentPageNumber - 1, 0, _slots.Count - 1);
         var slot = _slots[currentIdx];
+        var isVertical = _viewModel.IsVerticalScrolling;
         var isSpread = _viewModel.LayoutMode is PageLayoutMode.Double or PageLayoutMode.Cover;
         var totalW = isSpread ? (slot.LogicalWidth * 2 + SpreadGap) : slot.LogicalWidth;
 
-        var zx = (ViewportScroll.ViewportWidth - 56.0) / Math.Max(100.0, totalW);
-        var zy = (ViewportScroll.ViewportHeight - 40.0) / Math.Max(100.0, slot.LogicalHeight);
-        SetZoom((float)Math.Min(zx, zy));
+        var vw = ViewportScroll.ViewportWidth;
+        var vh = ViewportScroll.ViewportHeight;
+        var zx = (vw - 56.0) / Math.Max(100.0, totalW);
+        var zy = (vh - 40.0) / Math.Max(100.0, slot.LogicalHeight);
+        var targetZoom = Math.Clamp((float)Math.Min(zx, zy), 0.25f, 5.0f);
+
+        var scaledW = _pagesUnscaledWidth * targetZoom;
+        var scaledH = _pagesUnscaledHeight * targetZoom;
+        var targetH = isVertical
+            ? PageLuminanceGrid.ClampScrollOffset((scaledW - vw) * 0.5, scaledW - vw)
+            : PageLuminanceGrid.ClampScrollOffset((slot.LeftX + totalW * 0.5) * targetZoom - vw * 0.5, scaledW - vw);
+
+        var targetV = isVertical
+            ? PageLuminanceGrid.ClampScrollOffset((slot.TopY + slot.LogicalHeight * 0.5) * targetZoom - vh * 0.5, scaledH - vh)
+            : PageLuminanceGrid.ClampScrollOffset((scaledH - vh) * 0.5, scaledH - vh);
+
+        UpdateContentHostAlignment();
+        ViewportScroll.ChangeView(targetH, targetV, targetZoom, disableAnimation: !SystemEffectsService.EffectiveAnimationsEnabled);
     }
 
     public void ScrollToPage(int pageIndex)
@@ -752,22 +817,9 @@ public sealed partial class PdfViewportControl : UserControl
 
     private void ApplyThemeBackground()
     {
-        var theme = _viewModel?.ReadingTheme ?? ReadingTheme.Light;
-        var custom = _viewModel?.CustomColorPalette ?? ReadingColorPalette.DefaultCustom;
-
-        if (theme == ReadingTheme.Light)
-        {
-            RootGrid.ClearValue(Panel.BackgroundProperty);
-            return;
-        }
-
-        RootGrid.Background = theme switch
-        {
-            ReadingTheme.Dark => new SolidColorBrush(Color.FromArgb(255, 22, 22, 24)),
-            ReadingTheme.Sepia => new SolidColorBrush(Color.FromArgb(255, 232, 222, 200)),
-            ReadingTheme.Custom => new SolidColorBrush(DarkenColor(FromArgb(custom.BackgroundArgb), 0.85)),
-            _ => null
-        };
+        // Keep the viewport backdrop transparent so the window's Mica/MicaAlt/Acrylic
+        // material stays unchanged across Light, Dark, Sepia, and Custom reading modes.
+        RootGrid.ClearValue(Panel.BackgroundProperty);
     }
 
     private static SolidColorBrush GetPaperBrush(ReadingTheme theme, ReadingColorPalette custom) => theme switch
@@ -816,8 +868,7 @@ public sealed partial class PdfViewportControl : UserControl
             : SingleBasePageWidth;
 
         PagesHost.Orientation = isVertical ? Orientation.Vertical : Orientation.Horizontal;
-        PagesHost.HorizontalAlignment = isVertical ? HorizontalAlignment.Center : HorizontalAlignment.Left;
-        PagesHost.VerticalAlignment = isVertical ? VerticalAlignment.Top : VerticalAlignment.Center;
+        UpdateContentHostAlignment();
 
         var paperBrush = GetPaperBrush(_viewModel.ReadingTheme, _viewModel.CustomColorPalette);
         var borderBrush = new SolidColorBrush(Color.FromArgb(40, 128, 128, 128));
@@ -847,6 +898,8 @@ public sealed partial class PdfViewportControl : UserControl
 
         double cursorX = HostPaddingX;
         double cursorY = HostPaddingY;
+        double maxRowW = 0.0;
+        double maxColH = 0.0;
 
         foreach (var group in groups)
         {
@@ -856,8 +909,16 @@ public sealed partial class PdfViewportControl : UserControl
                 PagesHost.Children.Add(slot.PaperBorder);
                 _slots.Add(slot);
 
-                if (isVertical) cursorY += slot.LogicalHeight + PageSpacing;
-                else cursorX += slot.LogicalWidth + PageSpacing;
+                if (isVertical)
+                {
+                    maxRowW = Math.Max(maxRowW, slot.LogicalWidth);
+                    cursorY += slot.LogicalHeight + PageSpacing;
+                }
+                else
+                {
+                    maxColH = Math.Max(maxColH, slot.LogicalHeight);
+                    cursorX += slot.LogicalWidth + PageSpacing;
+                }
             }
             else
             {
@@ -880,10 +941,31 @@ public sealed partial class PdfViewportControl : UserControl
 
                 var groupH = Math.Max(leftSlot.LogicalHeight, rightSlot.LogicalHeight);
                 var groupW = leftSlot.LogicalWidth + SpreadGap + rightSlot.LogicalWidth;
-                if (isVertical) cursorY += groupH + PageSpacing;
-                else cursorX += groupW + PageSpacing;
+                if (isVertical)
+                {
+                    maxRowW = Math.Max(maxRowW, groupW);
+                    cursorY += groupH + PageSpacing;
+                }
+                else
+                {
+                    maxColH = Math.Max(maxColH, groupH);
+                    cursorX += groupW + PageSpacing;
+                }
             }
         }
+
+        if (isVertical)
+        {
+            _pagesUnscaledWidth = maxRowW + HostPaddingX * 2.0;
+            _pagesUnscaledHeight = (groups.Count > 0 ? cursorY - PageSpacing : HostPaddingY) + HostPaddingBottom;
+        }
+        else
+        {
+            _pagesUnscaledWidth = (groups.Count > 0 ? cursorX - PageSpacing : HostPaddingX) + HostPaddingX;
+            _pagesUnscaledHeight = maxColH + HostPaddingY + HostPaddingBottom;
+        }
+
+        UpdateContentHostAlignment();
     }
 
     private PageSlot CreateSlot(
@@ -1399,6 +1481,7 @@ public sealed partial class PdfViewportControl : UserControl
         {
             var cur = e.GetCurrentPoint(slot.Grid).Position;
             var norm = ToUnrotatedNormalized(cur.X / slot.LogicalWidth, cur.Y / slot.LogicalHeight, vm.RotationSteps);
+            ShowEraserBrushPreview(slot, cur);
             TryEraseAt(slot, norm.X, norm.Y, e.Pointer.PointerDeviceType == PointerDeviceType.Touch);
             e.Handled = true;
             return;
@@ -1796,19 +1879,74 @@ public sealed partial class PdfViewportControl : UserControl
         }
     }
 
+    private void ShowEraserBrushPreview(PageSlot slot, Point localPos)
+    {
+        var vm = _viewModel;
+        if (vm is null || vm.ActiveEraserMode != EraserMode.Brush)
+        {
+            slot.Preview.Children.Clear();
+            return;
+        }
+
+        var size = Math.Clamp(vm.ActiveEraserBrushSize, 6.0, 48.0);
+        var ellipse = new Ellipse
+        {
+            Width = size,
+            Height = size,
+            Stroke = new SolidColorBrush(Color.FromArgb(200, 120, 120, 128)),
+            StrokeThickness = 1.5,
+            Fill = new SolidColorBrush(Color.FromArgb(40, 200, 200, 210)),
+            IsHitTestVisible = false
+        };
+        Canvas.SetLeft(ellipse, localPos.X - size * 0.5);
+        Canvas.SetTop(ellipse, localPos.Y - size * 0.5);
+        slot.Preview.Children.Clear();
+        slot.Preview.Children.Add(ellipse);
+    }
+
     private void TryEraseAt(PageSlot slot, double normX, double normY, bool isTouch = false)
     {
         var vm = _viewModel;
         if (vm is null) return;
 
-        var pad = isTouch ? 0.028 : 0.018;
+        var isBrushMode = vm.ActiveEraserMode == EraserMode.Brush;
+        var brushDiameterPx = Math.Clamp(vm.ActiveEraserBrushSize, 6.0, 48.0);
+        var radiusNormX = isBrushMode
+            ? (brushDiameterPx * 0.5) / Math.Max(1.0, slot.LogicalWidth)
+            : (isTouch ? 0.022 : 0.014);
+        var radiusNormY = isBrushMode
+            ? (brushDiameterPx * 0.5) / Math.Max(1.0, slot.LogicalHeight)
+            : (isTouch ? 0.022 : 0.014);
+
         var pageItems = vm.AnnotationsStore.GetForPage(slot.PageIndex);
         for (var i = pageItems.Count - 1; i >= 0; i--)
         {
             var item = pageItems[i];
             var b = item.Bounds;
-            if (normX >= b.X - pad && normX <= b.X + b.Width + pad &&
-                normY >= b.Y - pad && normY <= b.Y + b.Height + pad)
+            if (normX < b.X - radiusNormX || normX > b.X + b.Width + radiusNormX ||
+                normY < b.Y - radiusNormY || normY > b.Y + b.Height + radiusNormY)
+            {
+                continue;
+            }
+
+            if (item.Kind is AnnotationToolKind.Ink or AnnotationToolKind.Signature && item.Strokes.Count > 0)
+            {
+                if (isBrushMode)
+                {
+                    if (TryEraseStrokesWithBrush(vm, item, normX, normY, radiusNormX, radiusNormY))
+                        continue;
+                }
+                else
+                {
+                    if (IsPointNearAnyStroke(item, normX, normY, radiusNormX, radiusNormY))
+                    {
+                        vm.AnnotationsStore.RemoveById(item.Id);
+                        return;
+                    }
+                    continue;
+                }
+            }
+            else
             {
                 vm.AnnotationsStore.RemoveById(item.Id);
                 return;
@@ -1822,6 +1960,121 @@ public sealed partial class PdfViewportControl : UserControl
             _isErasing = false;
             AttachmentPinDeleteRequested?.Invoke(ExtractAttachmentFileName(hitPin));
         }
+    }
+
+    private static bool IsPointNearAnyStroke(AnnotationItem item, double nx, double ny, double rx, double ry)
+    {
+        var invRx = 1.0 / Math.Max(0.0001, rx);
+        var invRy = 1.0 / Math.Max(0.0001, ry);
+        foreach (var stroke in item.Strokes)
+        {
+            if (stroke.Count == 1)
+            {
+                var dx = (stroke[0].X - nx) * invRx;
+                var dy = (stroke[0].Y - ny) * invRy;
+                if (dx * dx + dy * dy <= 1.0) return true;
+                continue;
+            }
+            for (var s = 0; s < stroke.Count - 1; s++)
+            {
+                var ax = (stroke[s].X - nx) * invRx;
+                var ay = (stroke[s].Y - ny) * invRy;
+                var bx = (stroke[s + 1].X - nx) * invRx;
+                var by = (stroke[s + 1].Y - ny) * invRy;
+                if (PointToSegmentDistSq(0, 0, ax, ay, bx, by) <= 1.0)
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool TryEraseStrokesWithBrush(
+        DocumentTabViewModel vm,
+        AnnotationItem item,
+        double nx,
+        double ny,
+        double rx,
+        double ry)
+    {
+        var invRx = 1.0 / Math.Max(0.0001, rx);
+        var invRy = 1.0 / Math.Max(0.0001, ry);
+        var changed = false;
+        var newStrokes = new List<List<NormalizedPoint>>();
+
+        foreach (var stroke in item.Strokes)
+        {
+            var current = new List<NormalizedPoint>();
+            foreach (var pt in stroke)
+            {
+                var dx = (pt.X - nx) * invRx;
+                var dy = (pt.Y - ny) * invRy;
+                var inside = (dx * dx + dy * dy) <= 1.0;
+                if (inside)
+                {
+                    changed = true;
+                    if (current.Count >= 2)
+                        newStrokes.Add(current);
+                    current = [];
+                }
+                else
+                {
+                    current.Add(pt);
+                }
+            }
+            if (current.Count >= 2)
+                newStrokes.Add(current);
+            else if (current.Count == 1 && stroke.Count == 1)
+                newStrokes.Add(current);
+        }
+
+        if (!changed) return false;
+
+        if (newStrokes.Count == 0)
+        {
+            vm.AnnotationsStore.RemoveById(item.Id);
+            return true;
+        }
+
+        var before = AnnotationStore.CaptureSnapshot(item);
+        item.Strokes.Clear();
+        item.Strokes.AddRange(newStrokes);
+
+        var minX = double.MaxValue;
+        var minY = double.MaxValue;
+        var maxX = double.MinValue;
+        var maxY = double.MinValue;
+        foreach (var st in item.Strokes)
+        {
+            foreach (var p in st)
+            {
+                if (p.X < minX) minX = p.X;
+                if (p.Y < minY) minY = p.Y;
+                if (p.X > maxX) maxX = p.X;
+                if (p.Y > maxY) maxY = p.Y;
+            }
+        }
+        item.Bounds = new PdfNormalizedRect(minX, minY, Math.Max(0.005, maxX - minX), Math.Max(0.005, maxY - minY));
+        vm.AnnotationsStore.RecordMutation(item, before, "Erase brush");
+        return true;
+    }
+
+    private static double PointToSegmentDistSq(double px, double py, double ax, double ay, double bx, double by)
+    {
+        var abx = bx - ax;
+        var aby = by - ay;
+        var lenSq = abx * abx + aby * aby;
+        if (lenSq < 1e-12)
+        {
+            var dx = px - ax;
+            var dy = py - ay;
+            return dx * dx + dy * dy;
+        }
+        var t = Math.Clamp(((px - ax) * abx + (py - ay) * aby) / lenSq, 0.0, 1.0);
+        var projX = ax + t * abx;
+        var projY = ay + t * aby;
+        var ddx = px - projX;
+        var ddy = py - projY;
+        return ddx * ddx + ddy * ddy;
     }
 
     private void ResetDrawingState()
@@ -2121,7 +2374,6 @@ public sealed partial class PdfViewportControl : UserControl
         if (Math.Abs(_viewModel.ZoomFactor - zoom) > 0.002f)
             _viewModel.ZoomFactor = zoom;
 
-        UpdatePagesHostHorizontalAlignment(zoom);
         UpdateCurrentPageIndicator();
         UpdateOverlayScrollbars();
 
@@ -2146,19 +2398,21 @@ public sealed partial class PdfViewportControl : UserControl
         }
     }
 
-    private void UpdatePagesHostHorizontalAlignment(float zoom)
+    private void UpdateContentHostAlignment()
     {
-        if (_viewModel is null || _viewModel.IsVerticalScrolling == false)
-        {
-            PagesHost.HorizontalAlignment = HorizontalAlignment.Left;
-            return;
-        }
+        if (ViewportContentHost is null) return;
+        var isVertical = _viewModel?.IsVerticalScrolling ?? true;
+        var desiredH = isVertical ? HorizontalAlignment.Center : HorizontalAlignment.Left;
+        var desiredV = isVertical ? VerticalAlignment.Top : VerticalAlignment.Center;
 
-        var overflows = ViewportScroll.ExtentWidth > ViewportScroll.ViewportWidth + 1.0
-            || (_slots.Count > 0 && _slots[0].LogicalWidth * zoom > ViewportScroll.ViewportWidth - 48.0);
-        var desired = overflows ? HorizontalAlignment.Left : HorizontalAlignment.Center;
-        if (PagesHost.HorizontalAlignment != desired)
-            PagesHost.HorizontalAlignment = desired;
+        if (ViewportContentHost.HorizontalAlignment != desiredH)
+            ViewportContentHost.HorizontalAlignment = desiredH;
+        if (ViewportContentHost.VerticalAlignment != desiredV)
+            ViewportContentHost.VerticalAlignment = desiredV;
+        if (PagesHost.HorizontalAlignment != desiredH)
+            PagesHost.HorizontalAlignment = desiredH;
+        if (PagesHost.VerticalAlignment != desiredV)
+            PagesHost.VerticalAlignment = desiredV;
     }
 
     private void ViewportScroll_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -2166,7 +2420,6 @@ public sealed partial class PdfViewportControl : UserControl
         if (_viewModel is null || _slots.Count == 0 || _viewModel.LayoutMode == PageLayoutMode.Reflow)
             return;
 
-        UpdatePagesHostHorizontalAlignment(ViewportScroll.ZoomFactor);
         UpdateOverlayScrollbars();
 
         if (e.NewSize.Width > 60 && Math.Abs(e.NewSize.Width - e.PreviousSize.Width) > 2 && !_applyingAutoShrink && !_isTwoFingerGesture)
@@ -2219,19 +2472,31 @@ public sealed partial class PdfViewportControl : UserControl
 
     private void ViewportScroll_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
     {
+        if (e.Handled) return;
         var ctrlState = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control);
-        var delta = e.GetCurrentPoint(ViewportScroll).Properties.MouseWheelDelta;
+        var shiftState = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift);
+        var pointerPoint = e.GetCurrentPoint(ViewportScroll);
+        var props = pointerPoint.Properties;
+        var delta = props.MouseWheelDelta;
+        if (delta == 0) return;
 
         if (ctrlState.HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down))
         {
-            StepZoom(delta > 0 ? 0.15f : -0.15f);
+            var step = Math.Clamp(AppSettingsStore.Current.WheelZoomStep, 0.05f, 0.30f);
+            StepZoom(delta > 0 ? step : -step, anchorPoint: pointerPoint.Position);
             e.Handled = true;
             return;
         }
 
-        if (_viewModel?.IsVerticalScrolling == false)
+        var isHorizontalWheel = props.IsHorizontalMouseWheel;
+        var isShiftDown = shiftState.HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down) ||
+                          InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.LeftShift).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down) ||
+                          InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.RightShift).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+
+        if (isHorizontalWheel || isShiftDown || _viewModel?.IsVerticalScrolling == false)
         {
-            var nextH = PageLuminanceGrid.ClampScrollOffset(ViewportScroll.HorizontalOffset - delta * 1.1, ViewportScroll.ScrollableWidth);
+            var scrollStep = isHorizontalWheel ? delta * 1.1 : -delta * 1.1;
+            var nextH = PageLuminanceGrid.ClampScrollOffset(ViewportScroll.HorizontalOffset + scrollStep, ViewportScroll.ScrollableWidth);
             ViewportScroll.ChangeView(nextH, null, null, disableAnimation: true);
             e.Handled = true;
         }
@@ -3711,7 +3976,6 @@ public sealed partial class PdfViewportControl : UserControl
         _pinchPrevDist = curDist;
 
         ViewportScroll.ChangeView(anchor.HorizontalOffset, anchor.VerticalOffset, anchor.ClampedZoom, disableAnimation: true);
-        UpdatePagesHostHorizontalAlignment(anchor.ClampedZoom);
         UpdateOverlayScrollbars();
         _zoomSettleTimer.Stop();
         _zoomSettleTimer.Start();

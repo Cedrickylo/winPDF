@@ -36,12 +36,21 @@ public static class DefaultAppService
     {
         try
         {
-            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.pdf\UserChoice");
-            var progId = key?.GetValue("ProgId") as string;
-            if (!string.IsNullOrEmpty(progId))
+            string[] subKeys =
+            [
+                @"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.pdf\UserChoiceLatest\ProgId",
+                @"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.pdf\UserChoice"
+            ];
+
+            foreach (var subKey in subKeys)
             {
-                return string.Equals(progId, ProgId, StringComparison.OrdinalIgnoreCase)
-                    || progId.Contains("WinPdf", StringComparison.OrdinalIgnoreCase);
+                using var key = Registry.CurrentUser.OpenSubKey(subKey);
+                var progId = key?.GetValue("ProgId") as string;
+                if (!string.IsNullOrEmpty(progId))
+                {
+                    return string.Equals(progId, ProgId, StringComparison.OrdinalIgnoreCase)
+                        || progId.Contains("WinPdf", StringComparison.OrdinalIgnoreCase);
+                }
             }
         }
         catch { }

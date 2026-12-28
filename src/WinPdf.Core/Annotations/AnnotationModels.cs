@@ -27,6 +27,12 @@ public enum AnnotationToolKind
     FileAttachment = 20
 }
 
+public enum EraserMode
+{
+    Stroke = 0,
+    Brush = 1
+}
+
 /// <summary>
 /// Normalized point in [0..1] page coordinates with optional pen/touch pressure in [0..1].
 /// </summary>

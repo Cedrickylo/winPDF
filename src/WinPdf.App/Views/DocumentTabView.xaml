@@ -474,12 +474,12 @@
                             </StackPanel>
                             <Button.Flyout>
                                 <MenuFlyout x:Name="StampFlyout" Placement="Bottom" ShouldConstrainToRootBounds="False" Opening="GenericMenuFlyout_Opening">
-                                    <ToggleMenuFlyoutItem x:Name="StampApprovedItem" Text="APPROVED" Tag="APPROVED,FF1E7E34" Click="StampPreset_Click" />
-                                    <ToggleMenuFlyoutItem x:Name="StampConfItem" Text="CONFIDENTIAL" Tag="CONFIDENTIAL,FFD93025" Click="StampPreset_Click" />
-                                    <ToggleMenuFlyoutItem x:Name="StampDraftItem" Text="DRAFT" Tag="DRAFT,FF0078D4" Click="StampPreset_Click" />
-                                    <ToggleMenuFlyoutItem x:Name="StampFinalItem" Text="FINAL" Tag="FINAL,FF141416" Click="StampPreset_Click" />
-                                    <ToggleMenuFlyoutItem x:Name="StampReviewedItem" Text="REVIEWED" Tag="REVIEWED,FF6B3FA0" Click="StampPreset_Click" />
-                                    <ToggleMenuFlyoutItem x:Name="StampVoidItem" Text="VOID" Tag="VOID,FFB00020" Click="StampPreset_Click" />
+                                    <ToggleMenuFlyoutItem x:Name="StampApprovedItem" Style="{StaticResource CompactToggleMenuFlyoutItemStyle}" Text="APPROVED" Tag="APPROVED,FF1E7E34" Click="StampPreset_Click" />
+                                    <ToggleMenuFlyoutItem x:Name="StampConfItem" Style="{StaticResource CompactToggleMenuFlyoutItemStyle}" Text="CONFIDENTIAL" Tag="CONFIDENTIAL,FFD93025" Click="StampPreset_Click" />
+                                    <ToggleMenuFlyoutItem x:Name="StampDraftItem" Style="{StaticResource CompactToggleMenuFlyoutItemStyle}" Text="DRAFT" Tag="DRAFT,FF0078D4" Click="StampPreset_Click" />
+                                    <ToggleMenuFlyoutItem x:Name="StampFinalItem" Style="{StaticResource CompactToggleMenuFlyoutItemStyle}" Text="FINAL" Tag="FINAL,FF141416" Click="StampPreset_Click" />
+                                    <ToggleMenuFlyoutItem x:Name="StampReviewedItem" Style="{StaticResource CompactToggleMenuFlyoutItemStyle}" Text="REVIEWED" Tag="REVIEWED,FF6B3FA0" Click="StampPreset_Click" />
+                                    <ToggleMenuFlyoutItem x:Name="StampVoidItem" Style="{StaticResource CompactToggleMenuFlyoutItemStyle}" Text="VOID" Tag="VOID,FFB00020" Click="StampPreset_Click" />
                                     <MenuFlyoutSeparator />
                                     <MenuFlyoutItem Text="Custom stamp..." Click="CustomStamp_Click">
                                         <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE70F;" /></MenuFlyoutItem.Icon>
@@ -564,17 +564,29 @@
                                 <MenuFlyoutItem x:Name="FormNextFieldMenuItem" Text="Jump to next form field" Click="FormNextField_Click">
                                     <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE72A;" /></MenuFlyoutItem.Icon>
                                 </MenuFlyoutItem>
-                                <ToggleMenuFlyoutItem x:Name="FormHighlightFieldsMenuItem" Text="Highlight fillable fields" IsChecked="True" Click="FormHighlightToggle_Click" />
+                                <ToggleMenuFlyoutItem x:Name="FormHighlightFieldsMenuItem" Style="{StaticResource CompactToggleMenuFlyoutItemStyle}" Text="Highlight fillable fields" IsChecked="True" Click="FormHighlightToggle_Click" />
                                 <MenuFlyoutItem x:Name="FormClearAllMenuItem" Text="Clear all form fields..." Click="FormClearAll_Click">
                                     <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE74D;" /></MenuFlyoutItem.Icon>
                                 </MenuFlyoutItem>
                                 <MenuFlyoutSeparator />
-                                <ToggleMenuFlyoutItem x:Name="MarkCheckItem" Text="✓  Checkmark" Tag="check" Click="FormMarkMenu_Click" />
-                                <ToggleMenuFlyoutItem x:Name="MarkCrossItem" Text="✕  Cross" Tag="cross" Click="FormMarkMenu_Click" />
-                                <ToggleMenuFlyoutItem x:Name="MarkDotItem" Text="●  Dot" Tag="dot" Click="FormMarkMenu_Click" />
-                                <ToggleMenuFlyoutItem x:Name="MarkLineItem" Text="─  Line" Tag="line" Click="FormMarkMenu_Click" />
-                                <ToggleMenuFlyoutItem x:Name="MarkBoxItem" Text="□  Box" Tag="box" Click="FormMarkMenu_Click" />
-                                <ToggleMenuFlyoutItem x:Name="MarkFilledBoxItem" Text="■  Filled box" Tag="filledbox" Click="FormMarkMenu_Click" />
+                                <ToggleMenuFlyoutItem x:Name="MarkCheckItem" Style="{StaticResource CompactToggleMenuFlyoutItemStyle}" Text="Checkmark" Tag="check" Click="FormMarkMenu_Click">
+                                    <ToggleMenuFlyoutItem.Icon><FontIcon FontFamily="{StaticResource ContentControlThemeFontFamily}" Glyph="✓" /></ToggleMenuFlyoutItem.Icon>
+                                </ToggleMenuFlyoutItem>
+                                <ToggleMenuFlyoutItem x:Name="MarkCrossItem" Style="{StaticResource CompactToggleMenuFlyoutItemStyle}" Text="Cross" Tag="cross" Click="FormMarkMenu_Click">
+                                    <ToggleMenuFlyoutItem.Icon><FontIcon FontFamily="{StaticResource ContentControlThemeFontFamily}" Glyph="✕" /></ToggleMenuFlyoutItem.Icon>
+                                </ToggleMenuFlyoutItem>
+                                <ToggleMenuFlyoutItem x:Name="MarkDotItem" Style="{StaticResource CompactToggleMenuFlyoutItemStyle}" Text="Dot" Tag="dot" Click="FormMarkMenu_Click">
+                                    <ToggleMenuFlyoutItem.Icon><FontIcon FontFamily="{StaticResource ContentControlThemeFontFamily}" Glyph="●" /></ToggleMenuFlyoutItem.Icon>
+                                </ToggleMenuFlyoutItem>
+                                <ToggleMenuFlyoutItem x:Name="MarkLineItem" Style="{StaticResource CompactToggleMenuFlyoutItemStyle}" Text="Line" Tag="line" Click="FormMarkMenu_Click">
+                                    <ToggleMenuFlyoutItem.Icon><FontIcon FontFamily="{StaticResource ContentControlThemeFontFamily}" Glyph="─" /></ToggleMenuFlyoutItem.Icon>
+                                </ToggleMenuFlyoutItem>
+                                <ToggleMenuFlyoutItem x:Name="MarkBoxItem" Style="{StaticResource CompactToggleMenuFlyoutItemStyle}" Text="Box" Tag="box" Click="FormMarkMenu_Click">
+                                    <ToggleMenuFlyoutItem.Icon><FontIcon FontFamily="{StaticResource ContentControlThemeFontFamily}" Glyph="□" /></ToggleMenuFlyoutItem.Icon>
+                                </ToggleMenuFlyoutItem>
+                                <ToggleMenuFlyoutItem x:Name="MarkFilledBoxItem" Style="{StaticResource CompactToggleMenuFlyoutItemStyle}" Text="Filled box" Tag="filledbox" Click="FormMarkMenu_Click">
+                                    <ToggleMenuFlyoutItem.Icon><FontIcon FontFamily="{StaticResource ContentControlThemeFontFamily}" Glyph="■" /></ToggleMenuFlyoutItem.Icon>
+                                </ToggleMenuFlyoutItem>
                             </MenuFlyout>
                         </Button.Flyout>
                     </Button>
@@ -1078,8 +1090,8 @@
                                                 <ColumnDefinition Width="*" />
                                                 <ColumnDefinition Width="Auto" />
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock Text="{x:Bind Title}" FontSize="12" TextTrimming="CharacterEllipsis" />
-                                            <TextBlock Grid.Column="1" Text="{x:Bind PageBadge}" FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                            <TextBlock Text="{x:Bind Title}" FontSize="12" TextWrapping="Wrap" />
+                                            <TextBlock Grid.Column="1" Text="{x:Bind PageBadge}" FontSize="11" VerticalAlignment="Top" Margin="4,0,0,0" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                                         </Grid>
                                     </TreeViewItem>
                                 </DataTemplate>
@@ -1262,32 +1274,43 @@
                 <Border.TranslationTransition>
                     <Vector3Transition x:Name="RightPaneSlideTrans" Duration="0:0:0.20" />
                 </Border.TranslationTransition>
-                <ScrollViewer VerticalScrollBarVisibility="Auto">
-                    <StackPanel Spacing="8">
-                        <TextBlock Text="Document inspector" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="0,4,0,4" />
+                <Grid RowSpacing="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
 
-                        <StackPanel x:Name="SearchResultsSection" Visibility="Collapsed" Spacing="6">
-                            <TextBlock x:Name="SearchResultsHeader" Text="Search results" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="0,4,0,2" />
-                            <ListView x:Name="SearchResultsList" MaxHeight="340" SelectionMode="Single" SelectionChanged="SearchResultsList_SelectionChanged">
-                                <ListView.ItemTemplate>
-                                    <DataTemplate x:DataType="models:SearchMatch">
-                                        <StackPanel Padding="4,6" Spacing="2">
-                                            <TextBlock FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}">
-                                                <Run Text="Page " /><Run Text="{x:Bind PageNumber}" />
-                                            </TextBlock>
-                                            <TextBlock Text="{x:Bind Snippet}" FontSize="12" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
-                                        </StackPanel>
-                                    </DataTemplate>
-                                </ListView.ItemTemplate>
-                            </ListView>
-                        </StackPanel>
+                    <TextBlock Grid.Row="0" Text="Document inspector" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="0,4,0,0" />
 
-                        <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6" Padding="10">
-                            <StackPanel Spacing="4">
-                                <TextBlock x:Name="ModeContextTitle" Text="Read mode" FontWeight="SemiBold" FontSize="13" />
-                                <TextBlock x:Name="ModeContextDescription" Text="Pinch or Ctrl+Scroll to zoom, drag to pan, Ctrl+F to search." FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            </StackPanel>
-                        </Border>
+                    <!-- Full-height Search Results (replaces mode card and tool cards when results exist) -->
+                    <Grid x:Name="SearchResultsSection" Grid.Row="1" Visibility="Collapsed" RowSpacing="6">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <TextBlock x:Name="SearchResultsHeader" Grid.Row="0" Text="Search results" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="0,2,0,0" />
+                        <ListView x:Name="SearchResultsList" Grid.Row="1" SelectionMode="Single" SelectionChanged="SearchResultsList_SelectionChanged">
+                            <ListView.ItemTemplate>
+                                <DataTemplate x:DataType="models:SearchMatch">
+                                    <StackPanel Padding="4,6" Spacing="2">
+                                        <TextBlock FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}">
+                                            <Run Text="Page " /><Run Text="{x:Bind PageNumber}" />
+                                        </TextBlock>
+                                        <TextBlock Text="{x:Bind Snippet}" FontSize="12" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                    </Grid>
+
+                    <ScrollViewer x:Name="InspectorCardsScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                        <StackPanel Spacing="8">
+                            <Border x:Name="ModeContextCard" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6" Padding="10">
+                                <StackPanel Spacing="4">
+                                    <TextBlock x:Name="ModeContextTitle" Text="Read mode" FontWeight="SemiBold" FontSize="13" />
+                                    <TextBlock x:Name="ModeContextDescription" Text="Ctrl+Scroll to zoom. Ctrl+F to search." FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </StackPanel>
+                            </Border>
 
                         <!-- Interactive AcroForm Inspector Card (visible whenever PDF has fillable form fields) -->
                         <Border x:Name="InteractiveFormInspectorCard" Visibility="Collapsed" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}" BorderThickness="1" CornerRadius="6" Padding="10">
@@ -1440,6 +1463,26 @@
                                             <TextBlock x:Name="OpacityLabel" Text="100%" FontSize="11" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                                         </Grid>
                                         <Slider x:Name="AnnotOpacitySlider" Minimum="25" Maximum="100" StepFrequency="5" Value="100" ValueChanged="AnnotOpacitySlider_ValueChanged" />
+                                    </StackPanel>
+
+                                    <!-- Eraser Options (Stroke vs Brush area) -->
+                                    <StackPanel x:Name="EraserOptionsPanel" Visibility="Collapsed" Spacing="8">
+                                        <TextBlock Text="Eraser mode" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <Grid ColumnSpacing="6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <ToggleButton x:Name="EraserStrokeModeBtn" Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,5" FontSize="11.5" Content="Per stroke" IsChecked="True" Click="EraserModeBtn_Click" Tag="Stroke" />
+                                            <ToggleButton x:Name="EraserBrushModeBtn" Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,5" FontSize="11.5" Content="Brush area" Click="EraserModeBtn_Click" Tag="Brush" />
+                                        </Grid>
+                                        <StackPanel x:Name="EraserBrushSizePanel" Visibility="Collapsed" Spacing="2">
+                                            <Grid>
+                                                <TextBlock Text="Brush size" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                <TextBlock x:Name="EraserBrushSizeLabel" Text="18 px" FontSize="11" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                            </Grid>
+                                            <Slider x:Name="EraserBrushSizeSlider" Minimum="6" Maximum="48" StepFrequency="2" Value="18" ValueChanged="EraserBrushSizeSlider_ValueChanged" />
+                                        </StackPanel>
                                     </StackPanel>
 
                                     <!-- Text Size -->
@@ -1664,42 +1707,9 @@
                                 </StackPanel>
                             </Button>
                         </StackPanel>
-
-                        <TextBlock Text="Properties" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="0,8,0,2" />
-                        <Grid RowSpacing="6" ColumnSpacing="8">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="64" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-
-                            <TextBlock Grid.Row="0" Grid.Column="0" Text="File" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            <TextBlock x:Name="InfoFileName" Grid.Row="0" Grid.Column="1" FontSize="12" TextTrimming="CharacterEllipsis" />
-
-                            <TextBlock Grid.Row="1" Grid.Column="0" Text="Path" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Top" />
-                            <TextBlock x:Name="InfoFilePath" Grid.Row="1" Grid.Column="1" FontSize="11.5" TextWrapping="Wrap" IsTextSelectionEnabled="True" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-
-                            <TextBlock Grid.Row="2" Grid.Column="0" Text="Pages" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            <TextBlock x:Name="InfoPages" Grid.Row="2" Grid.Column="1" FontSize="12" />
-
-                            <TextBlock Grid.Row="3" Grid.Column="0" Text="Size" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            <TextBlock x:Name="InfoSize" Grid.Row="3" Grid.Column="1" FontSize="12" />
-
-                            <TextBlock Grid.Row="4" Grid.Column="0" Text="Author" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            <TextBlock x:Name="InfoAuthor" Grid.Row="4" Grid.Column="1" FontSize="12" TextTrimming="CharacterEllipsis" />
-
-                            <TextBlock Grid.Row="5" Grid.Column="0" Text="Notes" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            <TextBlock x:Name="InfoAnnotCount" Grid.Row="5" Grid.Column="1" FontSize="12" />
-                        </Grid>
-                    </StackPanel>
-                </ScrollViewer>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
             </Border>
         </Grid>
     </Grid>

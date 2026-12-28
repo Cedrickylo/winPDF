@@ -29,7 +29,7 @@ public sealed partial class DocumentTabView : UserControl
     private bool _pendingFocusFormOnLoad;
     private bool _syncingSelection;
     private bool _syncingControls;
-    private double _leftPaneWidth = 244.0;
+    private double _leftPaneWidth = Math.Clamp(AppSettingsStore.Current.NavigationPaneWidth, 180.0, 520.0);
     private PdfPrintService? _printService;
     private bool _isFullScreenChrome;
     private bool _appliedInitialZoom;
@@ -62,6 +62,17 @@ public sealed partial class DocumentTabView : UserControl
     }
 
     public DocumentTabViewModel? ViewModel => _vm;
+    public double NavigationPaneWidth => _leftPaneWidth;
+
+    public void PersistNavigationPaneWidth()
+    {
+        var clamped = Math.Clamp(_leftPaneWidth, 180.0, 520.0);
+        if (Math.Abs(AppSettingsStore.Current.NavigationPaneWidth - clamped) >= 0.5)
+        {
+            AppSettingsStore.Current.NavigationPaneWidth = clamped;
+            AppSettingsStore.Save();
+        }
+    }
 
     public event Action<DocumentTabViewModel>? SaveRequested;
     public event Action<DocumentTabViewModel>? SaveAsRequested;
@@ -333,7 +344,6 @@ public sealed partial class DocumentTabView : UserControl
         _vm.Annotations.CollectionChanged += (_, _) => UpdateAnnotationsEmptyState();
         _vm.SearchMatches.CollectionChanged += (_, _) => UpdateSearchUi();
 
-        UpdateDocumentInfoText();
         PageCountText.Text = $"/ {_vm.PageCount}";
         PageNumberBox.Text = _vm.CurrentPageNumber.ToString();
         ZoomInputBox.Text = _vm.ZoomPercentText;
@@ -606,19 +616,6 @@ public sealed partial class DocumentTabView : UserControl
         }
     }
 
-    private void UpdateDocumentInfoText()
-    {
-        if (_vm is null) return;
-        InfoFileName.Text = _vm.DisplayTitle;
-        var pathDisplay = _vm.IsUnsavedDraft ? "Unsaved draft" : _vm.ActiveFilePath;
-        InfoFilePath.Text = pathDisplay;
-        ToolTipService.SetToolTip(InfoFilePath, pathDisplay);
-        InfoPages.Text = _vm.PageCount.ToString();
-        InfoSize.Text = _vm.FileSizeDisplay;
-        InfoAuthor.Text = _vm.Session.Info.Author ?? "—";
-        InfoAnnotCount.Text = _vm.Annotations.Count.ToString();
-    }
-
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (_vm is null) return;
@@ -631,7 +628,6 @@ public sealed partial class DocumentTabView : UserControl
             case nameof(DocumentTabViewModel.SavedFilePath):
             case nameof(DocumentTabViewModel.FileSizeDisplay):
             case nameof(DocumentTabViewModel.PageCount):
-                UpdateDocumentInfoText();
                 PageCountText.Text = $"/ {_vm.PageCount}";
                 break;
             case nameof(DocumentTabViewModel.CurrentPageNumber):
@@ -662,6 +658,8 @@ public sealed partial class DocumentTabView : UserControl
                 SyncAnnotationToolUi();
                 break;
             case nameof(DocumentTabViewModel.ActiveAnnotationTool):
+            case nameof(DocumentTabViewModel.ActiveEraserMode):
+            case nameof(DocumentTabViewModel.ActiveEraserBrushSize):
             case nameof(DocumentTabViewModel.ActiveAnnotationColorArgb):
             case nameof(DocumentTabViewModel.ActiveFontSize):
             case nameof(DocumentTabViewModel.SelectedAnnotation):
@@ -854,7 +852,6 @@ public sealed partial class DocumentTabView : UserControl
     private void UpdateAnnotationsEmptyState()
     {
         var count = _vm?.Annotations.Count ?? 0;
-        InfoAnnotCount.Text = count.ToString();
         NoAnnotationsText.Visibility = count == 0 ? Visibility.Visible : Visibility.Collapsed;
         AnnotationsList.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -865,6 +862,7 @@ public sealed partial class DocumentTabView : UserControl
         SearchStatusText.Text = _vm.SearchStatusText;
         var hasMatches = _vm.SearchMatches.Count > 0;
         SearchResultsSection.Visibility = hasMatches ? Visibility.Visible : Visibility.Collapsed;
+        InspectorCardsScroll.Visibility = hasMatches ? Visibility.Collapsed : Visibility.Visible;
         SearchResultsHeader.Text = $"Search results ({_vm.SearchMatches.Count})";
 
         if (hasMatches && _vm.ActiveSearchMatchIndex >= 0 && _vm.ActiveSearchMatchIndex < _vm.SearchMatches.Count)
@@ -1211,9 +1209,9 @@ public sealed partial class DocumentTabView : UserControl
 
         (ModeContextTitle.Text, ModeContextDescription.Text) = mode switch
         {
-            AppWorkspaceMode.Read => ("Read mode", "Pinch or Ctrl+Scroll to zoom, drag to pan, Ctrl+F to search."),
-            AppWorkspaceMode.Convert => ("Convert & OCR", "Convert offline to Word, Excel, PowerPoint, images or text, run Windows OCR, or import Office/image files to PDF."),
-            AppWorkspaceMode.Organize => ("Organize pages", "Drag thumbnails to reorder, multi-select to rotate/delete/extract, or merge, split, crop, resize & compress."),
+            AppWorkspaceMode.Read => ("Read mode", "Ctrl+Scroll to zoom. Ctrl+F to search."),
+            AppWorkspaceMode.Convert => ("Convert & OCR", "Export PDF or run offline OCR."),
+            AppWorkspaceMode.Organize => ("Organize pages", "Drag to reorder. Select to edit."),
             _ => ("Read mode", string.Empty)
         };
     }
@@ -1304,39 +1302,39 @@ public sealed partial class DocumentTabView : UserControl
         if (_vm?.SelectedAnnotation is { } sel)
         {
             return sel.Kind is AnnotationToolKind.Highlight or AnnotationToolKind.Underline or AnnotationToolKind.Strikethrough
-                ? "Change color or opacity below, or press Delete to remove."
-                : "Drag to move, drag corners to resize, edit properties below, or press Delete.";
+                ? "Adjust color or opacity below."
+                : "Drag to move or resize. Press Delete to remove.";
         }
 
         return (_vm?.ActiveAnnotationTool ?? AnnotationToolKind.None) switch
         {
-            AnnotationToolKind.Highlight => "Drag across PDF text to highlight. Applies strictly to text.",
-            AnnotationToolKind.Underline => "Drag across PDF text to underline. Applies strictly to text.",
-            AnnotationToolKind.Strikethrough => "Drag across PDF text to strike through. Applies strictly to text.",
-            AnnotationToolKind.AreaHighlight => "Drag a rectangle anywhere on the page to highlight a region.",
-            AnnotationToolKind.Ink => "Draw freehand with mouse, touch, or pen.",
-            AnnotationToolKind.Eraser => "Click or drag over annotations to erase.",
-            AnnotationToolKind.TextBox => "Click a page to place a framed text box callout.",
-            AnnotationToolKind.StickyNote => "Click a page to pin a sticky note comment.",
-            AnnotationToolKind.Stamp => $"Click a page to stamp \"{_vm?.PendingStampText}\".",
-            AnnotationToolKind.Rectangle => "Drag on a page to draw a rectangle.",
-            AnnotationToolKind.Ellipse => "Drag on a page to draw an oval.",
-            AnnotationToolKind.Line => "Drag on a page to draw a straight line.",
-            AnnotationToolKind.Arrow => "Drag on a page to draw an arrow.",
-            AnnotationToolKind.AddText => "Click anywhere on a page to insert text directly.",
-            AnnotationToolKind.Image => "Click or drag on a page to place the selected image.",
-            AnnotationToolKind.Link => "Drag a region to create a clickable web or page link.",
-            AnnotationToolKind.FormMark => $"Click on a form field to stamp {GetFormMarkName(_vm?.PendingFormMarkSymbol).ToLowerInvariant()}.",
-            AnnotationToolKind.Redact => "Drag over sensitive content to permanently redact in solid black.",
+            AnnotationToolKind.Highlight => "Drag across text to highlight.",
+            AnnotationToolKind.Underline => "Drag across text to underline.",
+            AnnotationToolKind.Strikethrough => "Drag across text to strike through.",
+            AnnotationToolKind.AreaHighlight => "Drag a rectangle to highlight.",
+            AnnotationToolKind.Ink => "Draw freehand on any page.",
+            AnnotationToolKind.Eraser => _vm?.ActiveEraserMode == EraserMode.Brush
+                ? "Drag to erase within brush area."
+                : "Click or drag to delete strokes.",
+            AnnotationToolKind.TextBox => "Click a page to add a text box.",
+            AnnotationToolKind.StickyNote => "Click a page to add a note.",
+            AnnotationToolKind.Stamp => $"Click a page to place \"{_vm?.PendingStampText}\".",
+            AnnotationToolKind.Rectangle => "Drag to draw a rectangle.",
+            AnnotationToolKind.Ellipse => "Drag to draw an oval.",
+            AnnotationToolKind.Line => "Drag to draw a line.",
+            AnnotationToolKind.Arrow => "Drag to draw an arrow.",
+            AnnotationToolKind.AddText => "Click a page to insert text.",
+            AnnotationToolKind.Image => "Click or drag to place image.",
+            AnnotationToolKind.Link => "Drag a region to add a link.",
+            AnnotationToolKind.FormMark => $"Click a field to place {GetFormMarkName(_vm?.PendingFormMarkSymbol).ToLowerInvariant()}.",
+            AnnotationToolKind.Redact => "Drag over content to redact.",
             AnnotationToolKind.Signature => _vm?.PendingSignature is not null
-                ? $"Click anywhere on a page to place \"{_vm.PendingSignature.Name}\"."
-                : "Draw or choose a signature, then click a page to place it.",
-            AnnotationToolKind.FileAttachment => _vm?.PendingPinAttachmentNames.Length > 0
-                ? $"Click anywhere on a page to place the paperclip pin for {(_vm.PendingPinAttachmentNames.Length == 1 ? $"\"{_vm.PendingPinAttachmentNames[0]}\"" : $"{_vm.PendingPinAttachmentNames.Length} attached files")}."
-                : "Click anywhere on a page to place a paperclip icon for your attachment.",
+                ? $"Click a page to place \"{_vm.PendingSignature.Name}\"."
+                : "Choose a signature, then click a page.",
+            AnnotationToolKind.FileAttachment => "Click a page to pin attachment.",
             _ => _vm?.ActiveMode == AppWorkspaceMode.Edit
-                ? "Click any added element to move or resize it, or pick a tool above to add text, images, fill marks, links, or signatures."
-                : "Click any added element to select, move, or resize it, or pick a markup, ink, shape, or stamp tool above."
+                ? "Select an element or pick an edit tool."
+                : "Select an element or pick a markup tool."
         };
     }
 
@@ -1433,12 +1431,23 @@ public sealed partial class DocumentTabView : UserControl
                 or AnnotationToolKind.TextBox or AnnotationToolKind.AddText;
             var hasFontSize = effectiveKind is AnnotationToolKind.AddText or AnnotationToolKind.TextBox or AnnotationToolKind.Link;
             var hasSignature = t == AnnotationToolKind.Signature || sel?.Kind == AnnotationToolKind.Signature || (_vm.ActiveMode == AppWorkspaceMode.Edit && t == AnnotationToolKind.None && sel is null);
+            var isEraser = t == AnnotationToolKind.Eraser && sel is null;
 
             ColorOptionsPanel.Visibility = hasColor ? Visibility.Visible : Visibility.Collapsed;
             StrokeOptionsPanel.Visibility = hasStroke ? Visibility.Visible : Visibility.Collapsed;
             OpacityOptionsPanel.Visibility = hasOpacity ? Visibility.Visible : Visibility.Collapsed;
             FontSizeOptionsPanel.Visibility = hasFontSize ? Visibility.Visible : Visibility.Collapsed;
             SignatureOptionsPanel.Visibility = hasSignature ? Visibility.Visible : Visibility.Collapsed;
+            EraserOptionsPanel.Visibility = isEraser ? Visibility.Visible : Visibility.Collapsed;
+            if (isEraser)
+            {
+                var isBrush = _vm.ActiveEraserMode == EraserMode.Brush;
+                EraserStrokeModeBtn.IsChecked = !isBrush;
+                EraserBrushModeBtn.IsChecked = isBrush;
+                EraserBrushSizePanel.Visibility = isBrush ? Visibility.Visible : Visibility.Collapsed;
+                EraserBrushSizeSlider.Value = Math.Clamp(_vm.ActiveEraserBrushSize, 6, 48);
+                EraserBrushSizeLabel.Text = $"{Math.Round(EraserBrushSizeSlider.Value)} px";
+            }
 
             // Sync sliders to current VM / selected element
             AnnotStrokeSlider.Value = Math.Clamp(_vm.ActiveStrokeWidth, 1, 14);
@@ -2627,6 +2636,20 @@ public sealed partial class DocumentTabView : UserControl
         if (FontSizeLabel is not null) FontSizeLabel.Text = $"{Math.Round(e.NewValue)} pt";
         if (_syncingControls || _vm is null) return;
         _vm.UpdateSelectedAnnotationFontSize(e.NewValue);
+    }
+
+    private void EraserModeBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null || sender is not ToggleButton btn || btn.Tag is not string tag) return;
+        _vm.ActiveEraserMode = tag == "Brush" ? EraserMode.Brush : EraserMode.Stroke;
+        SyncAnnotationToolUi();
+    }
+
+    private void EraserBrushSizeSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (EraserBrushSizeLabel is not null) EraserBrushSizeLabel.Text = $"{Math.Round(e.NewValue)} px";
+        if (_syncingControls || _vm is null) return;
+        _vm.ActiveEraserBrushSize = e.NewValue;
     }
 
     private void SigWidthSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)

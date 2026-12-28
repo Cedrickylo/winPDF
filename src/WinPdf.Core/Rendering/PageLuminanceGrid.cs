@@ -161,6 +161,64 @@ public sealed class PageLuminanceGrid
         return (Math.Max(0.0, SanitizeOffset(nextH)), Math.Max(0.0, SanitizeOffset(nextV)), nextZoom);
     }
 
+    /// <summary>
+    /// Computes safe, clamped scroll offsets that keep the content point under <paramref name="anchorX"/>/<paramref name="anchorY"/>
+    /// anchored when zooming from <paramref name="currentZoom"/> to <paramref name="targetZoom"/>.
+    /// Assumes native ScrollViewer centering (no artificial MinWidth/MinHeight on the zoomed content host):
+    /// when scaled content is narrower than the viewport it sits centered at offset 0.
+    /// </summary>
+    public static (double HorizontalOffset, double VerticalOffset, float ClampedZoom) ComputeZoomAnchor(
+        double currentHorizontalOffset,
+        double currentVerticalOffset,
+        float currentZoom,
+        float targetZoom,
+        double viewportWidth,
+        double viewportHeight,
+        double pagesWidth,
+        double pagesHeight,
+        double anchorX,
+        double anchorY,
+        bool isHorizontallyCentered,
+        bool isVerticallyCentered = false,
+        float minZoom = 0.25f,
+        float maxZoom = 5.0f)
+    {
+        var safeOldZoom = (float.IsNaN(currentZoom) || float.IsInfinity(currentZoom) || currentZoom <= 0f)
+            ? 1.0f
+            : currentZoom;
+        var safeTarget = (float.IsNaN(targetZoom) || float.IsInfinity(targetZoom))
+            ? safeOldZoom
+            : targetZoom;
+        var nextZoom = Math.Clamp(safeTarget, minZoom, maxZoom);
+
+        var safeVw = Math.Max(0.0, SanitizeOffset(viewportWidth));
+        var safeVh = Math.Max(0.0, SanitizeOffset(viewportHeight));
+        var safePagesW = Math.Max(0.0, SanitizeOffset(pagesWidth));
+        var safePagesH = Math.Max(0.0, SanitizeOffset(pagesHeight));
+        var safeAnchorX = SanitizeOffset(anchorX);
+        var safeAnchorY = SanitizeOffset(anchorY);
+
+        var oldScaledW = safePagesW * safeOldZoom;
+        var newScaledW = safePagesW * nextZoom;
+        var oldContentX = isHorizontallyCentered && oldScaledW <= safeVw
+            ? safePagesW * 0.5 + (safeAnchorX - safeVw * 0.5) / safeOldZoom
+            : (SanitizeOffset(currentHorizontalOffset) + safeAnchorX) / safeOldZoom;
+        var nextH = isHorizontallyCentered && newScaledW <= safeVw
+            ? 0.0
+            : ClampScrollOffset(oldContentX * nextZoom - safeAnchorX, newScaledW - safeVw);
+
+        var oldScaledH = safePagesH * safeOldZoom;
+        var newScaledH = safePagesH * nextZoom;
+        var oldContentY = isVerticallyCentered && oldScaledH <= safeVh
+            ? safePagesH * 0.5 + (safeAnchorY - safeVh * 0.5) / safeOldZoom
+            : (SanitizeOffset(currentVerticalOffset) + safeAnchorY) / safeOldZoom;
+        var nextV = isVerticallyCentered && newScaledH <= safeVh
+            ? 0.0
+            : ClampScrollOffset(oldContentY * nextZoom - safeAnchorY, newScaledH - safeVh);
+
+        return (nextH, nextV, nextZoom);
+    }
+
     public static double ClampScrollOffset(double value, double scrollableExtent)
     {
         var max = Math.Max(0.0, SanitizeOffset(scrollableExtent));

@@ -22,9 +22,9 @@ public static partial class PowerEfficiencyService
     private const int ProcessPowerThrottlingInfoClass = 4;
     private const uint PROCESS_POWER_THROTTLING_CURRENT_VERSION = 1;
     private const uint PROCESS_POWER_THROTTLING_EXECUTION_SPEED = 0x1;
+    private const uint PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION = 0x4;
 
     private const uint NORMAL_PRIORITY_CLASS = 0x00000020;
-    private const uint BELOW_NORMAL_PRIORITY_CLASS = 0x00004000;
     private const uint IDLE_PRIORITY_CLASS = 0x00000040;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -45,7 +45,18 @@ public static partial class PowerEfficiencyService
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetProcessInformation(
+        IntPtr hProcess,
+        int processInformationClass,
+        out PROCESS_POWER_THROTTLING_STATE processInformation,
+        int processInformationSize);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool SetPriorityClass(IntPtr hProcess, uint dwPriorityClass);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    private static partial uint GetPriorityClass(IntPtr hProcess);
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -69,6 +80,7 @@ public static partial class PowerEfficiencyService
     private static TimeSpan _lastCpuTotal = TimeSpan.Zero;
     private static int _highCpuStreak;
     private static int _lowPressureStreak;
+    private static bool _appAppliedEco;
     private static string _currentReason = string.Empty;
 
     public static AppPowerMode CurrentMode { get; private set; } = AppPowerMode.Normal;
@@ -260,6 +272,7 @@ public static partial class PowerEfficiencyService
                 _lowPressureStreak = 0;
         }
 
+        var externalWindowsEco = IsExternalWindowsEfficiencyModeActive();
         AppPowerMode targetMode = AppPowerMode.Normal;
         string reason = string.Empty;
 
@@ -267,6 +280,11 @@ public static partial class PowerEfficiencyService
         {
             targetMode = AppPowerMode.Suspended;
             reason = "Window minimized";
+        }
+        else if (externalWindowsEco)
+        {
+            targetMode = AppPowerMode.Efficiency;
+            reason = "Windows Efficiency Mode";
         }
         else if (settings.EfficiencyMode == EfficiencyModePreference.AlwaysOn)
         {
@@ -305,19 +323,44 @@ public static partial class PowerEfficiencyService
 
         if (targetMode != CurrentMode || (!string.IsNullOrEmpty(reason) && reason != _currentReason))
         {
-            TransitionTo(targetMode, reason);
+            TransitionTo(targetMode, reason, isExternalWindowsEco: externalWindowsEco);
         }
 
         MonitorTick?.Invoke();
     }
 
-    private static void TransitionTo(AppPowerMode newMode, string reason)
+    private static bool IsExternalWindowsEfficiencyModeActive()
+    {
+        if (_appAppliedEco) return false;
+        try
+        {
+            var proc = GetCurrentProcess();
+            var hasEcoThrottling = GetProcessInformation(
+                proc,
+                ProcessPowerThrottlingInfoClass,
+                out var state,
+                Marshal.SizeOf<PROCESS_POWER_THROTTLING_STATE>()) &&
+                (state.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED) != 0;
+
+            var isIdlePriority = GetPriorityClass(proc) == IDLE_PRIORITY_CLASS;
+            return hasEcoThrottling || isIdlePriority;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void TransitionTo(AppPowerMode newMode, string reason, bool isExternalWindowsEco)
     {
         var previous = CurrentMode;
         CurrentMode = newMode;
         _currentReason = reason;
 
-        ApplyOsPowerState(newMode, trimWorkingSet: newMode == AppPowerMode.Suspended || (newMode == AppPowerMode.Efficiency && previous == AppPowerMode.Normal));
+        ApplyOsPowerState(
+            newMode,
+            trimWorkingSet: newMode == AppPowerMode.Suspended || (newMode == AppPowerMode.Efficiency && previous == AppPowerMode.Normal),
+            isExternalWindowsEco: isExternalWindowsEco);
         ModeChanged?.Invoke(newMode, reason);
     }
 
@@ -330,38 +373,79 @@ public static partial class PowerEfficiencyService
         catch { }
     }
 
-    private static void ApplyOsPowerState(AppPowerMode mode, bool trimWorkingSet)
+    private static void ApplyOsPowerState(AppPowerMode mode, bool trimWorkingSet, bool isExternalWindowsEco)
     {
         var proc = GetCurrentProcess();
-        var enableEco = mode != AppPowerMode.Normal;
 
-        try
+        if (!isExternalWindowsEco)
         {
-            var throttling = new PROCESS_POWER_THROTTLING_STATE
-            {
-                Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-                ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-                StateMask = enableEco ? PROCESS_POWER_THROTTLING_EXECUTION_SPEED : 0
-            };
-            SetProcessInformation(
-                proc,
-                ProcessPowerThrottlingInfoClass,
-                ref throttling,
-                Marshal.SizeOf<PROCESS_POWER_THROTTLING_STATE>());
-        }
-        catch { }
+            var enableEco = mode != AppPowerMode.Normal;
 
-        try
-        {
-            var priority = mode switch
+            if (enableEco)
             {
-                AppPowerMode.Suspended => IDLE_PRIORITY_CLASS,
-                AppPowerMode.Efficiency => BELOW_NORMAL_PRIORITY_CLASS,
-                _ => NORMAL_PRIORITY_CLASS
-            };
-            SetPriorityClass(proc, priority);
+                try
+                {
+                    var flags = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+                    var throttling = new PROCESS_POWER_THROTTLING_STATE
+                    {
+                        Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                        ControlMask = flags,
+                        StateMask = flags
+                    };
+                    if (!SetProcessInformation(
+                        proc,
+                        ProcessPowerThrottlingInfoClass,
+                        ref throttling,
+                        Marshal.SizeOf<PROCESS_POWER_THROTTLING_STATE>()))
+                    {
+                        throttling.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+                        throttling.StateMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+                        SetProcessInformation(
+                            proc,
+                            ProcessPowerThrottlingInfoClass,
+                            ref throttling,
+                            Marshal.SizeOf<PROCESS_POWER_THROTTLING_STATE>());
+                    }
+                }
+                catch { }
+
+                try
+                {
+                    // Windows 11 Efficiency Mode requires both EcoQoS throttling and IDLE_PRIORITY_CLASS.
+                    SetPriorityClass(proc, IDLE_PRIORITY_CLASS);
+                }
+                catch { }
+
+                _appAppliedEco = true;
+            }
+            else if (_appAppliedEco)
+            {
+                try
+                {
+                    // Reset ControlMask=0, StateMask=0 to let Windows manage EcoQoS (never opt out of Windows Efficiency Mode).
+                    var throttling = new PROCESS_POWER_THROTTLING_STATE
+                    {
+                        Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                        ControlMask = 0,
+                        StateMask = 0
+                    };
+                    SetProcessInformation(
+                        proc,
+                        ProcessPowerThrottlingInfoClass,
+                        ref throttling,
+                        Marshal.SizeOf<PROCESS_POWER_THROTTLING_STATE>());
+                }
+                catch { }
+
+                try
+                {
+                    SetPriorityClass(proc, NORMAL_PRIORITY_CLASS);
+                }
+                catch { }
+
+                _appAppliedEco = false;
+            }
         }
-        catch { }
 
         if (trimWorkingSet)
         {

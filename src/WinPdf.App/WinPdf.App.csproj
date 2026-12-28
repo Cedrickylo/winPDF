@@ -27,5 +27,6 @@
   <ItemGroup>
     <Manifest Include="$(ApplicationManifest)" />
     <Content Include="Assets\winpdf.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\winpdf-256.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

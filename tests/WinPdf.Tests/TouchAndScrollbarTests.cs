@@ -82,6 +82,91 @@ public sealed class TouchAndScrollbarTests
     }
 
     [Fact]
+    public void ZoomAnchor_KeepsCenteredPagesCenteredAcrossZoomInAndOut()
+    {
+        // Viewport 1000x800, unscaled page host 600x2000 centered horizontally.
+        // At 1.0x the host spans 1000px (H = 0). Zooming in to 2.0x makes content 1200px wide -> centered H = 100.
+        var (hIn, _, zIn) = PageLuminanceGrid.ComputeZoomAnchor(
+            currentHorizontalOffset: 0,
+            currentVerticalOffset: 0,
+            currentZoom: 1.0f,
+            targetZoom: 2.0f,
+            viewportWidth: 1000,
+            viewportHeight: 800,
+            pagesWidth: 600,
+            pagesHeight: 2000,
+            anchorX: 500,
+            anchorY: 400,
+            isHorizontallyCentered: true);
+        Assert.Equal(2.0f, zIn, 3);
+        Assert.Equal(100.0, hIn, 3);
+
+        // Zooming back out from 2.0x (H = 100) to 1.0x returns H = 0 (centered).
+        var (hOut, _, zOut) = PageLuminanceGrid.ComputeZoomAnchor(
+            currentHorizontalOffset: hIn,
+            currentVerticalOffset: 0,
+            currentZoom: 2.0f,
+            targetZoom: 1.0f,
+            viewportWidth: 1000,
+            viewportHeight: 800,
+            pagesWidth: 600,
+            pagesHeight: 2000,
+            anchorX: 500,
+            anchorY: 400,
+            isHorizontallyCentered: true);
+        Assert.Equal(1.0f, zOut, 3);
+        Assert.Equal(0.0, hOut, 3);
+
+        // Zooming further out to 0.5x keeps H = 0.
+        var (hFarOut, _, zFarOut) = PageLuminanceGrid.ComputeZoomAnchor(
+            currentHorizontalOffset: 0,
+            currentVerticalOffset: 0,
+            currentZoom: 1.0f,
+            targetZoom: 0.5f,
+            viewportWidth: 1000,
+            viewportHeight: 800,
+            pagesWidth: 600,
+            pagesHeight: 2000,
+            anchorX: 500,
+            anchorY: 400,
+            isHorizontallyCentered: true);
+        Assert.Equal(0.5f, zFarOut, 3);
+        Assert.Equal(0.0, hFarOut, 3);
+
+        // Pointer-anchored zoom (cursor at X=700, right of center) keeps that page point under X=700.
+        // At 1.0x centered in 1000px, pageX = 300 + (700 - 500) = 500. At 2.0x, contentX*2 - 700 = 300 -> clamped to max scroll 200.
+        var (hPtr, _, zPtr) = PageLuminanceGrid.ComputeZoomAnchor(
+            currentHorizontalOffset: 0,
+            currentVerticalOffset: 0,
+            currentZoom: 1.0f,
+            targetZoom: 2.0f,
+            viewportWidth: 1000,
+            viewportHeight: 800,
+            pagesWidth: 600,
+            pagesHeight: 2000,
+            anchorX: 700,
+            anchorY: 400,
+            isHorizontallyCentered: true);
+        Assert.Equal(2.0f, zPtr, 3);
+        Assert.Equal(200.0, hPtr, 3);
+
+        // Cursor slightly right of center (X=520) at 1.0x -> pageX = 320 -> at 2.0x, H = 320*2 - 520 = 120 (within [0, 200]).
+        var (hPtrMid, _, _) = PageLuminanceGrid.ComputeZoomAnchor(
+            currentHorizontalOffset: 0,
+            currentVerticalOffset: 0,
+            currentZoom: 1.0f,
+            targetZoom: 2.0f,
+            viewportWidth: 1000,
+            viewportHeight: 800,
+            pagesWidth: 600,
+            pagesHeight: 2000,
+            anchorX: 520,
+            anchorY: 400,
+            isHorizontallyCentered: true);
+        Assert.Equal(120.0, hPtrMid, 3);
+    }
+
+    [Fact]
     public void BoundedPdfBitmapSize_CapsTotalMegapixels()
     {
         var (w, h) = DisplayScaleMath.ComputeBoundedPdfBitmapSize(

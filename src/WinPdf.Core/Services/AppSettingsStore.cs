@@ -64,6 +64,19 @@ public sealed class AppSettings
     public int BackgroundTabSleepSeconds { get; set; } = 60;
     public int MemoryPressureThresholdMb { get; set; } = 512;
     public bool SuspendWhenMinimized { get; set; } = true;
+
+    // Navigation & Reading
+    public double NavigationPaneWidth { get; set; } = 244.0;
+    public bool DefaultNavPaneOpen { get; set; } = true;
+    public bool DefaultHideAnnotations { get; set; } = false;
+    public bool DefaultHighlightFormFields { get; set; } = true;
+    public float WheelZoomStep { get; set; } = 0.15f;
+
+    // Annotations & Editing
+    public int DefaultEraserMode { get; set; } = 0; // 0 = Stroke, 1 = Brush
+    public double DefaultEraserBrushSize { get; set; } = 18.0;
+    public string DefaultAnnotationAuthor { get; set; } = Environment.UserName;
+    public double DefaultFontSize { get; set; } = 13.0;
 }
 
 [JsonSerializable(typeof(AppSettings))]

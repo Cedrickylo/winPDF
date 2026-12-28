@@ -4,7 +4,7 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
-    <Grid x:Name="RootGrid" Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}">
+    <Grid x:Name="RootGrid" Background="Transparent">
         <!-- Standard Paged Canvas (Single / Double / Cover, Vertical or Horizontal scroll) -->
         <ScrollViewer
             x:Name="ViewportScroll"
@@ -19,18 +19,23 @@
             IsVerticalRailEnabled="False"
             ViewChanged="ViewportScroll_ViewChanged"
             SizeChanged="ViewportScroll_SizeChanged"
-            PointerWheelChanged="ViewportScroll_PointerWheelChanged"
             PointerPressed="ViewportScroll_PointerPressed"
             PointerMoved="ViewportScroll_PointerMoved"
             PointerReleased="ViewportScroll_PointerReleased"
             PointerCanceled="ViewportScroll_PointerReleased">
-            <StackPanel
-                x:Name="PagesHost"
-                Orientation="Vertical"
+            <Grid
+                x:Name="ViewportContentHost"
+                Background="Transparent"
                 HorizontalAlignment="Center"
-                VerticalAlignment="Center"
-                Padding="24,18,24,32"
-                Spacing="14" />
+                VerticalAlignment="Top">
+                <StackPanel
+                    x:Name="PagesHost"
+                    Orientation="Vertical"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Top"
+                    Padding="24,18,24,32"
+                    Spacing="14" />
+            </Grid>
         </ScrollViewer>
 
         <!-- Reflow Reading View (clean responsive text flow) -->

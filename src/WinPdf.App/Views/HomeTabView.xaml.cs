@@ -144,7 +144,8 @@ public sealed partial class HomeTabView : UserControl
         var compactHero = w < 580.0;
 
         var padX = compactHero ? 16.0 : 28.0;
-        HomeScroll.Padding = compactHero ? new Thickness(16, 20, 16, 32) : new Thickness(28, 32, 28, 44);
+        HomeScroll.Padding = new Thickness(0);
+        HomeContainerGrid.Margin = compactHero ? new Thickness(16, 20, 16, 32) : new Thickness(28, 32, 28, 44);
         HomeContainerGrid.Width = Math.Clamp(w - padX * 2, 280.0, 920.0);
         HeroEmblemGrid.Visibility = compactHero ? Visibility.Collapsed : Visibility.Visible;
 
