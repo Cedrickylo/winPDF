@@ -328,6 +328,14 @@ public sealed partial class PdfViewportControl : UserControl
         RootGrid.AddHandler(UIElement.PointerCanceledEvent, new PointerEventHandler(RootGrid_PointerReleased_MultiTouch), true);
         RootGrid.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(RootGrid_PointerReleased_MultiTouch), true);
 
+        // Prevent focus restoration (e.g. closing text-selection or page context menus) from
+        // auto-scrolling ViewportScroll to the top of a page; keep BringIntoView working for form fields.
+        ViewportContentHost.BringIntoViewRequested += (_, args) =>
+        {
+            if (!IsInsideInteractiveFormControl(args.OriginalSource as DependencyObject, ViewportContentHost))
+                args.Handled = true;
+        };
+
         // Intercept wheel events on ViewportContentHost AND ViewportScroll's template root (inside ScrollViewer)
         // BEFORE ScrollViewer's built-in OnPointerWheelChanged class handler runs, so Ctrl+Wheel zoom and
         // Shift+Wheel horizontal scroll work identically over pages, empty margins (e.g. at 25% zoom),
@@ -5546,7 +5554,30 @@ public sealed partial class PdfViewportControl : UserControl
         {
             if (_viewModel is null || !HasTextSelection || _textSelectPageIndex != pageIndex || _textSelectSlot is not null)
                 return;
-            TextSelectionContextMenuRequested?.Invoke(pageIndex, slot.Grid, menuPos, placement, exclusionRect);
+
+            // Anchor the flyout on RootGrid (outside ViewportScroll) so opening/closing the menu
+            // never restores focus to slot.Grid inside ViewportScroll and scrolls to the top of the page.
+            UIElement target = RootGrid;
+            var targetPos = menuPos;
+            var targetExclusion = exclusionRect;
+            try
+            {
+                var toRoot = slot.Grid.TransformToVisual(RootGrid);
+                targetPos = toRoot.TransformPoint(menuPos);
+                var exclTl = toRoot.TransformPoint(new Point(exclusionRect.X, exclusionRect.Y));
+                var exclBr = toRoot.TransformPoint(new Point(exclusionRect.X + exclusionRect.Width, exclusionRect.Y + exclusionRect.Height));
+                targetExclusion = new Rect(
+                    Math.Min(exclTl.X, exclBr.X),
+                    Math.Min(exclTl.Y, exclBr.Y),
+                    Math.Max(4.0, Math.Abs(exclBr.X - exclTl.X)),
+                    Math.Max(4.0, Math.Abs(exclBr.Y - exclTl.Y)));
+            }
+            catch
+            {
+                target = slot.Grid;
+            }
+
+            TextSelectionContextMenuRequested?.Invoke(pageIndex, target, targetPos, placement, targetExclusion);
         });
     }
 

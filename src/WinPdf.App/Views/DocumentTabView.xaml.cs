@@ -2719,11 +2719,14 @@ public sealed partial class DocumentTabView : UserControl
 
     private void PageNumberBox_GotFocus(object sender, RoutedEventArgs e) => PageNumberBox.SelectAll();
 
-    private void CommitPageNumber()
+    private void CommitPageNumber(bool forceNavigate = true)
     {
         if (_vm is null) return;
-        if (int.TryParse(PageNumberBox.Text, out var page))
+        if (int.TryParse(PageNumberBox.Text, out var page) &&
+            (forceNavigate || page != _vm.CurrentPageNumber))
+        {
             _vm.NavigateToPage(page);
+        }
         PageNumberBox.Text = _vm.CurrentPageNumber.ToString();
     }
 
@@ -2731,13 +2734,13 @@ public sealed partial class DocumentTabView : UserControl
     {
         if (e.Key == VirtualKey.Enter)
         {
-            CommitPageNumber();
+            CommitPageNumber(forceNavigate: true);
             Viewport.Focus(FocusState.Programmatic);
             e.Handled = true;
         }
     }
 
-    private void PageNumberBox_LostFocus(object sender, RoutedEventArgs e) => CommitPageNumber();
+    private void PageNumberBox_LostFocus(object sender, RoutedEventArgs e) => CommitPageNumber(forceNavigate: false);
 
     private void ZoomInputBox_GotFocus(object sender, RoutedEventArgs e) => ZoomInputBox.SelectAll();
 
