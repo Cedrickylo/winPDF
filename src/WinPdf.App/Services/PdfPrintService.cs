@@ -343,12 +343,17 @@ public sealed class PdfPrintService : IDisposable
         var pages = ResolveEffectivePages(e.PrintTaskOptions);
         var useGrayscale = IsGrayscaleEffective(e.PrintTaskOptions);
 
+        var allowHighRes = _session.Permissions.CanHighQualityPrint;
         for (var i = 0; i < pages.Count; i++)
         {
             var pageIndex = Math.Clamp(pages[i], 0, Math.Max(0, _session.PageCount - 1));
             var desc = e.PrintTaskOptions.GetPageDescription((uint)(i + 1));
-            var printDpi = desc.DpiX > 0 ? Math.Clamp((double)desc.DpiX, 150.0, 300.0) : 220.0;
-            var printWidthPx = Math.Clamp((int)Math.Round((desc.PageSize.Width / 96.0) * printDpi), 1500, 3200);
+            var printDpi = allowHighRes
+                ? (desc.DpiX > 0 ? Math.Clamp((double)desc.DpiX, 150.0, 300.0) : 220.0)
+                : 150.0;
+            var maxWidthPx = allowHighRes ? 3200 : 1275;
+            var minWidthPx = allowHighRes ? 1500 : 800;
+            var printWidthPx = Math.Clamp((int)Math.Round((desc.PageSize.Width / 96.0) * printDpi), minWidthPx, maxWidthPx);
             var visual = BuildPrintablePageVisual(pageIndex, desc, targetWidthPx: printWidthPx, grayscale: useGrayscale);
             _printPages.Add(visual);
             _printDocument?.AddPage(visual);

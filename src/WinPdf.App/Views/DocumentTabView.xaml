@@ -73,6 +73,21 @@
                         <ComboBoxItem Content="Convert" />
                         <ComboBoxItem Content="Organize" />
                     </ComboBox>
+
+                    <Button
+                        x:Name="SecurityLockBadge"
+                        Visibility="Collapsed"
+                        Height="28"
+                        Padding="7,0"
+                        CornerRadius="4"
+                        Style="{StaticResource SubtleButtonStyle}"
+                        AutomationProperties.Name="PDF security status"
+                        Click="DocumentProperties_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <FontIcon Glyph="&#xE72E;" FontSize="12" Foreground="{ThemeResource SystemFillColorCautionBrush}" />
+                            <TextBlock x:Name="SecurityLockBadgeText" Text="Protected" FontSize="11.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </StackPanel>
+                    </Button>
                 </StackPanel>
 
                 <!-- Center: Page Indicator + Full Zoom Controls + Fit Width / Fit Page + View Mode (hidden in Organize mode) -->
@@ -327,7 +342,7 @@
                                 </MenuFlyoutItem>
                                 <MenuFlyoutSeparator x:Name="OverflowSeparator" Visibility="Collapsed" />
 
-                                <MenuFlyoutItem Text="Save (Ctrl+S)" Click="SavePdf_Click">
+                                <MenuFlyoutItem x:Name="MoreMenuSaveItem" Text="Save (Ctrl+S)" Click="SavePdf_Click">
                                     <MenuFlyoutItem.Icon>
                                         <FontIcon Glyph="&#xE74E;" />
                                     </MenuFlyoutItem.Icon>
@@ -337,7 +352,7 @@
                                         <FontIcon Glyph="&#xE792;" />
                                     </MenuFlyoutItem.Icon>
                                 </MenuFlyoutItem>
-                                <MenuFlyoutItem Text="Flatten annotations &amp; forms..." Click="FlattenPdf_Click">
+                                <MenuFlyoutItem x:Name="MoreMenuFlattenItem" Text="Flatten annotations &amp; forms..." Click="FlattenPdf_Click">
                                     <MenuFlyoutItem.Icon>
                                         <FontIcon Glyph="&#xE81E;" />
                                     </MenuFlyoutItem.Icon>
@@ -614,7 +629,7 @@
                         </ToggleButton>
 
                         <!-- Insert Page Elements (Watermark, Page Numbers, Header & Footer, Attach File) -->
-                        <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Watermark, page numbers, header &amp; footer, attachments">
+                        <Button x:Name="ToolInsertElementsBtn" Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Watermark, page numbers, header &amp; footer, attachments">
                             <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                                 <FontIcon Glyph="&#xE7C3;" FontSize="13" />
                                 <TextBlock x:Name="EditInsertLabel" Text="Insert" FontSize="12" />
@@ -657,14 +672,14 @@
                             </StackPanel>
                             <Button.Flyout>
                                 <MenuFlyout x:Name="ProtectFlyout" Placement="Bottom" ShouldConstrainToRootBounds="False" Opening="GenericMenuFlyout_Opening">
-                                    <MenuFlyoutItem Text="Set password..." Click="SetPassword_Click">
+                                    <MenuFlyoutItem Text="Protect with password &amp; permissions..." Click="SetPassword_Click">
                                         <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE72E;" /></MenuFlyoutItem.Icon>
                                     </MenuFlyoutItem>
-                                    <MenuFlyoutItem Text="Remove password..." Click="RemovePassword_Click">
+                                    <MenuFlyoutItem Text="Remove protection..." Click="RemovePassword_Click">
                                         <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE785;" /></MenuFlyoutItem.Icon>
                                     </MenuFlyoutItem>
                                     <MenuFlyoutSeparator />
-                                    <MenuFlyoutItem Text="Flatten PDF..." Click="FlattenPdf_Click">
+                                    <MenuFlyoutItem x:Name="ProtectMenuFlattenItem" Text="Flatten PDF..." Click="FlattenPdf_Click">
                                         <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE81E;" /></MenuFlyoutItem.Icon>
                                     </MenuFlyoutItem>
                                 </MenuFlyout>
@@ -677,32 +692,32 @@
                         <FontIcon Glyph="&#xE712;" FontSize="13" />
                         <Button.Flyout>
                             <MenuFlyout x:Name="EditOverflowFlyout" Placement="Bottom" ShouldConstrainToRootBounds="False" Opening="GenericMenuFlyout_Opening">
-                                <MenuFlyoutItem Text="Add link" Tag="Link" Click="ShapeMenuItem_Click">
+                                <MenuFlyoutItem x:Name="EditOverflowLinkItem" Text="Add link" Tag="Link" Click="ShapeMenuItem_Click">
                                     <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE71B;" /></MenuFlyoutItem.Icon>
                                 </MenuFlyoutItem>
-                                <MenuFlyoutItem Text="Watermark..." Click="WatermarkDialog_Click">
+                                <MenuFlyoutItem x:Name="EditOverflowWatermarkItem" Text="Watermark..." Click="WatermarkDialog_Click">
                                     <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE790;" /></MenuFlyoutItem.Icon>
                                 </MenuFlyoutItem>
-                                <MenuFlyoutItem Text="Page numbers..." Click="PageNumbersDialog_Click">
+                                <MenuFlyoutItem x:Name="EditOverflowPageNumItem" Text="Page numbers..." Click="PageNumbersDialog_Click">
                                     <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8EF;" /></MenuFlyoutItem.Icon>
                                 </MenuFlyoutItem>
-                                <MenuFlyoutItem Text="Header &amp; footer..." Click="HeaderFooterDialog_Click">
+                                <MenuFlyoutItem x:Name="EditOverflowHeaderFooterItem" Text="Header &amp; footer..." Click="HeaderFooterDialog_Click">
                                     <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8A5;" /></MenuFlyoutItem.Icon>
                                 </MenuFlyoutItem>
                                 <MenuFlyoutItem Text="Attachments..." Click="AttachFile_Click">
                                     <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE723;" /></MenuFlyoutItem.Icon>
                                 </MenuFlyoutItem>
                                 <MenuFlyoutSeparator />
-                                <MenuFlyoutItem Text="Redact area" Tag="Redact" Click="ShapeMenuItem_Click">
+                                <MenuFlyoutItem x:Name="EditOverflowRedactItem" Text="Redact area" Tag="Redact" Click="ShapeMenuItem_Click">
                                     <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8F8;" /></MenuFlyoutItem.Icon>
                                 </MenuFlyoutItem>
-                                <MenuFlyoutItem Text="Set password..." Click="SetPassword_Click">
+                                <MenuFlyoutItem Text="Protect with password &amp; permissions..." Click="SetPassword_Click">
                                     <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE72E;" /></MenuFlyoutItem.Icon>
                                 </MenuFlyoutItem>
-                                <MenuFlyoutItem Text="Remove password..." Click="RemovePassword_Click">
+                                <MenuFlyoutItem Text="Remove protection..." Click="RemovePassword_Click">
                                     <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE785;" /></MenuFlyoutItem.Icon>
                                 </MenuFlyoutItem>
-                                <MenuFlyoutItem Text="Flatten PDF..." Click="FlattenPdf_Click">
+                                <MenuFlyoutItem x:Name="EditOverflowFlattenItem" Text="Flatten PDF..." Click="FlattenPdf_Click">
                                     <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE81E;" /></MenuFlyoutItem.Icon>
                                 </MenuFlyoutItem>
                             </MenuFlyout>
@@ -712,7 +727,7 @@
 
                 <!-- 3. ORGANIZE SUB-TOOLBAR (Rotate, Insert, Duplicate, Delete, Extract, Split, Merge, Crop, Resize, Compress) -->
                 <StackPanel x:Name="OrganizeToolsRow" Grid.Column="0" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Visibility="Collapsed">
-                    <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Rotate selected pages left 90°" Click="OrganizeRotateLeft_Click">
+                    <Button x:Name="OrganizeRotateLeftBtn" Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Rotate selected pages left 90°" Click="OrganizeRotateLeft_Click">
                         <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                             <FontIcon Glyph="&#xE7AD;" FontSize="13" RenderTransformOrigin="0.5,0.5">
                                 <FontIcon.RenderTransform>
@@ -722,7 +737,7 @@
                             <TextBlock x:Name="OrgRotateLeftLabel" Text="Rotate L" FontSize="12" />
                         </StackPanel>
                     </Button>
-                    <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Rotate selected pages right 90°" Click="OrganizeRotateRight_Click">
+                    <Button x:Name="OrganizeRotateRightBtn" Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Rotate selected pages right 90°" Click="OrganizeRotateRight_Click">
                         <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                             <FontIcon Glyph="&#xE7AD;" FontSize="13" />
                             <TextBlock x:Name="OrgRotateRightLabel" Text="Rotate R" FontSize="12" />
@@ -732,7 +747,7 @@
                     <Border Width="1" Height="18" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="2,0" />
 
                     <!-- Insert Dropdown -->
-                    <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Insert or replace pages">
+                    <Button x:Name="OrganizeInsertBtn" Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Insert or replace pages">
                         <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                             <FontIcon Glyph="&#xE710;" FontSize="12" />
                             <TextBlock x:Name="OrgInsertLabel" Text="Insert" FontSize="12" />
@@ -754,13 +769,13 @@
                         </Button.Flyout>
                     </Button>
 
-                    <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Duplicate selected pages" Click="OrganizeDuplicate_Click">
+                    <Button x:Name="OrganizeDuplicateBtn" Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Duplicate selected pages" Click="OrganizeDuplicate_Click">
                         <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                             <FontIcon Glyph="&#xE8C8;" FontSize="13" />
                             <TextBlock x:Name="OrgDuplicateLabel" Text="Duplicate" FontSize="12" />
                         </StackPanel>
                     </Button>
-                    <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Delete selected pages (Del)" Click="OrganizeDelete_Click">
+                    <Button x:Name="OrganizeDeleteBtn" Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Delete selected pages (Del)" Click="OrganizeDelete_Click">
                         <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                             <FontIcon Glyph="&#xE74D;" FontSize="13" />
                             <TextBlock x:Name="OrgDeleteLabel" Text="Delete" FontSize="12" />
@@ -771,19 +786,19 @@
                     <StackPanel x:Name="OrganizeSecondaryGroup" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                         <Border Width="1" Height="18" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="2,0" />
 
-                        <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Extract selected pages to a new PDF" Click="OrganizeExtract_Click">
+                        <Button x:Name="OrganizeExtractBtn" Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Extract selected pages to a new PDF" Click="OrganizeExtract_Click">
                             <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                                 <FontIcon Glyph="&#xE8A7;" FontSize="13" />
                                 <TextBlock Text="Extract" FontSize="12" />
                             </StackPanel>
                         </Button>
-                        <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Split PDF into multiple files" Click="OrganizeSplit_Click">
+                        <Button x:Name="OrganizeSplitBtn" Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Split PDF into multiple files" Click="OrganizeSplit_Click">
                             <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                                 <FontIcon Glyph="&#xE8C6;" FontSize="13" />
                                 <TextBlock Text="Split" FontSize="12" />
                             </StackPanel>
                         </Button>
-                        <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Merge multiple PDFs together" Click="OrganizeMerge_Click">
+                        <Button x:Name="OrganizeMergeBtn" Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Merge multiple PDFs together" Click="OrganizeMerge_Click">
                             <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                                 <FontIcon Glyph="&#xEA3C;" FontSize="13" />
                                 <TextBlock Text="Merge" FontSize="12" />
@@ -792,19 +807,19 @@
 
                         <Border Width="1" Height="18" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="2,0" />
 
-                        <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Crop page margins" Click="OrganizeCrop_Click">
+                        <Button x:Name="OrganizeCropBtn" Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Crop page margins" Click="OrganizeCrop_Click">
                             <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                                 <FontIcon Glyph="&#xE7A8;" FontSize="13" />
                                 <TextBlock Text="Crop" FontSize="12" />
                             </StackPanel>
                         </Button>
-                        <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Resize pages to standard paper size" Click="OrganizeResize_Click">
+                        <Button x:Name="OrganizeResizeBtn" Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Resize pages to standard paper size" Click="OrganizeResize_Click">
                             <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                                 <FontIcon Glyph="&#xE740;" FontSize="13" />
                                 <TextBlock Text="Resize" FontSize="12" />
                             </StackPanel>
                         </Button>
-                        <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Compress and optimize PDF file size" Click="OrganizeCompress_Click">
+                        <Button x:Name="OrganizeCompressBtn" Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Compress and optimize PDF file size" Click="OrganizeCompress_Click">
                             <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                                 <FontIcon Glyph="&#xE73F;" FontSize="13" />
                                 <TextBlock Text="Compress" FontSize="12" />
@@ -817,23 +832,23 @@
                         <FontIcon Glyph="&#xE712;" FontSize="13" />
                         <Button.Flyout>
                             <MenuFlyout x:Name="OrganizeOverflowFlyout" Placement="Bottom" ShouldConstrainToRootBounds="False" Opening="GenericMenuFlyout_Opening">
-                                <MenuFlyoutItem Text="Extract pages..." Click="OrganizeExtract_Click">
+                                <MenuFlyoutItem x:Name="OrganizeOverflowExtractItem" Text="Extract pages..." Click="OrganizeExtract_Click">
                                     <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8A7;" /></MenuFlyoutItem.Icon>
                                 </MenuFlyoutItem>
-                                <MenuFlyoutItem Text="Split PDF..." Click="OrganizeSplit_Click">
+                                <MenuFlyoutItem x:Name="OrganizeOverflowSplitItem" Text="Split PDF..." Click="OrganizeSplit_Click">
                                     <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8C6;" /></MenuFlyoutItem.Icon>
                                 </MenuFlyoutItem>
-                                <MenuFlyoutItem Text="Merge PDFs..." Click="OrganizeMerge_Click">
+                                <MenuFlyoutItem x:Name="OrganizeOverflowMergeItem" Text="Merge PDFs..." Click="OrganizeMerge_Click">
                                     <MenuFlyoutItem.Icon><FontIcon Glyph="&#xEA3C;" /></MenuFlyoutItem.Icon>
                                 </MenuFlyoutItem>
                                 <MenuFlyoutSeparator />
-                                <MenuFlyoutItem Text="Crop pages..." Click="OrganizeCrop_Click">
+                                <MenuFlyoutItem x:Name="OrganizeOverflowCropItem" Text="Crop pages..." Click="OrganizeCrop_Click">
                                     <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE7A8;" /></MenuFlyoutItem.Icon>
                                 </MenuFlyoutItem>
-                                <MenuFlyoutItem Text="Resize pages..." Click="OrganizeResize_Click">
+                                <MenuFlyoutItem x:Name="OrganizeOverflowResizeItem" Text="Resize pages..." Click="OrganizeResize_Click">
                                     <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE740;" /></MenuFlyoutItem.Icon>
                                 </MenuFlyoutItem>
-                                <MenuFlyoutItem Text="Compress PDF..." Click="OrganizeCompress_Click">
+                                <MenuFlyoutItem x:Name="OrganizeOverflowCompressItem" Text="Compress PDF..." Click="OrganizeCompress_Click">
                                     <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE73F;" /></MenuFlyoutItem.Icon>
                                 </MenuFlyoutItem>
                             </MenuFlyout>
@@ -843,31 +858,31 @@
 
                 <!-- 4. CONVERT & OCR SUB-TOOLBAR (PDF to Office/Images/Text, Windows OCR, Files to PDF) -->
                 <StackPanel x:Name="ConvertToolsRow" Grid.Column="0" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Visibility="Collapsed">
-                    <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Convert PDF to Word (.docx)" Click="ConvertToWord_Click">
+                    <Button x:Name="ConvertWordBtn" Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Convert PDF to Word (.docx)" Click="ConvertToWord_Click">
                         <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                             <FontIcon Glyph="&#xE8A5;" FontSize="13" />
                             <TextBlock x:Name="ConvWordLabel" Text="Word" FontSize="12" />
                         </StackPanel>
                     </Button>
-                    <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Convert PDF to Excel (.xlsx)" Click="ConvertToExcel_Click">
+                    <Button x:Name="ConvertExcelBtn" Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Convert PDF to Excel (.xlsx)" Click="ConvertToExcel_Click">
                         <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                             <FontIcon Glyph="&#xE80A;" FontSize="13" />
                             <TextBlock x:Name="ConvExcelLabel" Text="Excel" FontSize="12" />
                         </StackPanel>
                     </Button>
-                    <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Convert PDF to PowerPoint (.pptx)" Click="ConvertToPowerPoint_Click">
+                    <Button x:Name="ConvertPptBtn" Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Convert PDF to PowerPoint (.pptx)" Click="ConvertToPowerPoint_Click">
                         <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                             <FontIcon Glyph="&#xE786;" FontSize="13" />
                             <TextBlock x:Name="ConvPptLabel" Text="PowerPoint" FontSize="12" />
                         </StackPanel>
                     </Button>
-                    <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Export PDF pages as images (PNG, JPEG, TIFF, BMP)" Click="ConvertToImages_Click">
+                    <Button x:Name="ConvertImagesBtn" Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Export PDF pages as images (PNG, JPEG, TIFF, BMP)" Click="ConvertToImages_Click">
                         <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                             <FontIcon Glyph="&#xEB9F;" FontSize="13" />
                             <TextBlock x:Name="ConvImagesLabel" Text="Images" FontSize="12" />
                         </StackPanel>
                     </Button>
-                    <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Export PDF as Plain Text, RTF, HTML (Web Page), XML, or Markdown" Click="ConvertToText_Click">
+                    <Button x:Name="ConvertTextBtn" Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Export PDF as Plain Text, RTF, HTML (Web Page), XML, or Markdown" Click="ConvertToText_Click">
                         <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                             <FontIcon Glyph="&#xE8D2;" FontSize="13" />
                             <TextBlock x:Name="ConvTextLabel" Text="Text / RTF / XML" FontSize="12" />
@@ -878,13 +893,13 @@
                     <StackPanel x:Name="ConvertSecondaryGroup" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                         <Border Width="1" Height="18" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="2,0" />
 
-                        <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Extract text from scanned pages using offline Windows OCR" Click="ConvertOcrExtract_Click">
+                        <Button x:Name="ConvertOcrExtractBtn" Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Extract text from scanned pages using offline Windows OCR" Click="ConvertOcrExtract_Click">
                             <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                                 <FontIcon Glyph="&#xE8C1;" FontSize="13" />
                                 <TextBlock Text="OCR Text" FontSize="12" />
                             </StackPanel>
                         </Button>
-                        <Button Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Embed invisible searchable Windows OCR text layer into this PDF" Click="ConvertMakeSearchable_Click">
+                        <Button x:Name="ConvertSearchablePdfBtn" Height="30" Padding="8,0" CornerRadius="4" Style="{StaticResource SubtleButtonStyle}" ToolTipService.ToolTip="Embed invisible searchable Windows OCR text layer into this PDF" Click="ConvertMakeSearchable_Click">
                             <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                                 <FontIcon Glyph="&#xE721;" FontSize="13" />
                                 <TextBlock Text="Searchable PDF" FontSize="12" />
@@ -906,10 +921,10 @@
                         <FontIcon Glyph="&#xE712;" FontSize="13" />
                         <Button.Flyout>
                             <MenuFlyout x:Name="ConvertOverflowFlyout" Placement="Bottom" ShouldConstrainToRootBounds="False" Opening="GenericMenuFlyout_Opening">
-                                <MenuFlyoutItem Text="Recognize text (OCR)..." Click="ConvertOcrExtract_Click">
+                                <MenuFlyoutItem x:Name="ConvertOverflowOcrExtractItem" Text="Recognize text (OCR)..." Click="ConvertOcrExtract_Click">
                                     <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8C1;" /></MenuFlyoutItem.Icon>
                                 </MenuFlyoutItem>
-                                <MenuFlyoutItem Text="Make PDF searchable (OCR)..." Click="ConvertMakeSearchable_Click">
+                                <MenuFlyoutItem x:Name="ConvertOverflowOcrSearchableItem" Text="Make PDF searchable (OCR)..." Click="ConvertMakeSearchable_Click">
                                     <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE721;" /></MenuFlyoutItem.Icon>
                                 </MenuFlyoutItem>
                                 <MenuFlyoutSeparator />
@@ -1529,7 +1544,7 @@
                                             <TextBlock x:Name="SigSizeLabel" Text="24%" FontSize="11" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                                         </Grid>
                                         <Slider x:Name="SigWidthSlider" Minimum="10" Maximum="45" StepFrequency="1" Value="24" AutomationProperties.Name="Signature size" ValueChanged="SigWidthSlider_ValueChanged" />
-                                        <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="10,6" Click="OpenSignaturePad_Click">
+                                        <Button x:Name="InspectorDrawSigBtn" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="10,6" Click="OpenSignaturePad_Click">
                                             <Grid ColumnSpacing="6">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="Auto" />
@@ -1554,10 +1569,10 @@
                                                 <RowDefinition Height="Auto" />
                                                 <RowDefinition Height="Auto" />
                                             </Grid.RowDefinitions>
-                                            <Button Grid.Row="0" Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Watermark" Click="WatermarkDialog_Click" />
-                                            <Button Grid.Row="0" Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Page #" Click="PageNumbersDialog_Click" />
-                                            <Button Grid.Row="1" Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Header/Foot" Click="HeaderFooterDialog_Click" />
-                                            <Button Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Password" Click="SetPassword_Click" />
+                                            <Button x:Name="InspectorWatermarkBtn" Grid.Row="0" Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Watermark" Click="WatermarkDialog_Click" />
+                                            <Button x:Name="InspectorPageNumBtn" Grid.Row="0" Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Page #" Click="PageNumbersDialog_Click" />
+                                            <Button x:Name="InspectorHeaderFooterBtn" Grid.Row="1" Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Header/Foot" Click="HeaderFooterDialog_Click" />
+                                            <Button Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Protect" Click="SetPassword_Click" />
                                         </Grid>
                                     </StackPanel>
                                 </StackPanel>
@@ -1609,7 +1624,7 @@
                             <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6" Padding="10">
                                 <StackPanel Spacing="8">
                                     <TextBlock Text="Page order &amp; actions" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                    <Grid ColumnSpacing="6" RowSpacing="6">
+                                    <Grid x:Name="InspectorOrganizeOrderGrid" ColumnSpacing="6" RowSpacing="6">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="*" />
@@ -1643,13 +1658,13 @@
                                             <RowDefinition Height="Auto" />
                                             <RowDefinition Height="Auto" />
                                         </Grid.RowDefinitions>
-                                        <Button Grid.Row="0" Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Merge..." Click="OrganizeMerge_Click" />
-                                        <Button Grid.Row="0" Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Split..." Click="OrganizeSplit_Click" />
-                                        <Button Grid.Row="1" Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Extract..." Click="OrganizeExtract_Click" />
-                                        <Button Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Insert..." Click="OrganizeInsertPdf_Click" />
-                                        <Button Grid.Row="2" Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Crop..." Click="OrganizeCrop_Click" />
-                                        <Button Grid.Row="2" Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Resize..." Click="OrganizeResize_Click" />
-                                        <Button Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="2" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Compress PDF..." Click="OrganizeCompress_Click" />
+                                        <Button x:Name="InspectorOrgMergeBtn" Grid.Row="0" Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Merge..." Click="OrganizeMerge_Click" />
+                                        <Button x:Name="InspectorOrgSplitBtn" Grid.Row="0" Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Split..." Click="OrganizeSplit_Click" />
+                                        <Button x:Name="InspectorOrgExtractBtn" Grid.Row="1" Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Extract..." Click="OrganizeExtract_Click" />
+                                        <Button x:Name="InspectorOrgInsertBtn" Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Insert..." Click="OrganizeInsertPdf_Click" />
+                                        <Button x:Name="InspectorOrgCropBtn" Grid.Row="2" Grid.Column="0" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Crop..." Click="OrganizeCrop_Click" />
+                                        <Button x:Name="InspectorOrgResizeBtn" Grid.Row="2" Grid.Column="1" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Resize..." Click="OrganizeResize_Click" />
+                                        <Button x:Name="InspectorOrgCompressBtn" Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="2" HorizontalAlignment="Stretch" Padding="6,6" FontSize="11" Content="Compress PDF..." Click="OrganizeCompress_Click" />
                                     </Grid>
                                 </StackPanel>
                             </Border>
@@ -1693,7 +1708,7 @@
                             <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6" Padding="10">
                                 <StackPanel Spacing="8">
                                     <TextBlock Text="Export this PDF" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                    <Grid ColumnSpacing="6" RowSpacing="6">
+                                    <Grid x:Name="InspectorExportGrid" ColumnSpacing="6" RowSpacing="6">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="*" />
@@ -1722,8 +1737,8 @@
                             <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6" Padding="10">
                                 <StackPanel Spacing="6">
                                     <TextBlock Text="OCR &amp; import" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                    <Button HorizontalAlignment="Stretch" Padding="8,6" FontSize="11.5" Content="Recognize text (OCR)..." Click="ConvertOcrExtract_Click" />
-                                    <Button HorizontalAlignment="Stretch" Padding="8,6" FontSize="11.5" Content="Make PDF searchable (OCR)..." Click="ConvertMakeSearchable_Click" />
+                                    <Button x:Name="InspectorOcrExtractBtn" HorizontalAlignment="Stretch" Padding="8,6" FontSize="11.5" Content="Recognize text (OCR)..." Click="ConvertOcrExtract_Click" />
+                                    <Button x:Name="InspectorOcrSearchableBtn" HorizontalAlignment="Stretch" Padding="8,6" FontSize="11.5" Content="Make PDF searchable (OCR)..." Click="ConvertMakeSearchable_Click" />
                                     <Button HorizontalAlignment="Stretch" Padding="8,6" FontSize="11.5" Content="Convert Office / RTF / Images to PDF..." Click="ConvertFilesToPdf_Click" />
                                 </StackPanel>
                             </Border>

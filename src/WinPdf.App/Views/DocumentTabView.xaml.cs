@@ -222,8 +222,9 @@ public sealed partial class DocumentTabView : UserControl
         ViewModeLabel.Visibility = compactControls ? Visibility.Collapsed : Visibility.Visible;
         ViewModeChevron.Visibility = compactControls ? Visibility.Collapsed : Visibility.Visible;
         ViewModeButton.Padding = compactControls ? new Thickness(7, 0, 7, 0) : new Thickness(8, 0, 8, 0);
-        ModeDropdownCombo.Width = compactControls ? 96 : 104;
+        ModeDropdownCombo.Width = ultraCompact ? 86 : (compactControls ? 96 : 104);
         SearchQueryBox.Width = ultraCompact ? 148 : 232;
+        UpdateSecurityBadgeLayout(w);
 
         // 4. Auto-hide nav panel when in Edit/Annotate mode on small windows so minimum window size stays small
         if (_vm is not null && w > 200 && w < 960.0 &&
@@ -357,6 +358,8 @@ public sealed partial class DocumentTabView : UserControl
         UpdateAnnotationsEmptyState();
         UpdateSearchUi();
         UpdateFormUiState();
+        UpdateSecurityBadge();
+        ApplyPermissionUiState();
 
         Viewport.CommentSpotClicked -= Viewport_CommentSpotClicked;
         Viewport.CommentSpotClicked += Viewport_CommentSpotClicked;
@@ -2108,12 +2111,19 @@ public sealed partial class DocumentTabView : UserControl
     private void ShapeMenuItem_Click(object sender, RoutedEventArgs e)
     {
         if (_vm is null || sender is not MenuFlyoutItem item || item.Tag is not string tag) return;
-        if (!_vm.Permissions.CanAnnotateOrFillForms)
+        var tool = Enum.Parse<AnnotationToolKind>(tag);
+        var isEditTool = tool is AnnotationToolKind.Redact or AnnotationToolKind.AddText or AnnotationToolKind.Image or AnnotationToolKind.Link or AnnotationToolKind.FileAttachment;
+        if (isEditTool && !_vm.Permissions.CanModify)
+        {
+            _ = ShowInfoDialogAsync("Editing restricted", "Editing this PDF is restricted by the document's security settings.");
+            return;
+        }
+        if (!isEditTool && !_vm.Permissions.CanAnnotateOrFillForms)
         {
             _ = ShowInfoDialogAsync("Annotations restricted", "Adding annotations is restricted by this PDF's security settings.");
             return;
         }
-        _vm.SelectAnnotationTool(Enum.Parse<AnnotationToolKind>(tag));
+        _vm.SelectAnnotationTool(tool);
         SyncAnnotationToolUi();
     }
 
@@ -2184,6 +2194,11 @@ public sealed partial class DocumentTabView : UserControl
     private async void ToolAddImageBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_syncingControls || _vm is null) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanModify, "Inserting images is restricted by this PDF's security settings."))
+        {
+            ToolAddImageBtn.IsChecked = false;
+            return;
+        }
         if (_vm.ActiveAnnotationTool == AnnotationToolKind.Image && ToolAddImageBtn.IsChecked == false)
         {
             _vm.SelectAnnotationTool(AnnotationToolKind.None);
@@ -2220,6 +2235,11 @@ public sealed partial class DocumentTabView : UserControl
     private void FormMarkMenu_Click(object sender, RoutedEventArgs e)
     {
         if (_vm is null || sender is not MenuFlyoutItem item || item.Tag is not string sym) return;
+        if (!_vm.Permissions.CanAnnotateOrFillForms)
+        {
+            _ = ShowInfoDialogAsync("Form filling restricted", "Filling forms or placing form marks is restricted by this PDF's security settings.");
+            return;
+        }
         _vm.PendingFormMarkSymbol = sym;
         _vm.SelectAnnotationTool(AnnotationToolKind.FormMark);
         SyncAnnotationToolUi();
@@ -2228,6 +2248,8 @@ public sealed partial class DocumentTabView : UserControl
     private async void WatermarkDialog_Click(object sender, RoutedEventArgs e)
     {
         if (_vm is null || XamlRoot is null) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanModify, "Adding watermarks is restricted by this PDF's security settings."))
+            return;
 
         var textBox = new TextBox { Header = "Watermark text", Text = "CONFIDENTIAL", PlaceholderText = "Enter watermark text" };
         var angleCombo = new ComboBox { Header = "Orientation", HorizontalAlignment = HorizontalAlignment.Stretch, SelectedIndex = 0 };
@@ -2272,6 +2294,8 @@ public sealed partial class DocumentTabView : UserControl
     private async void PageNumbersDialog_Click(object sender, RoutedEventArgs e)
     {
         if (_vm is null || XamlRoot is null) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanModify, "Adding page numbers is restricted by this PDF's security settings."))
+            return;
 
         var posCombo = new ComboBox { Header = "Position", HorizontalAlignment = HorizontalAlignment.Stretch, SelectedIndex = 0 };
         posCombo.Items.Add("Bottom center");
@@ -2325,6 +2349,8 @@ public sealed partial class DocumentTabView : UserControl
     private async void HeaderFooterDialog_Click(object sender, RoutedEventArgs e)
     {
         if (_vm is null || XamlRoot is null) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanModify, "Adding headers or footers is restricted by this PDF's security settings."))
+            return;
 
         var hLeft = new TextBox { PlaceholderText = "Header left" };
         var hCenter = new TextBox { PlaceholderText = "Header center" };
@@ -2381,19 +2407,19 @@ public sealed partial class DocumentTabView : UserControl
 
     private async void AttachFile_Click(object sender, RoutedEventArgs e)
     {
-        await OpenAttachmentsManagerAsync(readOnly: _vm?.ActiveMode == AppWorkspaceMode.Read);
+        await OpenAttachmentsManagerAsync(readOnly: _vm is null || _vm.ActiveMode == AppWorkspaceMode.Read || !_vm.Permissions.CanModify);
     }
 
     private async void Viewport_AttachmentPinClicked(string fileName)
     {
         if (_vm is null) return;
-        // Read mode -> strictly Open/Save only; Edit & Annotate modes -> full attachment manager!
-        await OpenAttachmentsManagerAsync(readOnly: _vm.ActiveMode == AppWorkspaceMode.Read);
+        // Read mode or modify-restricted PDF -> strictly Open/Save only; Edit & Annotate modes -> full attachment manager!
+        await OpenAttachmentsManagerAsync(readOnly: _vm.ActiveMode == AppWorkspaceMode.Read || !_vm.Permissions.CanModify);
     }
 
     private async void Viewport_AttachmentPinMoved(string fileName, int pageIndex, double normX, double normY)
     {
-        if (_vm is null || _vm.ActiveMode == AppWorkspaceMode.Read) return;
+        if (_vm is null || _vm.ActiveMode == AppWorkspaceMode.Read || !_vm.Permissions.CanModify) return;
         try
         {
             await _vm.ApplyDocumentTransformAsync((src, dst) =>
@@ -2407,7 +2433,7 @@ public sealed partial class DocumentTabView : UserControl
 
     private async void Viewport_AttachmentPinDeleteRequested(string fileName)
     {
-        if (_vm is null || _vm.ActiveMode == AppWorkspaceMode.Read) return;
+        if (_vm is null || _vm.ActiveMode == AppWorkspaceMode.Read || !_vm.Permissions.CanModify) return;
         try
         {
             await _vm.ApplyDocumentTransformAsync((src, dst) =>
@@ -2518,13 +2544,13 @@ public sealed partial class DocumentTabView : UserControl
                     }
 
                     row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                    var openBtn = new Button { Content = "Open", Padding = new Thickness(8, 4, 8, 4), FontSize = 11 };
+                    var openBtn = new Button { Content = "Open", Padding = new Thickness(8, 4, 8, 4), FontSize = 11, IsEnabled = _vm.Permissions.CanCopyOrExtract };
                     openBtn.Click += (_, _) => { openTarget = fileName; activeDialog?.Hide(); };
                     Grid.SetColumn(openBtn, colIdx++);
                     row.Children.Add(openBtn);
 
                     row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                    var saveBtn = new Button { Content = "Save", Padding = new Thickness(8, 4, 8, 4), FontSize = 11 };
+                    var saveBtn = new Button { Content = "Save", Padding = new Thickness(8, 4, 8, 4), FontSize = 11, IsEnabled = _vm.Permissions.CanCopyOrExtract };
                     saveBtn.Click += (_, _) => { saveTarget = fileName; activeDialog?.Hide(); };
                     Grid.SetColumn(saveBtn, colIdx++);
                     row.Children.Add(saveBtn);
@@ -2694,35 +2720,258 @@ public sealed partial class DocumentTabView : UserControl
         }
     }
 
-    private async void SetPassword_Click(object sender, RoutedEventArgs e)
+    private string FormatSecuritySummary()
     {
-        if (_vm is null || XamlRoot is null) return;
-        var window = App.FindWindowForContent(this);
-        if (window is null) return;
+        if (_vm is null) return "None";
+        var perms = _vm.Permissions;
+        var restrictions = new List<string>();
+        if (!perms.CanPrint)
+            restrictions.Add("Printing");
+        else if (!perms.CanHighQualityPrint)
+            restrictions.Add("High-res printing");
+        if (!perms.CanModify)
+            restrictions.Add("Editing");
+        if (!perms.CanCopyOrExtract)
+            restrictions.Add("Copying");
+        if (!perms.CanAnnotateOrFillForms)
+            restrictions.Add("Commenting & forms");
+        if (!perms.CanAssemble)
+            restrictions.Add("Page assembly");
 
-        var passBox = new PasswordBox { Header = "Open password", PlaceholderText = "Required to open PDF" };
-        var confirmBox = new PasswordBox { Header = "Confirm password", PlaceholderText = "Re-enter password" };
-        var panel = new StackPanel { Spacing = 10, MinWidth = 300 };
+        if (!_vm.IsPasswordProtected && restrictions.Count == 0)
+            return "None";
+
+        if (restrictions.Count == 0)
+            return "Password protected";
+
+        var prefix = _vm.IsPasswordProtected ? "Password & permission restricted" : "Permission restricted";
+        return $"{prefix} (Restricted: {string.Join(", ", restrictions)})";
+    }
+
+    private void UpdateSecurityBadge()
+    {
+        if (_vm is null)
+        {
+            SecurityLockBadge.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var isProtected = _vm.IsPasswordProtected || _vm.Permissions.HasAnyRestriction;
+        SecurityLockBadge.Visibility = isProtected ? Visibility.Visible : Visibility.Collapsed;
+        if (!isProtected) return;
+
+        SecurityLockBadgeText.Text = _vm.Permissions.HasAnyRestriction ? "Restricted" : "Protected";
+        ToolTipService.SetToolTip(SecurityLockBadge, FormatSecuritySummary());
+        UpdateSecurityBadgeLayout(ActualWidth > 0 ? ActualWidth : 1200.0);
+    }
+
+    private void UpdateSecurityBadgeLayout(double toolbarWidth)
+    {
+        if (SecurityLockBadge is null || SecurityLockBadgeText is null) return;
+        if (SecurityLockBadge.Visibility != Visibility.Visible) return;
+
+        var collapseModes = toolbarWidth < 1080.0;
+        var showLabel = toolbarWidth >= 1180.0 || (collapseModes && toolbarWidth >= 740.0);
+        SecurityLockBadgeText.Visibility = showLabel ? Visibility.Visible : Visibility.Collapsed;
+        SecurityLockBadge.Padding = showLabel ? new Thickness(7, 0, 7, 0) : new Thickness(5, 0, 5, 0);
+    }
+
+    private void ApplyPermissionUiState()
+    {
+        if (_vm is null) return;
+        var perms = _vm.Permissions;
+
+        // Print
+        PrintToolbarBtn.IsEnabled = perms.CanPrint;
+        OverflowPrintItem.IsEnabled = perms.CanPrint;
+
+        // Save (disabled when document is completely read-only: no modify, annotate/forms, or page assembly)
+        var canSaveEdits = perms.CanModify || perms.CanAnnotateOrFillForms || perms.CanAssemble;
+        MoreMenuSaveItem.IsEnabled = canSaveEdits;
+        SubToolbarSaveBtn.IsEnabled = canSaveEdits;
+        InspectorSaveBtn.IsEnabled = canSaveEdits;
+        OrganizeInspectorSaveBtn.IsEnabled = canSaveEdits;
+        ConvertInspectorSaveBtn.IsEnabled = canSaveEdits;
+
+        // Annotate tools
+        ToolHighlightBtn.IsEnabled = perms.CanAnnotateOrFillForms;
+        ToolUnderlineBtn.IsEnabled = perms.CanAnnotateOrFillForms;
+        ToolStrikeBtn.IsEnabled = perms.CanAnnotateOrFillForms;
+        ToolAreaHighlightBtn.IsEnabled = perms.CanAnnotateOrFillForms;
+        ToolInkBtn.IsEnabled = perms.CanAnnotateOrFillForms;
+        ToolShapesBtn.IsEnabled = perms.CanAnnotateOrFillForms;
+        ToolEraserBtn.IsEnabled = perms.CanAnnotateOrFillForms;
+        ToolTextBoxBtn.IsEnabled = perms.CanAnnotateOrFillForms;
+        ToolStickyNoteBtn.IsEnabled = perms.CanAnnotateOrFillForms;
+        ToolStampBtn.IsEnabled = perms.CanAnnotateOrFillForms;
+
+        // Edit & Fill/Sign tools
+        ToolAddTextBtn.IsEnabled = perms.CanModify;
+        ToolAddImageBtn.IsEnabled = perms.CanModify;
+        ToolLinkBtn.IsEnabled = perms.CanModify;
+        ToolRedactBtn.IsEnabled = perms.CanModify;
+        ToolInsertElementsBtn.IsEnabled = perms.CanModify;
+        InspectorWatermarkBtn.IsEnabled = perms.CanModify;
+        InspectorPageNumBtn.IsEnabled = perms.CanModify;
+        InspectorHeaderFooterBtn.IsEnabled = perms.CanModify;
+        InspectorFlattenBtn.IsEnabled = perms.CanModify;
+        MoreMenuFlattenItem.IsEnabled = perms.CanModify;
+        ProtectMenuFlattenItem.IsEnabled = perms.CanModify;
+        EditOverflowLinkItem.IsEnabled = perms.CanModify;
+        EditOverflowWatermarkItem.IsEnabled = perms.CanModify;
+        EditOverflowPageNumItem.IsEnabled = perms.CanModify;
+        EditOverflowHeaderFooterItem.IsEnabled = perms.CanModify;
+        EditOverflowRedactItem.IsEnabled = perms.CanModify;
+        EditOverflowFlattenItem.IsEnabled = perms.CanModify;
+
+        ToolFormMarksBtn.IsEnabled = perms.CanAnnotateOrFillForms;
+        ToolSignatureBtn.IsEnabled = perms.CanAnnotateOrFillForms;
+        InspectorDrawSigBtn.IsEnabled = perms.CanAnnotateOrFillForms;
+
+        // Inspector Annotate / Edit / Sign styling controls (color swatches, sliders, eraser, signature size)
+        var canStyleTools = perms.CanModify || perms.CanAnnotateOrFillForms;
+        CustomColorBtn.IsEnabled = canStyleTools;
+        ColorOptionsPanel.Opacity = canStyleTools ? 1.0 : 0.42;
+        foreach (var swatch in new[] { SwatchYellow, SwatchOrange, SwatchGreen, SwatchTeal, SwatchCyan, SwatchBlue, SwatchIndigo, SwatchPurple, SwatchPink, SwatchRed, SwatchBrown, SwatchSlate, SwatchGray, SwatchBlack })
+            swatch.IsEnabled = canStyleTools;
+        AnnotStrokeSlider.IsEnabled = canStyleTools;
+        StrokeOptionsPanel.Opacity = canStyleTools ? 1.0 : 0.42;
+        AnnotOpacitySlider.IsEnabled = canStyleTools;
+        OpacityOptionsPanel.Opacity = canStyleTools ? 1.0 : 0.42;
+        AnnotFontSizeSlider.IsEnabled = canStyleTools;
+        FontSizeOptionsPanel.Opacity = canStyleTools ? 1.0 : 0.42;
+        EraserStrokeModeBtn.IsEnabled = perms.CanAnnotateOrFillForms;
+        EraserBrushModeBtn.IsEnabled = perms.CanAnnotateOrFillForms;
+        EraserBrushSizeSlider.IsEnabled = perms.CanAnnotateOrFillForms;
+        EraserOptionsPanel.Opacity = perms.CanAnnotateOrFillForms ? 1.0 : 0.42;
+        SigWidthSlider.IsEnabled = perms.CanAnnotateOrFillForms;
+        SignatureOptionsPanel.Opacity = perms.CanAnnotateOrFillForms ? 1.0 : 0.42;
+
+        // Organize tools (sub-toolbar, overflow, and Document Inspector)
+        OrganizeRotateLeftBtn.IsEnabled = perms.CanAssemble;
+        OrganizeRotateRightBtn.IsEnabled = perms.CanAssemble;
+        OrganizeInsertBtn.IsEnabled = perms.CanAssemble;
+        OrganizeDuplicateBtn.IsEnabled = perms.CanAssemble;
+        OrganizeDeleteBtn.IsEnabled = perms.CanAssemble;
+        OrganizeMergeBtn.IsEnabled = perms.CanAssemble;
+        OrganizeExtractBtn.IsEnabled = perms.CanCopyOrExtract;
+        OrganizeSplitBtn.IsEnabled = perms.CanCopyOrExtract;
+        OrganizeCropBtn.IsEnabled = perms.CanModify;
+        OrganizeResizeBtn.IsEnabled = perms.CanModify;
+        OrganizeCompressBtn.IsEnabled = perms.CanModify;
+
+        OrganizeOverflowExtractItem.IsEnabled = perms.CanCopyOrExtract;
+        OrganizeOverflowSplitItem.IsEnabled = perms.CanCopyOrExtract;
+        OrganizeOverflowMergeItem.IsEnabled = perms.CanAssemble;
+        OrganizeOverflowCropItem.IsEnabled = perms.CanModify;
+        OrganizeOverflowResizeItem.IsEnabled = perms.CanModify;
+        OrganizeOverflowCompressItem.IsEnabled = perms.CanModify;
+
+        foreach (var child in InspectorOrganizeOrderGrid.Children)
+        {
+            if (child is Button btn) btn.IsEnabled = perms.CanAssemble;
+        }
+        InspectorOrgMergeBtn.IsEnabled = perms.CanAssemble;
+        InspectorOrgInsertBtn.IsEnabled = perms.CanAssemble;
+        InspectorOrgSplitBtn.IsEnabled = perms.CanCopyOrExtract;
+        InspectorOrgExtractBtn.IsEnabled = perms.CanCopyOrExtract;
+        InspectorOrgCropBtn.IsEnabled = perms.CanModify;
+        InspectorOrgResizeBtn.IsEnabled = perms.CanModify;
+        InspectorOrgCompressBtn.IsEnabled = perms.CanModify;
+
+        // Convert & OCR tools (Files to PDF stays enabled as it creates a new PDF)
+        ConvertWordBtn.IsEnabled = perms.CanCopyOrExtract;
+        ConvertExcelBtn.IsEnabled = perms.CanCopyOrExtract;
+        ConvertPptBtn.IsEnabled = perms.CanCopyOrExtract;
+        ConvertImagesBtn.IsEnabled = perms.CanCopyOrExtract;
+        ConvertTextBtn.IsEnabled = perms.CanCopyOrExtract;
+        ConvertOcrExtractBtn.IsEnabled = perms.CanCopyOrExtract;
+        InspectorOcrExtractBtn.IsEnabled = perms.CanCopyOrExtract;
+        ConvertOverflowOcrExtractItem.IsEnabled = perms.CanCopyOrExtract;
+        ConvertSearchablePdfBtn.IsEnabled = perms.CanModify;
+        InspectorOcrSearchableBtn.IsEnabled = perms.CanModify;
+        ConvertOverflowOcrSearchableItem.IsEnabled = perms.CanModify;
+
+        foreach (var child in InspectorExportGrid.Children)
+        {
+            if (child is Button btn) btn.IsEnabled = perms.CanCopyOrExtract;
+        }
+
+        var canRunAnyOcr = perms.CanCopyOrExtract || perms.CanModify;
+        OcrLanguageCombo.IsEnabled = canRunAnyOcr;
+        OcrFallbackToggle.IsEnabled = perms.CanCopyOrExtract;
+    }
+
+    private async Task<string?> PromptForOwnerPasswordAsync(string title, string message)
+    {
+        if (XamlRoot is null) return null;
+
+        var passBox = new PasswordBox
+        {
+            Header = "Permissions (owner) password",
+            PlaceholderText = "Enter owner password",
+            PasswordRevealMode = PasswordRevealMode.Peek
+        };
+        var panel = new StackPanel { Spacing = 10, MinWidth = 320 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = message,
+            FontSize = 12.5,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+        });
         panel.Children.Add(passBox);
-        panel.Children.Add(confirmBox);
 
         var dlg = new ContentDialog
         {
-            Title = "Protect PDF with password",
+            Title = title,
             Content = panel,
-            PrimaryButtonText = "Save protected PDF...",
+            PrimaryButtonText = "Continue",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = XamlRoot,
             RequestedTheme = SystemEffectsService.EffectiveTheme
         };
 
-        if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
-        if (string.IsNullOrEmpty(passBox.Password) || passBox.Password != confirmBox.Password)
+        var result = await DialogAccessibilityHelper.ShowWithFocusManagementAsync(dlg, passBox);
+        return result == ContentDialogResult.Primary ? passBox.Password : null;
+    }
+
+    private async void SetPassword_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm is null || XamlRoot is null) return;
+        var window = App.FindWindowForContent(this);
+        if (window is null) return;
+
+        // If the document is already encrypted/restricted and we don't hold owner access, require the current owner password first.
+        var effectiveCurrentPass = _vm.DocumentPassword;
+        var hasOwnerAccess = await PdfDocumentEditService.HasOwnerAccessAsync(_vm.Session.Info.FilePath, effectiveCurrentPass);
+        if (!hasOwnerAccess)
         {
-            await ShowInfoDialogAsync("Password mismatch", "Please enter matching non-empty passwords.");
-            return;
+            var entered = await PromptForOwnerPasswordAsync(
+                "Owner password required",
+                "This PDF already has security restrictions. Enter the current permissions (owner) password to change its protection settings.");
+            if (entered is null) return;
+
+            if (!await PdfDocumentEditService.HasOwnerAccessAsync(_vm.Session.Info.FilePath, entered))
+            {
+                await ShowInfoDialogAsync("Incorrect permissions password", "The password you entered does not grant owner access to modify this PDF's security settings.");
+                return;
+            }
+
+            effectiveCurrentPass = entered;
         }
+
+        var dlg = new ProtectPdfDialog
+        {
+            XamlRoot = XamlRoot,
+            RequestedTheme = SystemEffectsService.EffectiveTheme
+        };
+
+        if (await DialogAccessibilityHelper.ShowWithFocusManagementAsync(dlg) != ContentDialogResult.Primary)
+            return;
+        if (dlg.ResultOptions is null)
+            return;
 
         var savePicker = new FileSavePicker
         {
@@ -2736,8 +2985,26 @@ public sealed partial class DocumentTabView : UserControl
 
         try
         {
-            await PdfDocumentEditService.ProtectWithPasswordAsync(_vm.Session.Info.FilePath, dest.Path, passBox.Password, currentPassword: _vm.DocumentPassword);
-            await ShowInfoDialogAsync("PDF protected", $"Saved password-protected copy to \"{dest.Name}\".");
+            var sourcePath = _vm.HasUnsavedChanges
+                ? await _vm.PrepareCurrentPdfForExportAsync()
+                : _vm.Session.Info.FilePath;
+
+            var result = await PdfDocumentEditService.ProtectAsync(
+                sourcePath,
+                dest.Path,
+                dlg.ResultOptions,
+                currentPassword: effectiveCurrentPass);
+
+            var encLabel = result.AppliedEncryption == PdfEncryptionAlgorithm.Aes256 ? "AES-256" : "AES-128";
+            var summary = dlg.ResultOptions.HasAnyRestriction
+                ? $"Saved protected PDF to \"{dest.Name}\" ({encLabel} encryption with permission restrictions)."
+                : $"Saved password-protected PDF to \"{dest.Name}\" ({encLabel} encryption).";
+
+            await ShowInfoDialogAsync("PDF protected", summary);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            await ShowInfoDialogAsync("Owner password required", ex.Message);
         }
         catch (Exception ex)
         {
@@ -2752,27 +3019,21 @@ public sealed partial class DocumentTabView : UserControl
         if (window is null) return;
 
         var currentPass = _vm.DocumentPassword;
-        if (string.IsNullOrEmpty(currentPass))
+        var hasOwnerAccess = await PdfDocumentEditService.HasOwnerAccessAsync(_vm.Session.Info.FilePath, currentPass);
+        if (!hasOwnerAccess)
         {
-            var passBox = new PasswordBox
-            {
-                Header = "Current password (leave blank if none)",
-                PlaceholderText = "Document password",
-                PasswordRevealMode = PasswordRevealMode.Peek
-            };
-            var dlg = new ContentDialog
-            {
-                Title = "Remove PDF password",
-                Content = passBox,
-                PrimaryButtonText = "Save unlocked PDF...",
-                CloseButtonText = "Cancel",
-                DefaultButton = ContentDialogButton.Primary,
-                XamlRoot = XamlRoot,
-                RequestedTheme = SystemEffectsService.EffectiveTheme
-            };
+            var entered = await PromptForOwnerPasswordAsync(
+                "Remove PDF protection",
+                "Enter the permissions (owner) password to remove passwords and security restrictions from this PDF.");
+            if (entered is null) return;
 
-            if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
-            currentPass = passBox.Password;
+            if (!await PdfDocumentEditService.HasOwnerAccessAsync(_vm.Session.Info.FilePath, entered))
+            {
+                await ShowInfoDialogAsync("Incorrect permissions password", "The password you entered does not grant owner access to unlock this PDF.");
+                return;
+            }
+
+            currentPass = entered;
         }
 
         var savePicker = new FileSavePicker
@@ -2787,18 +3048,30 @@ public sealed partial class DocumentTabView : UserControl
 
         try
         {
-            await PdfDocumentEditService.RemovePasswordAsync(_vm.Session.Info.FilePath, dest.Path, currentPass);
-            await ShowInfoDialogAsync("Password removed", $"Saved unlocked PDF to \"{dest.Name}\".");
+            var result = await PdfDocumentEditService.RemoveProtectionAsync(_vm.Session.Info.FilePath, dest.Path, currentPass);
+            var msg = result.UsedPageCopyFallback
+                ? $"Saved unlocked PDF to \"{dest.Name}\". Note: A structural fallback was required, so interactive form fields or bookmarks may not have been preserved."
+                : $"Saved unlocked PDF to \"{dest.Name}\" with forms, bookmarks, and metadata preserved.";
+            await ShowInfoDialogAsync("Protection removed", msg);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            await ShowInfoDialogAsync("Owner password required", ex.Message);
         }
         catch (Exception ex)
         {
-            await ShowInfoDialogAsync("Remove password failed", ex.Message);
+            await ShowInfoDialogAsync("Remove protection failed", ex.Message);
         }
     }
 
     private async void ToolSignatureBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_syncingControls || _vm is null) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanAnnotateOrFillForms, "Adding signatures is restricted by this PDF's security settings."))
+        {
+            ToolSignatureBtn.IsChecked = false;
+            return;
+        }
         if (_vm.ActiveAnnotationTool == AnnotationToolKind.Signature && ToolSignatureBtn.IsChecked == false)
         {
             _vm.SelectAnnotationTool(AnnotationToolKind.None);
@@ -2823,6 +3096,8 @@ public sealed partial class DocumentTabView : UserControl
     private async void OpenSignaturePad_Click(object sender, RoutedEventArgs e)
     {
         if (_vm is null) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanAnnotateOrFillForms, "Adding signatures is restricted by this PDF's security settings."))
+            return;
         if (await OpenSignaturePadAsync())
         {
             _vm.SelectAnnotationTool(AnnotationToolKind.Signature);
@@ -3110,7 +3385,7 @@ public sealed partial class DocumentTabView : UserControl
 
     private async void Viewport_AddTextSpotClicked(int pageIndex, PdfNormalizedRect rect)
     {
-        if (_vm is null || XamlRoot is null) return;
+        if (_vm is null || XamlRoot is null || !_vm.Permissions.CanModify) return;
         var input = new TextBox
         {
             Header = $"Add text on page {pageIndex + 1}",
@@ -3139,7 +3414,7 @@ public sealed partial class DocumentTabView : UserControl
 
     private async void Viewport_ExistingTextLineClicked(int pageIndex, PdfNormalizedRect bounds, string existingText, double estimatedFontSize)
     {
-        if (_vm is null || XamlRoot is null) return;
+        if (_vm is null || XamlRoot is null || !_vm.Permissions.CanModify) return;
         var input = new TextBox
         {
             Header = $"Edit text on page {pageIndex + 1}",
@@ -3182,7 +3457,7 @@ public sealed partial class DocumentTabView : UserControl
 
     private void Viewport_ImageRectDragged(int pageIndex, PdfNormalizedRect rect)
     {
-        if (_vm is null || string.IsNullOrWhiteSpace(_vm.PendingImagePath)) return;
+        if (_vm is null || !_vm.Permissions.CanModify || string.IsNullOrWhiteSpace(_vm.PendingImagePath)) return;
         _vm.PlaceImage(pageIndex, rect, _vm.PendingImagePath);
         _vm.SelectAnnotationTool(AnnotationToolKind.None);
         if (_vm.AnnotationsStore.Count > 0)
@@ -3262,13 +3537,13 @@ public sealed partial class DocumentTabView : UserControl
 
     private void Viewport_FormMarkSpotClicked(int pageIndex, double normX, double normY)
     {
-        if (_vm is null) return;
+        if (_vm is null || !_vm.Permissions.CanAnnotateOrFillForms) return;
         _vm.PlaceFormMark(pageIndex, normX, normY, _vm.PendingFormMarkSymbol);
     }
 
     private async void Viewport_SignatureSpotClicked(int pageIndex, double normX, double normY)
     {
-        if (_vm is null) return;
+        if (_vm is null || !_vm.Permissions.CanAnnotateOrFillForms) return;
         if (_vm.PendingSignature is null)
         {
             if (!await OpenSignaturePadAsync()) return;
@@ -3338,7 +3613,7 @@ public sealed partial class DocumentTabView : UserControl
     {
         if (_vm is null || !Viewport.HasTextSelection) return;
         _activeTextSelectionFlyout?.Hide();
-        var flyout = ContextMenuBuilder.BuildTextSelectionMenu(CreateDocumentContextMenuActions(pageIndex));
+        var flyout = ContextMenuBuilder.BuildTextSelectionMenu(CreateDocumentContextMenuActions(pageIndex), _vm.Permissions);
         _activeTextSelectionFlyout = flyout;
         flyout.Closed += (_, _) =>
         {
@@ -3458,6 +3733,11 @@ public sealed partial class DocumentTabView : UserControl
         AddLinkTool = () =>
         {
             if (_vm is null) return;
+            if (!_vm.Permissions.CanModify)
+            {
+                _ = CheckPermissionAsync(false, "Adding links is restricted by this PDF's security settings.");
+                return;
+            }
             ApplyWorkspaceMode(AppWorkspaceMode.Edit);
             _vm.SelectAnnotationTool(AnnotationToolKind.Link);
             SyncAnnotationToolUi();
@@ -3466,6 +3746,11 @@ public sealed partial class DocumentTabView : UserControl
         AddRedactTool = () =>
         {
             if (_vm is null) return;
+            if (!_vm.Permissions.CanModify)
+            {
+                _ = CheckPermissionAsync(false, "Redacting or modifying content is restricted by this PDF's security settings.");
+                return;
+            }
             ApplyWorkspaceMode(AppWorkspaceMode.Edit);
             _vm.SelectAnnotationTool(AnnotationToolKind.Redact);
             SyncAnnotationToolUi();
@@ -3652,7 +3937,7 @@ public sealed partial class DocumentTabView : UserControl
         var modifiedDisplay = _vm.IsUnsavedDraft
             ? "Unsaved draft"
             : (info.LastModifiedUtc.HasValue ? info.LastModifiedUtc.Value.ToLocalTime().ToString("g") : "—");
-        var securityDisplay = _vm.IsPasswordProtected ? "Password protected" : "None";
+        var securityDisplay = FormatSecuritySummary();
         var locationDisplay = _vm.IsUnsavedDraft ? "Unsaved draft (not yet saved to disk)" : _vm.ActiveFilePath;
 
         var grid = new Grid { ColumnSpacing = 28, RowSpacing = 14 };

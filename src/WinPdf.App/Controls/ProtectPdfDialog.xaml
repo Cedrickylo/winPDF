@@ -1,0 +1,235 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ContentDialog
+    x:Class="WinPdf.App.Controls.ProtectPdfDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Protect PDF"
+    AutomationProperties.Name="Protect PDF dialog"
+    PrimaryButtonText="Save protected PDF..."
+    CloseButtonText="Cancel"
+    DefaultButton="Primary"
+    Style="{ThemeResource DefaultContentDialogStyle}"
+    PrimaryButtonClick="ContentDialog_PrimaryButtonClick">
+
+    <ScrollViewer MaxHeight="560" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Width="460" Spacing="14" Padding="0,0,12,0">
+            <!-- Validation / Status InfoBar -->
+            <InfoBar
+                x:Name="ValidationInfoBar"
+                IsOpen="False"
+                IsClosable="False"
+                Severity="Warning" />
+
+            <!-- Preset Selector -->
+            <ComboBox
+                x:Name="PresetCombo"
+                Header="Protection preset"
+                HorizontalAlignment="Stretch"
+                SelectedIndex="0"
+                SelectionChanged="PresetCombo_SelectionChanged">
+                <ComboBoxItem Content="Read-only (no print, edit, or copy)" />
+                <ComboBoxItem Content="Allow printing only" />
+                <ComboBoxItem Content="Allow printing &amp; form filling" />
+                <ComboBoxItem Content="Password to open only (no restrictions)" />
+                <ComboBoxItem Content="Custom" />
+            </ComboBox>
+
+            <!-- Permissions Section -->
+            <Border
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="6"
+                Padding="12">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="Allowed actions" FontSize="13" FontWeight="SemiBold" />
+
+                    <ComboBox
+                        x:Name="PrintPermissionCombo"
+                        Header="Printing"
+                        HorizontalAlignment="Stretch"
+                        SelectedIndex="0"
+                        SelectionChanged="PermissionControl_Changed">
+                        <ComboBoxItem Content="Not allowed" />
+                        <ComboBoxItem Content="Low resolution (150 DPI)" />
+                        <ComboBoxItem Content="High resolution" />
+                    </ComboBox>
+
+                    <CheckBox
+                        x:Name="AllowModifyCheck"
+                        Content="Allow editing &amp; modifying document"
+                        IsChecked="False"
+                        Checked="PermissionControl_Changed"
+                        Unchecked="PermissionControl_Changed" />
+                    <CheckBox
+                        x:Name="AllowCopyCheck"
+                        Content="Allow copying text and images"
+                        IsChecked="False"
+                        Checked="PermissionControl_Changed"
+                        Unchecked="PermissionControl_Changed" />
+                    <CheckBox
+                        x:Name="AllowAnnotateCheck"
+                        Content="Allow commenting and filling forms"
+                        IsChecked="False"
+                        Checked="PermissionControl_Changed"
+                        Unchecked="PermissionControl_Changed" />
+                    <CheckBox
+                        x:Name="AllowAssembleCheck"
+                        Content="Allow page assembly (insert, rotate, delete pages)"
+                        IsChecked="False"
+                        Checked="PermissionControl_Changed"
+                        Unchecked="PermissionControl_Changed" />
+                </StackPanel>
+            </Border>
+
+            <!-- Open Password Section -->
+            <Border
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="6"
+                Padding="12">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="Password required to open (optional)" FontSize="13" FontWeight="SemiBold" />
+                    <TextBlock
+                        Text="Leave blank to let anyone open the PDF while keeping restrictions active."
+                        FontSize="11.5"
+                        TextWrapping="Wrap"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <PasswordBox
+                            x:Name="OpenPasswordBox"
+                            Grid.Column="0"
+                            Header="Open password"
+                            PlaceholderText="Optional"
+                            PasswordRevealMode="Peek"
+                            PasswordChanged="PasswordField_Changed" />
+                        <PasswordBox
+                            x:Name="OpenPasswordConfirmBox"
+                            Grid.Column="1"
+                            Header="Confirm open password"
+                            PlaceholderText="Re-enter"
+                            PasswordRevealMode="Peek"
+                            PasswordChanged="PasswordField_Changed" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- Owner / Permissions Password Section -->
+            <Border
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="6"
+                Padding="12">
+                <StackPanel Spacing="8">
+                    <Grid>
+                        <TextBlock Text="Permissions password (optional)" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <Button
+                            x:Name="GenerateOwnerPassBtn"
+                            HorizontalAlignment="Right"
+                            Height="28"
+                            Padding="10,0"
+                            FontSize="12"
+                            Click="GenerateOwnerPassBtn_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon Glyph="&#xE8AB;" FontSize="12" />
+                                <TextBlock Text="Generate" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+
+                    <CheckBox
+                        x:Name="AutoGenerateOwnerCheck"
+                        Content="Auto-generate strong permissions password"
+                        Checked="AutoGenerateOwnerCheck_Changed"
+                        Unchecked="AutoGenerateOwnerCheck_Changed" />
+
+                    <StackPanel x:Name="ManualOwnerPasswordPanel" Spacing="8">
+                        <TextBlock
+                            Text="Required to remove or change restrictions later. If left blank when restrictions are enabled, a strong password will be generated for you."
+                            FontSize="11.5"
+                            TextWrapping="Wrap"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <PasswordBox
+                                x:Name="OwnerPasswordBox"
+                                Grid.Column="0"
+                                Header="Permissions password"
+                                PlaceholderText="Optional"
+                                PasswordRevealMode="Peek"
+                                PasswordChanged="PasswordField_Changed" />
+                            <PasswordBox
+                                x:Name="OwnerPasswordConfirmBox"
+                                Grid.Column="1"
+                                Header="Confirm permissions password"
+                                PlaceholderText="Re-enter"
+                                PasswordRevealMode="Peek"
+                                PasswordChanged="PasswordField_Changed" />
+                        </Grid>
+                    </StackPanel>
+
+                    <StackPanel x:Name="GeneratedOwnerPasswordPanel" Spacing="8" Visibility="Collapsed">
+                        <TextBlock
+                            Text="Save this permissions password now. Without it, restrictions cannot be removed later."
+                            FontSize="11.5"
+                            TextWrapping="Wrap"
+                            Foreground="{ThemeResource SystemFillColorCautionBrush}" />
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox
+                                x:Name="GeneratedOwnerPasswordBox"
+                                Grid.Column="0"
+                                IsReadOnly="True"
+                                FontFamily="Consolas"
+                                AutomationProperties.Name="Generated permissions password" />
+                            <Button
+                                x:Name="CopyGeneratedPasswordBtn"
+                                Grid.Column="1"
+                                VerticalAlignment="Stretch"
+                                Click="CopyGeneratedPasswordBtn_Click"
+                                ToolTipService.ToolTip="Copy permissions password">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <FontIcon Glyph="&#xE8C8;" FontSize="13" />
+                                    <TextBlock x:Name="CopyGeneratedLabel" Text="Copy" FontSize="12" />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
+                        <CheckBox
+                            x:Name="SavedGeneratedPasswordCheck"
+                            Content="I have saved this permissions password"
+                            Checked="PasswordField_Changed"
+                            Unchecked="PasswordField_Changed" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Encryption Level -->
+            <ComboBox
+                x:Name="EncryptionCombo"
+                Header="Encryption strength"
+                HorizontalAlignment="Stretch"
+                SelectedIndex="0">
+                <ComboBoxItem Content="AES-256 (Recommended — PDF 2.0)" />
+                <ComboBoxItem Content="AES-128 (Maximum compatibility — PDF 1.6)" />
+            </ComboBox>
+
+            <TextBlock
+                Text="Note: PDF permission flags are enforced by compliant PDF readers and are not a substitute for an open password when protecting confidential content."
+                FontSize="11"
+                TextWrapping="Wrap"
+                Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+        </StackPanel>
+    </ScrollViewer>
+</ContentDialog>

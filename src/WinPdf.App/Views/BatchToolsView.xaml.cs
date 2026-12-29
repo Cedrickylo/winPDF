@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -22,6 +23,7 @@ public sealed partial class BatchToolsView : UserControl
     private BatchToolKind _activeTool = BatchToolKind.WordToPdf;
     private bool _isRunning;
     private bool _suppressNavChange;
+    private bool _syncingProtectPreset;
     private CancellationTokenSource? _batchCts;
 
     public BatchToolsView()
@@ -125,9 +127,18 @@ public sealed partial class BatchToolsView : UserControl
         {
             DispatcherQueue.TryEnqueue(() =>
             {
-                item.Status = BatchItemStatus.Failed;
-                item.StatusText = "Password protected";
-                item.ErrorTooltip = "This PDF is password-protected and cannot be batch processed.";
+                if (item.Descriptor.Kind == BatchToolKind.ProtectPdf)
+                {
+                    item.Status = BatchItemStatus.Ready;
+                    item.StatusText = "Password needed";
+                    item.ErrorTooltip = "This PDF is already protected. You will be prompted for its current owner password when running.";
+                }
+                else
+                {
+                    item.Status = BatchItemStatus.Failed;
+                    item.StatusText = "Password protected";
+                    item.ErrorTooltip = "This PDF is password-protected and cannot be batch processed.";
+                }
             });
         }
         catch
@@ -195,6 +206,7 @@ public sealed partial class BatchToolsView : UserControl
         MergeOptionsPanel.Visibility = tool == BatchToolKind.MergePdf ? Visibility.Visible : Visibility.Collapsed;
         SplitOptionsPanel.Visibility = tool == BatchToolKind.SplitPdf ? Visibility.Visible : Visibility.Collapsed;
         CompressOptionsPanel.Visibility = tool == BatchToolKind.CompressPdf ? Visibility.Visible : Visibility.Collapsed;
+        ProtectOptionsPanel.Visibility = tool == BatchToolKind.ProtectPdf ? Visibility.Visible : Visibility.Collapsed;
         PaperSizeOptionsPanel.Visibility = tool is BatchToolKind.WordToPdf or BatchToolKind.ExcelToPdf or BatchToolKind.RtfToPdf or BatchToolKind.TextToPdf
             ? Visibility.Visible
             : Visibility.Collapsed;
@@ -567,6 +579,62 @@ public sealed partial class BatchToolsView : UserControl
         var textFormat = (PdfTextExportFormat)Math.Clamp(PdfToTextFormatCombo.SelectedIndex, 0, 4);
         var openExplorerWhenDone = OpenExplorerCheckBox.IsChecked == true;
 
+        PdfProtectionOptions? batchProtectOptions = null;
+        if (tool == BatchToolKind.ProtectPdf)
+        {
+            var openPass = BatchProtectOpenPassBox.Password;
+            var autoGenOwner = BatchProtectAutoGenOwnerCheck.IsChecked == true;
+            var manualOwnerPass = autoGenOwner ? string.Empty : BatchProtectOwnerPassBox.Password;
+            var printPerm = (PdfPrintPermission)Math.Clamp(BatchProtectPrintCombo.SelectedIndex, 0, 2);
+            var allowModify = BatchProtectAllowModifyCheck.IsChecked == true;
+            var allowCopy = BatchProtectAllowCopyCheck.IsChecked == true;
+            var allowAnnotate = BatchProtectAllowAnnotateCheck.IsChecked == true;
+            var allowAssemble = BatchProtectAllowAssembleCheck.IsChecked == true;
+            var encryption = BatchProtectEncryptionCombo.SelectedIndex == 1
+                ? PdfEncryptionAlgorithm.Aes128
+                : PdfEncryptionAlgorithm.Aes256;
+
+            var candidate = new PdfProtectionOptions(
+                UserPassword: string.IsNullOrEmpty(openPass) ? null : openPass,
+                OwnerPassword: string.IsNullOrEmpty(manualOwnerPass) ? null : manualOwnerPass,
+                PrintPermission: printPerm,
+                AllowModify: allowModify,
+                AllowCopyOrExtract: allowCopy,
+                AllowAnnotateAndFillForms: allowAnnotate,
+                AllowAssemble: allowAssemble,
+                Encryption: encryption);
+
+            if (!candidate.HasAnyProtection)
+            {
+                await ShowDialogAsync("No protection selected", "Set an open password or enable at least one permission restriction before protecting PDFs.");
+                return;
+            }
+
+            if (candidate.HasAnyRestriction
+                && !string.IsNullOrEmpty(candidate.UserPassword)
+                && !string.IsNullOrEmpty(candidate.OwnerPassword)
+                && string.Equals(candidate.UserPassword, candidate.OwnerPassword, StringComparison.Ordinal))
+            {
+                await ShowDialogAsync("Invalid passwords", "The permissions password must be different from the open password when restrictions are enabled.");
+                return;
+            }
+
+            batchProtectOptions = candidate;
+
+            // Prompt per-file for any already-protected PDFs before starting the batch loop.
+            foreach (var item in selected)
+            {
+                if (!await PdfDocumentEditService.HasOwnerAccessAsync(item.FilePath, item.InputPassword))
+                {
+                    var entered = await PromptForBatchFileOwnerPasswordAsync(item.FileName);
+                    if (entered is not null)
+                        item.InputPassword = entered;
+                }
+            }
+        }
+
+        var generatedPasswords = new List<(string FileName, string OutputPath, string OwnerPassword)>();
+
         SetRunningState(true, selected.Count);
 
         var oldCts = Interlocked.Exchange(ref _batchCts, new CancellationTokenSource());
@@ -742,6 +810,26 @@ public sealed partial class BatchToolsView : UserControl
                                 item.IsOutputDirectory = false;
                                 item.StatusText = res.SavingsPercent >= 0.5 ? $"Saved {res.SavingsPercent:F0}%" : "Optimized";
                                 primaryOutputForExplorer ??= res.OutputPath;
+                                break;
+                            }
+
+                            case BatchToolKind.ProtectPdf:
+                            {
+                                var outPath = GetUniquePath(outputDir, $"{baseName}_protected.pdf");
+                                var res = await PdfDocumentEditService.ProtectAsync(
+                                    item.FilePath,
+                                    outPath,
+                                    batchProtectOptions!,
+                                    ct: ct,
+                                    currentPassword: item.InputPassword);
+                                if (res.OwnerPasswordAutoGenerated)
+                                    generatedPasswords.Add((Path.GetFileName(outPath), outPath, res.EffectiveOwnerPassword));
+                                item.OutputPath = outPath;
+                                item.IsOutputDirectory = false;
+                                item.StatusText = res.AppliedEncryption == PdfEncryptionAlgorithm.Aes256
+                                    ? "Protected (AES-256)"
+                                    : "Protected (AES-128)";
+                                primaryOutputForExplorer ??= outPath;
                                 break;
                             }
 
@@ -942,6 +1030,11 @@ public sealed partial class BatchToolsView : UserControl
                 BatchProgressSummaryText.Text = $"{failedCount} file{(failedCount == 1 ? "" : "s")} failed. Hover the Failed status for error details.";
             }
 
+            if (generatedPasswords.Count > 0)
+            {
+                await ShowGeneratedPasswordsSummaryDialogAsync(generatedPasswords);
+            }
+
             if (openExplorerWhenDone && succeededCount > 0 && !cancelled)
             {
                 if (!string.IsNullOrWhiteSpace(primaryOutputForExplorer) && File.Exists(primaryOutputForExplorer))
@@ -1005,8 +1098,189 @@ public sealed partial class BatchToolsView : UserControl
         BatchToolKind.MergePdf => "Merging...",
         BatchToolKind.SplitPdf => "Splitting...",
         BatchToolKind.CompressPdf => "Compressing...",
+        BatchToolKind.ProtectPdf => "Protecting...",
         _ => "Converting..."
     };
+
+    private void BatchProtectPresetCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingProtectPreset || BatchProtectPresetCombo is null || BatchProtectPrintCombo is null) return;
+        _syncingProtectPreset = true;
+        try
+        {
+            switch (BatchProtectPresetCombo.SelectedIndex)
+            {
+                case 0: // Read-only
+                    BatchProtectPrintCombo.SelectedIndex = 0;
+                    BatchProtectAllowModifyCheck.IsChecked = false;
+                    BatchProtectAllowCopyCheck.IsChecked = false;
+                    BatchProtectAllowAnnotateCheck.IsChecked = false;
+                    BatchProtectAllowAssembleCheck.IsChecked = false;
+                    break;
+                case 1: // Allow printing only
+                    BatchProtectPrintCombo.SelectedIndex = 2;
+                    BatchProtectAllowModifyCheck.IsChecked = false;
+                    BatchProtectAllowCopyCheck.IsChecked = false;
+                    BatchProtectAllowAnnotateCheck.IsChecked = false;
+                    BatchProtectAllowAssembleCheck.IsChecked = false;
+                    break;
+                case 2: // Allow printing & forms
+                    BatchProtectPrintCombo.SelectedIndex = 2;
+                    BatchProtectAllowModifyCheck.IsChecked = false;
+                    BatchProtectAllowCopyCheck.IsChecked = false;
+                    BatchProtectAllowAnnotateCheck.IsChecked = true;
+                    BatchProtectAllowAssembleCheck.IsChecked = false;
+                    break;
+                case 3: // Open password only
+                    BatchProtectPrintCombo.SelectedIndex = 2;
+                    BatchProtectAllowModifyCheck.IsChecked = true;
+                    BatchProtectAllowCopyCheck.IsChecked = true;
+                    BatchProtectAllowAnnotateCheck.IsChecked = true;
+                    BatchProtectAllowAssembleCheck.IsChecked = true;
+                    break;
+            }
+        }
+        finally
+        {
+            _syncingProtectPreset = false;
+        }
+    }
+
+    private void BatchProtectPermission_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_syncingProtectPreset || BatchProtectPresetCombo is null) return;
+        _syncingProtectPreset = true;
+        try
+        {
+            BatchProtectPresetCombo.SelectedIndex = 4; // Custom
+        }
+        finally
+        {
+            _syncingProtectPreset = false;
+        }
+    }
+
+    private void BatchProtectAutoGenOwnerCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (BatchProtectOwnerPassBox is null || BatchProtectAutoGenOwnerCheck is null) return;
+        BatchProtectOwnerPassBox.IsEnabled = BatchProtectAutoGenOwnerCheck.IsChecked != true;
+    }
+
+    private async Task<string?> PromptForBatchFileOwnerPasswordAsync(string fileName)
+    {
+        if (XamlRoot is null) return null;
+
+        var passBox = new PasswordBox
+        {
+            Header = "Current permissions (owner) password",
+            PlaceholderText = "Enter owner password",
+            PasswordRevealMode = PasswordRevealMode.Peek
+        };
+        var panel = new StackPanel { Spacing = 8, MinWidth = 340 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = $"\"{fileName}\" is already protected. Enter its current owner password to re-protect it (or Cancel to skip).",
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 12.5
+        });
+        panel.Children.Add(passBox);
+
+        var dlg = new ContentDialog
+        {
+            Title = "Owner password required",
+            Content = panel,
+            PrimaryButtonText = "Continue",
+            CloseButtonText = "Skip",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot,
+            RequestedTheme = SystemEffectsService.EffectiveTheme
+        };
+
+        var result = await DialogAccessibilityHelper.ShowWithFocusManagementAsync(dlg, passBox);
+        return result == ContentDialogResult.Primary ? passBox.Password : null;
+    }
+
+    private async Task ShowGeneratedPasswordsSummaryDialogAsync(
+        IReadOnlyList<(string FileName, string OutputPath, string OwnerPassword)> entries)
+    {
+        if (XamlRoot is null || entries.Count == 0) return;
+
+        var summaryLines = new StringBuilder();
+        var csvLines = new StringBuilder();
+        csvLines.AppendLine("FileName,OutputPath,PermissionsPassword");
+        foreach (var (fileName, outputPath, ownerPass) in entries)
+        {
+            summaryLines.AppendLine($"{fileName}  ->  {ownerPass}");
+            csvLines.AppendLine($"\"{fileName.Replace("\"", "\"\"")}\",\"{outputPath.Replace("\"", "\"\"")}\",\"{ownerPass.Replace("\"", "\"\"")}\"");
+        }
+
+        var summaryText = summaryLines.ToString().TrimEnd();
+        var box = new TextBox
+        {
+            Text = summaryText,
+            IsReadOnly = true,
+            AcceptsReturn = true,
+            FontFamily = new FontFamily("Consolas"),
+            FontSize = 12,
+            MaxHeight = 240
+        };
+        ScrollViewer.SetVerticalScrollBarVisibility(box, ScrollBarVisibility.Auto);
+
+        var copyBtn = new Button { Content = "Copy all" };
+        copyBtn.Click += (_, _) =>
+        {
+            var dp = new DataPackage();
+            dp.SetText(summaryText);
+            Clipboard.SetContent(dp);
+            copyBtn.Content = "Copied";
+        };
+
+        var saveCsvBtn = new Button { Content = "Save CSV..." };
+        saveCsvBtn.Click += async (_, _) =>
+        {
+            var window = App.FindWindowForContent(this);
+            if (window is null) return;
+            var picker = new FileSavePicker
+            {
+                SuggestedStartLocation = PickerLocationId.DocumentsLibrary,
+                SuggestedFileName = $"WinPDF_PermissionsPasswords_{DateTime.Now:yyyyMMdd_HHmm}"
+            };
+            picker.FileTypeChoices.Add("CSV file", [".csv"]);
+            InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(window));
+            var file = await picker.PickSaveFileAsync();
+            if (file is not null)
+            {
+                await File.WriteAllTextAsync(file.Path, csvLines.ToString(), Encoding.UTF8);
+                saveCsvBtn.Content = "Saved CSV";
+            }
+        };
+
+        var actionsRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        actionsRow.Children.Add(copyBtn);
+        actionsRow.Children.Add(saveCsvBtn);
+
+        var panel = new StackPanel { Spacing = 10, MinWidth = 460 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = "Save these auto-generated permissions passwords now. Without them, security restrictions cannot be removed from these PDFs later.",
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 12.5
+        });
+        panel.Children.Add(box);
+        panel.Children.Add(actionsRow);
+
+        var dlg = new ContentDialog
+        {
+            Title = "Generated permissions passwords",
+            Content = panel,
+            CloseButtonText = "Done",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = XamlRoot,
+            RequestedTheme = SystemEffectsService.EffectiveTheme
+        };
+
+        await DialogAccessibilityHelper.ShowWithFocusManagementAsync(dlg, copyBtn);
+    }
 
     private static string EnsurePdfExtension(string? rawName, string fallback)
     {

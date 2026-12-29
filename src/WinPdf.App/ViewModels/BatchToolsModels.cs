@@ -24,7 +24,8 @@ public enum BatchToolKind
     PdfToJpeg = 15,
     PdfToHtml = 16,
     PdfToXml = 17,
-    PdfToRtf = 18
+    PdfToRtf = 18,
+    ProtectPdf = 19
 }
 
 public enum BatchItemStatus
@@ -93,6 +94,20 @@ public static class BatchToolCatalog
             ShowRangeColumn: false,
             ShowSplitColumn: false,
             ShowSizeColumns: true,
+            SupportsReorder: false),
+
+        [BatchToolKind.ProtectPdf] = new(
+            BatchToolKind.ProtectPdf,
+            "Protect PDF",
+            "Lock PDFs with open passwords and permission restrictions (printing, editing, copying, forms)",
+            "Protect",
+            [".pdf"],
+            ".pdf",
+            AcceptsPdfInput: true,
+            ShowPageCountColumn: true,
+            ShowRangeColumn: false,
+            ShowSplitColumn: false,
+            ShowSizeColumns: false,
             SupportsReorder: false),
 
         [BatchToolKind.WordToPdf] = new(
@@ -360,6 +375,9 @@ public sealed partial class BatchQueueItem : ObservableObject
     public long FileSizeBytes { get; }
     public string FileSizeDisplay { get; }
     public BatchToolDescriptor Descriptor { get; }
+
+    /// <summary>Optional current/owner password supplied by the user for already-protected PDF inputs.</summary>
+    public string? InputPassword { get; set; }
 
     [ObservableProperty]
     public partial bool IsSelected { get; set; } = true;

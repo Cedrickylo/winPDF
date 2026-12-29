@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using PdfSharp.Drawing;
 using PdfSharp.Fonts;
 using PdfSharp.Pdf;
@@ -700,6 +701,187 @@ public static class PdfDocumentEditService
         return null;
     }
 
+    /// <summary>
+    /// Indicates whether PDFsharp supports AES-256 (PDF 2.0, V=5) encryption.
+    /// </summary>
+    public static bool IsAes256Supported => true;
+
+    /// <summary>
+    /// Generates a cryptographically strong password suitable for PDF owner/permissions locking.
+    /// </summary>
+    public static string GenerateStrongPassword(int length = 24)
+    {
+        if (length < 16) length = 16;
+
+        const string upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+        const string lower = "abcdefghijkmnopqrstuvwxyz";
+        const string digits = "23456789";
+        const string symbols = "!@#$%^&*-_=+";
+        const string all = upper + lower + digits + symbols;
+
+        var chars = new char[length];
+        chars[0] = upper[RandomNumberGenerator.GetInt32(upper.Length)];
+        chars[1] = lower[RandomNumberGenerator.GetInt32(lower.Length)];
+        chars[2] = digits[RandomNumberGenerator.GetInt32(digits.Length)];
+        chars[3] = symbols[RandomNumberGenerator.GetInt32(symbols.Length)];
+
+        for (var i = 4; i < length; i++)
+            chars[i] = all[RandomNumberGenerator.GetInt32(all.Length)];
+
+        // Fisher-Yates shuffle using CSPRNG
+        for (var i = length - 1; i > 0; i--)
+        {
+            var j = RandomNumberGenerator.GetInt32(i + 1);
+            (chars[i], chars[j]) = (chars[j], chars[i]);
+        }
+
+        return new string(chars);
+    }
+
+    /// <summary>
+    /// Checks whether the supplied password grants owner-level access (or the document is unencrypted).
+    /// Returns false if the password is wrong or only grants user-level access.
+    /// </summary>
+    public static Task<bool> HasOwnerAccessAsync(
+        string filePath,
+        string? password = null,
+        CancellationToken ct = default)
+    {
+        return Task.Run(() =>
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                using var doc = string.IsNullOrEmpty(password)
+                    ? PdfReader.Open(filePath, PdfDocumentOpenMode.Modify)
+                    : PdfReader.Open(filePath, password, PdfDocumentOpenMode.Modify);
+
+                return VerifyOwnerPermissionsWithPdfium(filePath, password);
+            }
+            catch (PdfReaderException)
+            {
+                return false;
+            }
+        }, ct);
+    }
+
+    private static bool VerifyOwnerPermissionsWithPdfium(string filePath, string? password)
+    {
+        try
+        {
+            using var session = WinPdf.Core.Rendering.PdfiumDocumentSession.Open(filePath, password);
+            // In PDFium, opening an encrypted document with the owner password grants full permissions (0xFFFFFFFF),
+            // whereas opening with a user password (or empty user password) returns the restricted permission flags.
+            return !session.Permissions.HasAnyRestriction;
+        }
+        catch (PdfPasswordRequiredException)
+        {
+            return false;
+        }
+    }
+
+    private static PdfDocument OpenForSecurityChange(string filePath, string? password)
+    {
+        // 1. Verify via PDFium first: catches missing/wrong passwords and user-only passwords on restricted PDFs.
+        if (!VerifyOwnerPermissionsWithPdfium(filePath, password))
+            throw new UnauthorizedAccessException(
+                "The owner (permissions) password is required to modify or remove this PDF's security settings.");
+
+        try
+        {
+            return string.IsNullOrEmpty(password)
+                ? PdfReader.Open(filePath, PdfDocumentOpenMode.Modify)
+                : PdfReader.Open(filePath, password, PdfDocumentOpenMode.Modify);
+        }
+        catch (PdfReaderException ex)
+        {
+            // If PDFsharp rejected Modify access due to password/owner permissions, never fall back to Import.
+            if (ex.Message.Contains("password", StringComparison.OrdinalIgnoreCase)
+                || ex.Message.Contains("owner", StringComparison.OrdinalIgnoreCase)
+                || ex.Message.Contains("encrypt", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new UnauthorizedAccessException(
+                    "The owner (permissions) password is required to modify or remove this PDF's security settings.", ex);
+            }
+
+            // Unencrypted PDF with a structural quirk -> safe to fall back to OpenForModify.
+            return PdfAnnotationSaver.OpenForModify(filePath, password);
+        }
+    }
+
+    public static Task<PdfProtectionResult> ProtectAsync(
+        string sourceFilePath,
+        string destinationFilePath,
+        PdfProtectionOptions options,
+        CancellationToken ct = default,
+        string? currentPassword = null)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (!options.HasAnyProtection)
+            throw new ArgumentException("At least an open password or one permission restriction must be enabled.", nameof(options));
+
+        var ownerPassword = options.OwnerPassword;
+        var autoGenerated = false;
+        if (string.IsNullOrEmpty(ownerPassword))
+        {
+            if (!options.HasAnyRestriction && !string.IsNullOrEmpty(options.UserPassword))
+            {
+                ownerPassword = options.UserPassword;
+            }
+            else
+            {
+                ownerPassword = GenerateStrongPassword(24);
+                autoGenerated = true;
+            }
+        }
+
+        var appliedEncryption = options.Encryption == PdfEncryptionAlgorithm.Aes128
+            ? PdfEncryptionAlgorithm.Aes128
+            : PdfEncryptionAlgorithm.Aes256;
+
+        return Task.Run(() =>
+        {
+            ct.ThrowIfCancellationRequested();
+            var tempOut = Path.Combine(
+                Path.GetDirectoryName(destinationFilePath) ?? Path.GetTempPath(),
+                $".winpdf_protect_{Guid.NewGuid():N}.tmp");
+
+            try
+            {
+                using (var doc = OpenForSecurityChange(sourceFilePath, currentPassword))
+                {
+                    var sec = doc.SecuritySettings;
+                    var handler = doc.SecurityHandler;
+
+                    if (appliedEncryption == PdfEncryptionAlgorithm.Aes256)
+                        handler.SetEncryptionToV5(encryptMetadata: true);
+                    else
+                        handler.SetEncryptionToV4UsingAES(encryptMetadata: true);
+
+                    sec.UserPassword = options.UserPassword ?? string.Empty;
+                    sec.OwnerPassword = ownerPassword;
+                    sec.PermitPrint = options.PrintPermission != PdfPrintPermission.None;
+                    sec.PermitFullQualityPrint = options.PrintPermission == PdfPrintPermission.HighQuality;
+                    sec.PermitModifyDocument = options.AllowModify;
+                    sec.PermitExtractContent = options.AllowCopyOrExtract;
+                    sec.PermitAnnotations = options.AllowAnnotateAndFillForms;
+                    sec.PermitFormsFill = options.AllowAnnotateAndFillForms;
+                    sec.PermitAssembleDocument = options.AllowAssemble;
+
+                    doc.Save(tempOut);
+                }
+
+                File.Move(tempOut, destinationFilePath, overwrite: true);
+                return new PdfProtectionResult(ownerPassword, autoGenerated, appliedEncryption);
+            }
+            catch
+            {
+                try { if (File.Exists(tempOut)) File.Delete(tempOut); } catch { }
+                throw;
+            }
+        }, ct);
+    }
+
     public static Task ProtectWithPasswordAsync(
         string sourceFilePath,
         string destinationFilePath,
@@ -708,22 +890,20 @@ public static class PdfDocumentEditService
         CancellationToken ct = default,
         string? currentPassword = null)
     {
-        return RunModifyAsync(sourceFilePath, destinationFilePath, currentPassword, doc =>
-        {
-            var sec = doc.SecuritySettings;
-            sec.UserPassword = userPassword;
-            sec.OwnerPassword = string.IsNullOrWhiteSpace(ownerPassword) ? userPassword : ownerPassword;
-            sec.PermitAnnotations = true;
-            sec.PermitAssembleDocument = false;
-            sec.PermitExtractContent = false;
-            sec.PermitFormsFill = true;
-            sec.PermitFullQualityPrint = true;
-            sec.PermitModifyDocument = false;
-            sec.PermitPrint = true;
-        }, ct);
+        var options = new PdfProtectionOptions(
+            UserPassword: userPassword,
+            OwnerPassword: string.IsNullOrWhiteSpace(ownerPassword) ? userPassword : ownerPassword,
+            PrintPermission: PdfPrintPermission.HighQuality,
+            AllowModify: false,
+            AllowCopyOrExtract: false,
+            AllowAnnotateAndFillForms: true,
+            AllowAssemble: false,
+            Encryption: PdfEncryptionAlgorithm.Auto);
+
+        return ProtectAsync(sourceFilePath, destinationFilePath, options, ct, currentPassword);
     }
 
-    public static Task RemovePasswordAsync(
+    public static Task<PdfUnlockResult> RemoveProtectionAsync(
         string sourceFilePath,
         string destinationFilePath,
         string? currentPassword,
@@ -738,6 +918,28 @@ public static class PdfDocumentEditService
 
             try
             {
+                // Verify owner access first (never allow unlocking without owner password).
+                using var doc = OpenForSecurityChange(sourceFilePath, currentPassword);
+
+                // 1. Primary path: decrypt in place to preserve AcroForm fields, bookmarks/outlines, attachments, and metadata.
+                try
+                {
+                    doc.SecurityHandler.SetEncryptionToNoneAndResetPasswords();
+
+                    doc.Save(tempOut);
+                    File.Move(tempOut, destinationFilePath, overwrite: true);
+                    return new PdfUnlockResult(UsedPageCopyFallback: false);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch
+                {
+                    // Fallback to page-copy rebuild only if in-place save fails structurally (owner access already verified above).
+                    try { if (File.Exists(tempOut)) File.Delete(tempOut); } catch { }
+                }
+
                 using (var input = string.IsNullOrEmpty(currentPassword)
                     ? PdfReader.Open(sourceFilePath, PdfDocumentOpenMode.Import)
                     : PdfReader.Open(sourceFilePath, currentPassword, PdfDocumentOpenMode.Import))
@@ -745,6 +947,9 @@ public static class PdfDocumentEditService
                 {
                     output.Info.Title = input.Info.Title;
                     output.Info.Author = input.Info.Author;
+                    output.Info.Subject = input.Info.Subject;
+                    output.Info.Keywords = input.Info.Keywords;
+                    output.Info.Creator = input.Info.Creator;
                     for (var i = 0; i < input.PageCount; i++)
                     {
                         ct.ThrowIfCancellationRequested();
@@ -754,6 +959,7 @@ public static class PdfDocumentEditService
                 }
 
                 File.Move(tempOut, destinationFilePath, overwrite: true);
+                return new PdfUnlockResult(UsedPageCopyFallback: true);
             }
             catch
             {
@@ -762,6 +968,13 @@ public static class PdfDocumentEditService
             }
         }, ct);
     }
+
+    public static Task RemovePasswordAsync(
+        string sourceFilePath,
+        string destinationFilePath,
+        string? currentPassword,
+        CancellationToken ct = default)
+        => RemoveProtectionAsync(sourceFilePath, destinationFilePath, currentPassword, ct);
 
     private static Task RunModifyAsync(
         string sourceFilePath,

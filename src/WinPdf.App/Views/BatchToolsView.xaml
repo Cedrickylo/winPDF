@@ -37,6 +37,11 @@
                     <FontIcon Glyph="&#xE7B8;" />
                 </NavigationViewItem.Icon>
             </NavigationViewItem>
+            <NavigationViewItem x:Name="NavProtectPdf" Content="Protect PDF" Tag="ProtectPdf">
+                <NavigationViewItem.Icon>
+                    <FontIcon Glyph="&#xE72E;" />
+                </NavigationViewItem.Icon>
+            </NavigationViewItem>
             <NavigationViewItem x:Name="NavFillForm" Content="Fill Form" Tag="FillForm">
                 <NavigationViewItem.Icon>
                     <FontIcon Glyph="&#xE9D5;" />
@@ -638,6 +643,71 @@
                             <ComboBoxItem Content="Medium (Balanced — 150 DPI)" />
                             <ComboBoxItem Content="High (Smallest file — 105 DPI)" />
                         </ComboBox>
+                    </StackPanel>
+
+                    <!-- Protect PDF Options -->
+                    <StackPanel x:Name="ProtectOptionsPanel" Spacing="10" Visibility="Collapsed">
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <ComboBox
+                                x:Name="BatchProtectPresetCombo"
+                                Header="Preset"
+                                Width="230"
+                                SelectedIndex="0"
+                                SelectionChanged="BatchProtectPresetCombo_SelectionChanged">
+                                <ComboBoxItem Content="Read-only (no print, edit, copy)" />
+                                <ComboBoxItem Content="Allow printing only" />
+                                <ComboBoxItem Content="Allow printing &amp; forms" />
+                                <ComboBoxItem Content="Open password only" />
+                                <ComboBoxItem Content="Custom" />
+                            </ComboBox>
+                            <ComboBox
+                                x:Name="BatchProtectPrintCombo"
+                                Header="Printing"
+                                Width="175"
+                                SelectedIndex="0"
+                                SelectionChanged="BatchProtectPermission_Changed">
+                                <ComboBoxItem Content="Not allowed" />
+                                <ComboBoxItem Content="Low resolution (150 DPI)" />
+                                <ComboBoxItem Content="High resolution" />
+                            </ComboBox>
+                            <ComboBox
+                                x:Name="BatchProtectEncryptionCombo"
+                                Header="Encryption"
+                                Width="185"
+                                SelectedIndex="0">
+                                <ComboBoxItem Content="AES-256 (PDF 2.0)" />
+                                <ComboBoxItem Content="AES-128 (Compatibility)" />
+                            </ComboBox>
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" Spacing="16">
+                            <CheckBox x:Name="BatchProtectAllowModifyCheck" Content="Allow editing" IsChecked="False" Checked="BatchProtectPermission_Changed" Unchecked="BatchProtectPermission_Changed" />
+                            <CheckBox x:Name="BatchProtectAllowCopyCheck" Content="Allow copying" IsChecked="False" Checked="BatchProtectPermission_Changed" Unchecked="BatchProtectPermission_Changed" />
+                            <CheckBox x:Name="BatchProtectAllowAnnotateCheck" Content="Allow commenting &amp; forms" IsChecked="False" Checked="BatchProtectPermission_Changed" Unchecked="BatchProtectPermission_Changed" />
+                            <CheckBox x:Name="BatchProtectAllowAssembleCheck" Content="Allow page assembly" IsChecked="False" Checked="BatchProtectPermission_Changed" Unchecked="BatchProtectPermission_Changed" />
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <PasswordBox
+                                x:Name="BatchProtectOpenPassBox"
+                                Header="Open password (optional)"
+                                PlaceholderText="Leave blank for open access"
+                                PasswordRevealMode="Peek"
+                                Width="200" />
+                            <PasswordBox
+                                x:Name="BatchProtectOwnerPassBox"
+                                Header="Permissions password (optional)"
+                                PlaceholderText="Blank = auto-generate per file"
+                                PasswordRevealMode="Peek"
+                                Width="220" />
+                            <CheckBox
+                                x:Name="BatchProtectAutoGenOwnerCheck"
+                                Content="Auto-generate unique owner password per file"
+                                VerticalAlignment="Bottom"
+                                Margin="0,0,0,4"
+                                Checked="BatchProtectAutoGenOwnerCheck_Changed"
+                                Unchecked="BatchProtectAutoGenOwnerCheck_Changed" />
+                        </StackPanel>
                     </StackPanel>
 
                     <!-- Paper Size Options (Word / Excel / RTF / Text to PDF) -->
