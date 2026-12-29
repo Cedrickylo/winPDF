@@ -95,6 +95,18 @@ public sealed partial class DocumentTabView
         var total = _vm.PageCount;
         OrganizeSelectionBadge.Text = sel == 0 ? $"All ({total})" : $"{sel} of {total}";
 
+        var showSelectionPopup = _vm.ActiveMode == AppWorkspaceMode.Organize && sel > 0;
+        OrganizeSelectionPopup.Opacity = showSelectionPopup ? 1.0 : 0.0;
+        OrganizeSelectionPopup.Translation = showSelectionPopup
+            ? System.Numerics.Vector3.Zero
+            : new System.Numerics.Vector3(0, -14, 0);
+        OrganizeSelectionPopup.IsHitTestVisible = showSelectionPopup;
+        if (showSelectionPopup)
+        {
+            OrganizePopupCountText.Text = $"{sel} of {total} selected";
+            OrganizePopupSelectAllBtn.IsEnabled = sel < total;
+        }
+
         if (_vm.ActiveMode == AppWorkspaceMode.Organize)
         {
             UndoAnnotBtn.IsEnabled = _vm.CanUndoDocument;

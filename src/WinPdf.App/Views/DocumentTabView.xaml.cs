@@ -120,6 +120,8 @@ public sealed partial class DocumentTabView : UserControl
         RightPaneSlideTrans.Duration = durSlide;
         SearchOpacityTrans.Duration = durFast;
         SearchSlideTrans.Duration = durSlide;
+        OrganizePopupOpacityTrans.Duration = durFast;
+        OrganizePopupSlideTrans.Duration = durSlide;
 
         ViewModeFlyoutRoot.RequestedTheme = SystemEffectsService.EffectiveTheme;
         SystemEffectsService.ApplyToFlyout(ViewModeFlyout);
@@ -136,6 +138,7 @@ public sealed partial class DocumentTabView : UserControl
         SystemEffectsService.ApplyToFlyout(ConvertOverflowFlyout);
         SystemEffectsService.ApplyToFlyout(CustomColorFlyout);
         SystemEffectsService.ApplyToFloatingSurface(SearchBarBorder);
+        SystemEffectsService.ApplyToFloatingSurface(OrganizeSelectionPopup);
         SyncAnnotationToolUi();
     }
 
@@ -222,7 +225,7 @@ public sealed partial class DocumentTabView : UserControl
         ViewModeLabel.Visibility = compactControls ? Visibility.Collapsed : Visibility.Visible;
         ViewModeChevron.Visibility = compactControls ? Visibility.Collapsed : Visibility.Visible;
         ViewModeButton.Padding = compactControls ? new Thickness(7, 0, 7, 0) : new Thickness(8, 0, 8, 0);
-        ModeDropdownCombo.Width = ultraCompact ? 86 : (compactControls ? 96 : 104);
+        ModeDropdownCombo.Width = 112;
         SearchQueryBox.Width = ultraCompact ? 148 : 232;
         UpdateSecurityBadgeLayout(w);
 
