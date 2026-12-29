@@ -229,6 +229,168 @@
         </Setter>
     </Style>
 
+    <!-- Exact-rect Windows 11 Fluent inline PDF AcroForm TextBox (zero min-size inflation, inset accent focus indicator) -->
+    <Style x:Key="PdfFormTextBoxStyle" TargetType="TextBox">
+        <Setter Property="MinWidth" Value="0" />
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="CornerRadius" Value="0" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Padding" Value="3,0,3,0" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="SelectionHighlightColor" Value="{ThemeResource TextControlSelectionHighlightColor}" />
+        <Setter Property="UseSystemFocusVisuals" Value="False" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="TextBox">
+                    <Grid>
+                        <VisualStateManager.VisualStateGroups>
+                            <VisualStateGroup x:Name="CommonStates">
+                                <VisualState x:Name="Normal" />
+                                <VisualState x:Name="PointerOver">
+                                    <VisualState.Setters>
+                                        <Setter Target="HoverTint.Opacity" Value="0.09" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="Focused">
+                                    <VisualState.Setters>
+                                        <Setter Target="FocusRing.Opacity" Value="1" />
+                                        <Setter Target="FocusBottomBar.Opacity" Value="1" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="Disabled">
+                                    <VisualState.Setters>
+                                        <Setter Target="ContentElement.Opacity" Value="0.65" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                            </VisualStateGroup>
+                        </VisualStateManager.VisualStateGroups>
+
+                        <!-- Inset 1px so the PDF's own crisp vector border around the field remains untouched -->
+                        <Border
+                            x:Name="BgFill"
+                            Margin="1"
+                            Background="{TemplateBinding Background}" />
+
+                        <Border
+                            x:Name="HoverTint"
+                            Margin="1"
+                            Background="{ThemeResource AccentFillColorDefaultBrush}"
+                            Opacity="0"
+                            IsHitTestVisible="False" />
+
+                        <ScrollViewer
+                            x:Name="ContentElement"
+                            Margin="1,-4,1,-4"
+                            Padding="{TemplateBinding Padding}"
+                            HorizontalScrollMode="{TemplateBinding ScrollViewer.HorizontalScrollMode}"
+                            HorizontalScrollBarVisibility="Hidden"
+                            VerticalScrollMode="{TemplateBinding ScrollViewer.VerticalScrollMode}"
+                            VerticalScrollBarVisibility="Hidden"
+                            IsTabStop="False"
+                            VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                            HorizontalAlignment="Stretch" />
+
+                        <!-- Crisp inset Windows 11 Fluent accent focus border + subtle bottom indicator -->
+                        <Border
+                            x:Name="FocusRing"
+                            BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
+                            BorderThickness="1"
+                            Opacity="0"
+                            IsHitTestVisible="False" />
+
+                        <Border
+                            x:Name="FocusBottomBar"
+                            Height="1.5"
+                            VerticalAlignment="Bottom"
+                            Background="{ThemeResource AccentFillColorDefaultBrush}"
+                            Opacity="0"
+                            IsHitTestVisible="False" />
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Exact-rect Windows 11 Fluent inline PDF AcroForm button (CheckBox, RadioButton, Dropdown trigger) -->
+    <Style x:Key="PdfFormInlineButtonStyle" TargetType="Button">
+        <Setter Property="MinWidth" Value="0" />
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="CornerRadius" Value="0" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="VerticalContentAlignment" Value="Stretch" />
+        <Setter Property="UseSystemFocusVisuals" Value="False" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Grid>
+                        <VisualStateManager.VisualStateGroups>
+                            <VisualStateGroup x:Name="CommonStates">
+                                <VisualState x:Name="Normal" />
+                                <VisualState x:Name="PointerOver">
+                                    <VisualState.Setters>
+                                        <Setter Target="HoverWash.Opacity" Value="0.14" />
+                                        <Setter Target="FocusRing.Opacity" Value="0.55" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="Pressed">
+                                    <VisualState.Setters>
+                                        <Setter Target="HoverWash.Opacity" Value="0.22" />
+                                        <Setter Target="FocusRing.Opacity" Value="0.9" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="Disabled">
+                                    <VisualState.Setters>
+                                        <Setter Target="ContentPresenter.Opacity" Value="0.65" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                            </VisualStateGroup>
+                            <VisualStateGroup x:Name="FocusStates">
+                                <VisualState x:Name="Unfocused" />
+                                <VisualState x:Name="Focused">
+                                    <VisualState.Setters>
+                                        <Setter Target="FocusRing.Opacity" Value="1" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="PointerFocused">
+                                    <VisualState.Setters>
+                                        <Setter Target="FocusRing.Opacity" Value="0.85" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                            </VisualStateGroup>
+                        </VisualStateManager.VisualStateGroups>
+
+                        <Border
+                            Margin="1"
+                            Background="{TemplateBinding Background}" />
+
+                        <Border
+                            x:Name="HoverWash"
+                            Margin="1"
+                            Background="{ThemeResource AccentFillColorDefaultBrush}"
+                            Opacity="0"
+                            IsHitTestVisible="False" />
+
+                        <ContentPresenter
+                            x:Name="ContentPresenter"
+                            HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                            VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+
+                        <Border
+                            x:Name="FocusRing"
+                            BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
+                            BorderThickness="1"
+                            Opacity="0"
+                            IsHitTestVisible="False" />
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <!-- Native Windows caption button (transparent at rest, subtle hover) -->
     <Style x:Key="CaptionUtilityButtonStyle" TargetType="Button">
         <Setter Property="Width" Value="46" />

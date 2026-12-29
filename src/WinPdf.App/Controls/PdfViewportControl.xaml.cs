@@ -1038,12 +1038,26 @@ public sealed partial class PdfViewportControl : UserControl
         {
             foreach (var child in slot.Interactive.Children)
             {
-                if (child is Control ctrl && ReferenceEquals(ctrl.Tag, field))
+                if (child is FrameworkElement fe && ReferenceEquals(fe.Tag, field))
                 {
-                    ctrl.Focus(FocusState.Programmatic);
-                    if (ctrl is TextBox tb)
-                        tb.SelectAll();
-                    break;
+                    if (fe is Control ctrl)
+                    {
+                        ctrl.Focus(FocusState.Programmatic);
+                        if (ctrl is TextBox tb)
+                            tb.SelectAll();
+                        break;
+                    }
+                    if (fe is Panel panel)
+                    {
+                        var innerCtrl = panel.Children.OfType<Control>().FirstOrDefault();
+                        if (innerCtrl is not null)
+                        {
+                            innerCtrl.Focus(FocusState.Programmatic);
+                            if (innerCtrl is TextBox innerTb)
+                                innerTb.SelectAll();
+                            break;
+                        }
+                    }
                 }
             }
         });
@@ -1490,7 +1504,9 @@ public sealed partial class PdfViewportControl : UserControl
 
         var img = new Image
         {
-            Stretch = Stretch.Uniform,
+            Width = width,
+            Height = height,
+            Stretch = Stretch.Fill,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch,
             IsHitTestVisible = false
@@ -1510,6 +1526,14 @@ public sealed partial class PdfViewportControl : UserControl
         var highlights = new Canvas { IsHitTestVisible = false, Width = width, Height = height };
         var interactive = new Canvas { Width = width, Height = height, ManipulationMode = slotManipulationMode };
         var preview = new Canvas { IsHitTestVisible = false, Width = width, Height = height };
+        var pageOutline = new Border
+        {
+            Width = width,
+            Height = height,
+            BorderBrush = borderBrush,
+            BorderThickness = new Thickness(1),
+            IsHitTestVisible = false
+        };
 
         var grid = new Grid
         {
@@ -1524,6 +1548,7 @@ public sealed partial class PdfViewportControl : UserControl
         grid.Children.Add(highlights);
         grid.Children.Add(interactive);
         grid.Children.Add(preview);
+        grid.Children.Add(pageOutline);
 
         var virtualize = (_viewModel?.Session.Pages.Count ?? 0) > 16;
         var border = new Border
@@ -1531,8 +1556,7 @@ public sealed partial class PdfViewportControl : UserControl
             Width = width,
             Height = height,
             Background = paperBrush,
-            BorderBrush = borderBrush,
-            BorderThickness = new Thickness(1),
+            BorderThickness = new Thickness(0),
             Child = virtualize ? null : grid
         };
 
@@ -4019,93 +4043,146 @@ public sealed partial class PdfViewportControl : UserControl
             }
         }
 
-        // 2. Interactive PDF AcroForm fields (Text, CheckBox, RadioButton, ComboBox, ListBox)
+        // 2. Interactive PDF AcroForm fields (Windows 11 native Fluent controls sized pixel-exact to PDF /Rect)
         var canFillForms = vm.Permissions.CanAnnotateOrFillForms;
         var highlightFields = vm.HighlightFormFields;
-        var fieldFill = highlightFields
-            ? new SolidColorBrush(Color.FromArgb(195, 226, 240, 255))
-            : new SolidColorBrush(Color.FromArgb(40, 255, 255, 255));
-        var fieldBorder = highlightFields
-            ? new SolidColorBrush(Color.FromArgb(155, 0, 120, 212))
-            : new SolidColorBrush(Color.FromArgb(65, 110, 110, 118));
-        var fieldTextFg = new SolidColorBrush(Color.FromArgb(255, 18, 22, 28));
+        var accent = GetSystemAccentColor();
+        var formPageInfo = vm.Session.Pages[Math.Clamp(slot.PageIndex, 0, Math.Max(0, vm.Session.Pages.Count - 1))];
+        var formRotOdd = ((vm.RotationSteps % 4) + 4) % 4 is 1 or 3;
+        var formVisualWidthPt = Math.Max(1.0, formRotOdd ? formPageInfo.HeightPoints : formPageInfo.WidthPoints);
+        var formPtToDip = slot.LogicalWidth / formVisualWidthPt;
+        var textBoxStyle = Application.Current?.Resources.TryGetValue("PdfFormTextBoxStyle", out var tbsObj) == true ? tbsObj as Style : null;
+        var inlineBtnStyle = Application.Current?.Resources.TryGetValue("PdfFormInlineButtonStyle", out var ibsObj) == true ? ibsObj as Style : null;
+        var compactToggleMenuStyle = Application.Current?.Resources.TryGetValue("CompactToggleMenuFlyoutItemStyle", out var ctmObj) == true ? ctmObj as Style : null;
+        var transparentBrush = new SolidColorBrush(Colors.Transparent);
+
+        var radioVisualSyncByGroup = new Dictionary<string, List<Action>>(StringComparer.Ordinal);
 
         foreach (var field in vm.FormFields)
         {
             if (field.PageIndex != slot.PageIndex) continue;
 
             var r = TransformRect(field.Rect, vm.RotationSteps);
-            var w = Math.Max(18, r.Width * slot.LogicalWidth);
-            var h = Math.Max(18, r.Height * slot.LogicalHeight);
             var x = r.X * slot.LogicalWidth;
             var y = r.Y * slot.LogicalHeight;
+            var w = Math.Max(4.0, r.Width * slot.LogicalWidth);
+            var h = Math.Max(4.0, r.Height * slot.LogicalHeight);
             var fieldEditable = !field.IsReadOnly && canFillForms;
+            var scaledFontSize = ResolveFormFieldFontSize(field, h, formPtToDip);
+            var textBrush = CreateColorBrush(field.TextColorArgb);
+            var highlightBrush = CreateFormHighlightBrush(field, highlightFields, accent);
+            var maskBrush = CreateFormMaskBrush(field, highlightFields, accent);
+            var textAlign = field.Alignment switch
+            {
+                1 => TextAlignment.Center,
+                2 => TextAlignment.Right,
+                _ => TextAlignment.Left
+            };
 
             if (field.Kind == PdfFormFieldKind.CheckBox)
             {
-                var cb = new CheckBox
+                var markCanvas = BuildFormMarkVisual(w, h, field.CheckSymbol, textBrush);
+                var btn = new Button
                 {
                     Tag = field,
-                    IsChecked = field.BoolValue,
+                    Style = inlineBtnStyle,
+                    Width = w,
+                    Height = h,
                     IsEnabled = fieldEditable,
-                    MinWidth = 0,
-                    MinHeight = 0,
-                    Padding = new Thickness(0),
-                    Background = highlightFields ? new SolidColorBrush(Color.FromArgb(110, 226, 240, 255)) : new SolidColorBrush(Colors.Transparent)
+                    Content = markCanvas
                 };
-                AutomationProperties.SetName(cb, field.DisplayLabel);
-                ToolTipService.SetToolTip(cb, field.DisplayLabel);
-                cb.Checked += (_, _) => { field.BoolValue = true; vm.MarkEdited(); };
-                cb.Unchecked += (_, _) => { field.BoolValue = false; vm.MarkEdited(); };
-                Canvas.SetLeft(cb, x);
-                Canvas.SetTop(cb, y);
-                slot.Interactive.Children.Add(cb);
+                AutomationProperties.SetName(btn, field.DisplayLabel);
+                ToolTipService.SetToolTip(btn, field.DisplayLabel);
+
+                void SyncCheckVisual()
+                {
+                    var useOverlay = field.HasUserModified || !field.HasExistingAppearance || field.BoolValue;
+                    btn.Background = useOverlay ? maskBrush : highlightBrush;
+                    markCanvas.Visibility = (useOverlay && field.BoolValue) ? Visibility.Visible : Visibility.Collapsed;
+                }
+
+                SyncCheckVisual();
+                btn.Click += (_, _) =>
+                {
+                    if (!fieldEditable) return;
+                    field.BoolValue = !field.BoolValue;
+                    field.HasUserModified = true;
+                    SyncCheckVisual();
+                    vm.MarkEdited();
+                };
+
+                Canvas.SetLeft(btn, x);
+                Canvas.SetTop(btn, y);
+                slot.Interactive.Children.Add(btn);
             }
             else if (field.Kind == PdfFormFieldKind.RadioButton)
             {
-                var rb = new RadioButton
+                var dotVisual = BuildFormMarkVisual(w, h, "circle", textBrush);
+                var btn = new Button
                 {
                     Tag = field,
-                    GroupName = $"winpdf_radio_{vm.RecoveryId}_{field.EffectiveFieldName}",
-                    IsChecked = field.BoolValue,
+                    Style = inlineBtnStyle,
+                    Width = w,
+                    Height = h,
                     IsEnabled = fieldEditable,
-                    MinWidth = 0,
-                    MinHeight = 0,
-                    Padding = new Thickness(0),
-                    Background = highlightFields ? new SolidColorBrush(Color.FromArgb(110, 226, 240, 255)) : new SolidColorBrush(Colors.Transparent)
+                    Content = dotVisual
                 };
-                AutomationProperties.SetName(rb, field.DisplayLabel);
-                ToolTipService.SetToolTip(rb, field.DisplayLabel);
-                rb.Checked += (_, _) =>
+                AutomationProperties.SetName(btn, field.DisplayLabel);
+                ToolTipService.SetToolTip(btn, field.DisplayLabel);
+
+                void SyncRadioVisual()
                 {
+                    var useOverlay = field.HasUserModified || !field.HasExistingAppearance || field.BoolValue;
+                    btn.Background = useOverlay ? maskBrush : highlightBrush;
+                    dotVisual.Visibility = (useOverlay && field.BoolValue) ? Visibility.Visible : Visibility.Collapsed;
+                }
+
+                if (!radioVisualSyncByGroup.TryGetValue(field.EffectiveFieldName, out var groupSyncs))
+                {
+                    groupSyncs = [];
+                    radioVisualSyncByGroup[field.EffectiveFieldName] = groupSyncs;
+                }
+                groupSyncs.Add(SyncRadioVisual);
+                SyncRadioVisual();
+
+                btn.Click += (_, _) =>
+                {
+                    if (!fieldEditable) return;
                     foreach (var sibling in vm.FormFields)
                     {
                         if (sibling.Kind == PdfFormFieldKind.RadioButton &&
                             string.Equals(sibling.EffectiveFieldName, field.EffectiveFieldName, StringComparison.Ordinal))
                         {
                             sibling.BoolValue = ReferenceEquals(sibling, field);
+                            sibling.HasUserModified = true;
                         }
                     }
+                    foreach (var sync in groupSyncs)
+                        sync();
                     vm.MarkEdited();
                 };
-                Canvas.SetLeft(rb, x);
-                Canvas.SetTop(rb, y);
-                slot.Interactive.Children.Add(rb);
+
+                Canvas.SetLeft(btn, x);
+                Canvas.SetTop(btn, y);
+                slot.Interactive.Children.Add(btn);
             }
-            else if (field.Kind == PdfFormFieldKind.ListBox && field.Options.Count > 0 && h >= 44)
+            else if (field.Kind == PdfFormFieldKind.ListBox && field.Options.Count > 0)
             {
                 var lb = new ListBox
                 {
                     Tag = field,
                     Width = w,
                     Height = h,
-                    FontSize = 11,
+                    MinWidth = 0,
+                    MinHeight = 0,
+                    Padding = new Thickness(1),
+                    FontSize = scaledFontSize,
                     IsEnabled = fieldEditable,
                     ItemsSource = field.Options,
                     SelectedItem = field.Options.FirstOrDefault(o => string.Equals(o, field.TextValue, StringComparison.Ordinal)),
-                    Background = fieldFill,
-                    Foreground = fieldTextFg,
-                    BorderBrush = fieldBorder,
+                    Background = maskBrush,
+                    Foreground = textBrush,
+                    BorderBrush = new SolidColorBrush(Color.FromArgb(60, accent.R, accent.G, accent.B)),
                     BorderThickness = new Thickness(1)
                 };
                 AutomationProperties.SetName(lb, field.DisplayLabel);
@@ -4115,6 +4192,7 @@ public sealed partial class PdfViewportControl : UserControl
                     if (lb.SelectedItem is string val && !string.Equals(field.TextValue, val, StringComparison.Ordinal))
                     {
                         field.TextValue = val;
+                        field.HasUserModified = true;
                         vm.MarkEdited();
                     }
                 };
@@ -4122,64 +4200,263 @@ public sealed partial class PdfViewportControl : UserControl
                 Canvas.SetTop(lb, y);
                 slot.Interactive.Children.Add(lb);
             }
-            else if (field.Kind is PdfFormFieldKind.Choice or PdfFormFieldKind.ListBox && field.Options.Count > 0)
+            else if (field.Kind == PdfFormFieldKind.Choice && field.Options.Count > 0)
             {
-                var combo = new ComboBox
+                var arrowZoneW = Math.Clamp(h, 12.0, 20.0);
+
+                MenuFlyout BuildChoiceFlyout(Action<string> onSelected)
                 {
-                    Tag = field,
-                    Width = w,
-                    Height = Math.Max(26, h),
-                    MinHeight = 24,
-                    FontSize = 11,
-                    IsEnabled = fieldEditable,
-                    ItemsSource = field.Options,
-                    SelectedItem = field.Options.FirstOrDefault(o => string.Equals(o, field.TextValue, StringComparison.Ordinal)),
-                    Background = fieldFill,
-                    Foreground = fieldTextFg,
-                    BorderBrush = fieldBorder,
-                    BorderThickness = new Thickness(1)
-                };
-                AutomationProperties.SetName(combo, field.DisplayLabel);
-                ToolTipService.SetToolTip(combo, field.DisplayLabel);
-                combo.SelectionChanged += (_, _) =>
-                {
-                    if (combo.SelectedItem is string val && !string.Equals(field.TextValue, val, StringComparison.Ordinal))
+                    var flyout = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedLeft };
+                    foreach (var option in field.Options)
                     {
-                        field.TextValue = val;
-                        vm.MarkEdited();
+                        var opt = option;
+                        var item = new ToggleMenuFlyoutItem
+                        {
+                            Text = opt,
+                            IsChecked = string.Equals(field.TextValue, opt, StringComparison.Ordinal),
+                            MinWidth = Math.Clamp(w, 110.0, 320.0)
+                        };
+                        if (compactToggleMenuStyle is not null)
+                            item.Style = compactToggleMenuStyle;
+                        item.Click += (_, _) => onSelected(opt);
+                        flyout.Items.Add(item);
                     }
-                };
-                Canvas.SetLeft(combo, x);
-                Canvas.SetTop(combo, y);
-                slot.Interactive.Children.Add(combo);
+                    SystemEffectsService.ApplyToFlyout(flyout);
+                    return flyout;
+                }
+
+                if (field.IsEditableChoice && w > arrowZoneW + 16.0)
+                {
+                    var container = new Grid { Tag = field, Width = w, Height = h };
+                    container.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    container.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(arrowZoneW) });
+
+                    // Single seamless 1px-inset backdrop spanning both text + dropdown arrow (no seam between columns)
+                    var sharedBg = new Border { Margin = new Thickness(1), IsHitTestVisible = false };
+                    Grid.SetColumnSpan(sharedBg, 2);
+                    container.Children.Add(sharedBg);
+
+                    var opticalBottomPad = Math.Round(Math.Clamp(scaledFontSize * 0.18, 1.0, 8.0), 1);
+                    var editBox = new TextBox
+                    {
+                        Tag = field,
+                        Style = textBoxStyle,
+                        Width = w - arrowZoneW,
+                        Height = h,
+                        FontSize = scaledFontSize,
+                        TextAlignment = textAlign,
+                        Text = field.TextValue,
+                        IsReadOnly = !fieldEditable,
+                        MaxLength = field.MaxLength,
+                        VerticalContentAlignment = VerticalAlignment.Center,
+                        Padding = new Thickness(4, 0, 2, opticalBottomPad),
+                        Background = transparentBrush,
+                        Clip = new RectangleGeometry { Rect = new Rect(0, 0, Math.Max(0, w - arrowZoneW), h) }
+                    };
+                    AutomationProperties.SetName(editBox, field.DisplayLabel);
+                    ToolTipService.SetToolTip(editBox, field.DisplayLabel);
+
+                    var chevronIcon = new FontIcon
+                    {
+                        Glyph = "\uE70D",
+                        FontSize = Math.Clamp(h * 0.44, 8.5, 11.5),
+                        Foreground = textBrush,
+                        Opacity = 0.78,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    var dropBtn = new Button
+                    {
+                        Tag = field,
+                        Style = inlineBtnStyle,
+                        Width = arrowZoneW,
+                        Height = h,
+                        IsEnabled = fieldEditable,
+                        Background = transparentBrush,
+                        Content = chevronIcon
+                    };
+                    AutomationProperties.SetName(dropBtn, $"{field.DisplayLabel} options");
+
+                    // Always mask the small right-edge chevron zone so our crisp Windows 11 chevron never overlaps a faint PDF arrow
+                    var arrowBg = new Border { Margin = new Thickness(0, 1, 1, 1), Background = maskBrush, IsHitTestVisible = false };
+                    Grid.SetColumn(arrowBg, 1);
+                    container.Children.Add(arrowBg);
+
+                    var needsOpaqueMask = field.HasExistingAppearance && !string.IsNullOrEmpty(field.InitialTextValue);
+                    void SyncEditableChoiceVisual(bool focused)
+                    {
+                        var showLive = focused || field.HasUserModified || !field.HasExistingAppearance || !string.IsNullOrEmpty(field.TextValue);
+                        sharedBg.Background = (showLive && needsOpaqueMask) ? maskBrush : highlightBrush;
+                        editBox.Foreground = showLive ? textBrush : transparentBrush;
+                        chevronIcon.Opacity = focused ? 1.0 : 0.78;
+                    }
+
+                    SyncEditableChoiceVisual(focused: false);
+                    editBox.GotFocus += (_, _) => SyncEditableChoiceVisual(true);
+                    editBox.LostFocus += (_, _) => SyncEditableChoiceVisual(false);
+                    dropBtn.PointerEntered += (_, _) => chevronIcon.Opacity = 1.0;
+                    dropBtn.PointerExited += (_, _) => chevronIcon.Opacity = editBox.FocusState != FocusState.Unfocused ? 1.0 : 0.78;
+                    editBox.TextChanged += (_, _) =>
+                    {
+                        if (!string.Equals(field.TextValue, editBox.Text, StringComparison.Ordinal))
+                        {
+                            field.TextValue = editBox.Text;
+                            field.HasUserModified = true;
+                            SyncEditableChoiceVisual(true);
+                            vm.MarkEdited();
+                        }
+                    };
+                    dropBtn.Click += (_, _) =>
+                    {
+                        if (!fieldEditable) return;
+                        var flyout = BuildChoiceFlyout(opt =>
+                        {
+                            var changed = !string.Equals(field.TextValue, opt, StringComparison.Ordinal);
+                            field.TextValue = opt;
+                            field.HasUserModified = true;
+                            editBox.Text = opt;
+                            SyncEditableChoiceVisual(false);
+                            if (changed)
+                                vm.MarkEdited();
+                        });
+                        flyout.ShowAt(container);
+                    };
+
+                    Grid.SetColumn(editBox, 0);
+                    Grid.SetColumn(dropBtn, 1);
+                    container.Children.Add(editBox);
+                    container.Children.Add(dropBtn);
+                    Canvas.SetLeft(container, x);
+                    Canvas.SetTop(container, y);
+                    slot.Interactive.Children.Add(container);
+                }
+                else
+                {
+                    var contentGrid = new Grid { Width = w, Height = h };
+                    contentGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    contentGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(arrowZoneW) });
+
+                    var choiceBottomNudge = Math.Round(Math.Clamp(scaledFontSize * 0.14, 0.8, 6.0), 1);
+                    var valueText = new TextBlock
+                    {
+                        Text = field.TextValue,
+                        FontSize = scaledFontSize,
+                        Foreground = textBrush,
+                        TextAlignment = textAlign,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        Margin = new Thickness(4, 0, 2, choiceBottomNudge)
+                    };
+                    var arrowBg = new Border
+                    {
+                        Margin = new Thickness(0, 1, 1, 1),
+                        Background = maskBrush,
+                        IsHitTestVisible = false
+                    };
+                    var chevron = new FontIcon
+                    {
+                        Glyph = "\uE70D",
+                        FontSize = Math.Clamp(h * 0.44, 8.5, 11.5),
+                        Foreground = textBrush,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Opacity = 0.78
+                    };
+                    Grid.SetColumn(valueText, 0);
+                    Grid.SetColumn(arrowBg, 1);
+                    Grid.SetColumn(chevron, 1);
+                    contentGrid.Children.Add(valueText);
+                    contentGrid.Children.Add(arrowBg);
+                    contentGrid.Children.Add(chevron);
+
+                    var dropBtn = new Button
+                    {
+                        Tag = field,
+                        Style = inlineBtnStyle,
+                        Width = w,
+                        Height = h,
+                        IsEnabled = fieldEditable,
+                        Content = contentGrid
+                    };
+                    AutomationProperties.SetName(dropBtn, field.DisplayLabel);
+                    ToolTipService.SetToolTip(dropBtn, field.DisplayLabel);
+
+                    var needsOpaqueMask = field.HasExistingAppearance && !string.IsNullOrEmpty(field.InitialTextValue);
+                    void SyncChoiceVisual(bool hoveredOrFocused)
+                    {
+                        var showLive = field.HasUserModified || !field.HasExistingAppearance || !string.IsNullOrEmpty(field.TextValue);
+                        dropBtn.Background = (showLive && needsOpaqueMask) ? maskBrush : highlightBrush;
+                        valueText.Text = field.TextValue;
+                        valueText.Opacity = showLive ? 1.0 : 0.0;
+                        chevron.Opacity = hoveredOrFocused ? 1.0 : 0.78;
+                    }
+
+                    SyncChoiceVisual(hoveredOrFocused: false);
+                    dropBtn.PointerEntered += (_, _) => SyncChoiceVisual(true);
+                    dropBtn.PointerExited += (_, _) => SyncChoiceVisual(dropBtn.FocusState != FocusState.Unfocused);
+                    dropBtn.GotFocus += (_, _) => SyncChoiceVisual(true);
+                    dropBtn.LostFocus += (_, _) => SyncChoiceVisual(false);
+                    dropBtn.Click += (_, _) =>
+                    {
+                        if (!fieldEditable) return;
+                        var flyout = BuildChoiceFlyout(opt =>
+                        {
+                            var changed = !string.Equals(field.TextValue, opt, StringComparison.Ordinal);
+                            field.TextValue = opt;
+                            field.HasUserModified = true;
+                            SyncChoiceVisual(false);
+                            if (changed)
+                                vm.MarkEdited();
+                        });
+                        flyout.ShowAt(dropBtn);
+                    };
+
+                    Canvas.SetLeft(dropBtn, x);
+                    Canvas.SetTop(dropBtn, y);
+                    slot.Interactive.Children.Add(dropBtn);
+                }
             }
             else
             {
+                var opticalBottomPad = Math.Round(Math.Clamp(scaledFontSize * 0.18, 1.0, 8.0), 1);
                 var tb = new TextBox
                 {
                     Tag = field,
+                    Style = textBoxStyle,
                     Width = w,
-                    Height = Math.Max(24, h),
-                    MinHeight = 22,
-                    MinWidth = 24,
-                    Padding = new Thickness(4, 2, 4, 2),
-                    FontSize = Math.Clamp(h * 0.55, 10, 14),
+                    Height = h,
+                    FontSize = scaledFontSize,
+                    TextAlignment = textAlign,
                     Text = field.TextValue,
                     IsReadOnly = !fieldEditable,
+                    MaxLength = field.MaxLength,
                     AcceptsReturn = field.IsMultiline,
                     TextWrapping = field.IsMultiline ? TextWrapping.Wrap : TextWrapping.NoWrap,
-                    Background = fieldFill,
-                    Foreground = fieldTextFg,
-                    BorderBrush = fieldBorder,
-                    BorderThickness = new Thickness(1)
+                    VerticalContentAlignment = field.IsMultiline ? VerticalAlignment.Top : VerticalAlignment.Center,
+                    Padding = field.IsMultiline ? new Thickness(4, 6, 4, 2) : new Thickness(4, 0, 2, opticalBottomPad),
+                    Clip = new RectangleGeometry { Rect = new Rect(0, 0, w, h) }
                 };
                 AutomationProperties.SetName(tb, field.DisplayLabel);
                 ToolTipService.SetToolTip(tb, field.DisplayLabel);
+
+                var needsOpaqueMask = field.HasExistingAppearance && !string.IsNullOrEmpty(field.InitialTextValue);
+                void SyncTextVisual(bool focused)
+                {
+                    var showLive = focused || field.HasUserModified || !field.HasExistingAppearance || !string.IsNullOrEmpty(field.TextValue);
+                    tb.Background = (showLive && needsOpaqueMask) ? maskBrush : highlightBrush;
+                    tb.Foreground = showLive ? textBrush : transparentBrush;
+                }
+
+                SyncTextVisual(focused: false);
+                tb.GotFocus += (_, _) => SyncTextVisual(true);
+                tb.LostFocus += (_, _) => SyncTextVisual(false);
                 tb.TextChanged += (_, _) =>
                 {
                     if (!string.Equals(field.TextValue, tb.Text, StringComparison.Ordinal))
                     {
                         field.TextValue = tb.Text;
+                        field.HasUserModified = true;
+                        SyncTextVisual(true);
                         vm.MarkEdited();
                     }
                 };
@@ -4188,6 +4465,132 @@ public sealed partial class PdfViewportControl : UserControl
                 slot.Interactive.Children.Add(tb);
             }
         }
+    }
+
+    private static Color GetSystemAccentColor()
+    {
+        if (Application.Current?.Resources.TryGetValue("SystemAccentColor", out var obj) == true && obj is Color c)
+            return c;
+        return Color.FromArgb(255, 0, 120, 212);
+    }
+
+    private static double ResolveFormFieldFontSize(PdfInteractiveFormField field, double controlHeightDip, double ptToDip)
+    {
+        if (field.FontSizePoints is > 0.5)
+        {
+            var scaled = field.FontSizePoints.Value * ptToDip;
+            var maxFit = field.IsMultiline ? 28.0 : Math.Max(7.5, controlHeightDip * 0.80);
+            return Math.Clamp(scaled, 6.5, maxFit);
+        }
+
+        if (field.IsMultiline)
+            return Math.Clamp(10.0 * ptToDip, 8.0, 13.5);
+
+        return Math.Clamp(controlHeightDip * 0.58, 7.0, 14.0);
+    }
+
+    private static SolidColorBrush CreateColorBrush(uint argb) => new(
+        Color.FromArgb(
+            (byte)((argb >> 24) & 0xFF),
+            (byte)((argb >> 16) & 0xFF),
+            (byte)((argb >> 8) & 0xFF),
+            (byte)(argb & 0xFF)));
+
+    private static SolidColorBrush CreateFormHighlightBrush(PdfInteractiveFormField field, bool highlightFields, Color accent)
+    {
+        if (!highlightFields)
+            return new SolidColorBrush(Colors.Transparent);
+
+        // Preserve PDF-colored fields (e.g. yellow required inputs) with a whisper-light wash;
+        // tint unstyled fields with a restrained Windows 11 accent wash.
+        byte alpha = field.BackgroundColorArgb.HasValue ? (byte)12 : (byte)28;
+        return new SolidColorBrush(Color.FromArgb(alpha, accent.R, accent.G, accent.B));
+    }
+
+    private static SolidColorBrush CreateFormMaskBrush(PdfInteractiveFormField field, bool highlightFields, Color accent)
+    {
+        if (field.BackgroundColorArgb is uint bg)
+        {
+            return new SolidColorBrush(Color.FromArgb(
+                255,
+                (byte)((bg >> 16) & 0xFF),
+                (byte)((bg >> 8) & 0xFF),
+                (byte)(bg & 0xFF)));
+        }
+
+        if (highlightFields)
+        {
+            // Subtle light Fluent surface tint over white (92% white + 8% system accent)
+            var r = (byte)Math.Clamp((255 * 92 + accent.R * 8) / 100, 0, 255);
+            var g = (byte)Math.Clamp((255 * 92 + accent.G * 8) / 100, 0, 255);
+            var b = (byte)Math.Clamp((255 * 92 + accent.B * 8) / 100, 0, 255);
+            return new SolidColorBrush(Color.FromArgb(255, r, g, b));
+        }
+
+        return new SolidColorBrush(Colors.White);
+    }
+
+    private static Canvas BuildFormMarkVisual(double w, double h, string symbol, Brush inkBrush)
+    {
+        var canvas = new Canvas { Width = w, Height = h, IsHitTestVisible = false };
+        var minDim = Math.Min(w, h);
+        var stroke = Math.Clamp(minDim * 0.13, 1.0, 2.2);
+
+        if (string.Equals(symbol, "circle", StringComparison.OrdinalIgnoreCase))
+        {
+            var diameter = Math.Max(3.0, minDim * 0.52);
+            var dot = new Ellipse { Width = diameter, Height = diameter, Fill = inkBrush };
+            Canvas.SetLeft(dot, (w - diameter) * 0.5);
+            Canvas.SetTop(dot, (h - diameter) * 0.5);
+            canvas.Children.Add(dot);
+        }
+        else if (string.Equals(symbol, "cross", StringComparison.OrdinalIgnoreCase))
+        {
+            var padX = Math.Max(2.0, w * 0.22);
+            var padY = Math.Max(2.0, h * 0.22);
+            canvas.Children.Add(new Line
+            {
+                X1 = padX, Y1 = padY, X2 = w - padX, Y2 = h - padY,
+                Stroke = inkBrush, StrokeThickness = stroke,
+                StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round
+            });
+            canvas.Children.Add(new Line
+            {
+                X1 = w - padX, Y1 = padY, X2 = padX, Y2 = h - padY,
+                Stroke = inkBrush, StrokeThickness = stroke,
+                StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round
+            });
+        }
+        else if (string.Equals(symbol, "square", StringComparison.OrdinalIgnoreCase))
+        {
+            var padX = Math.Max(2.0, w * 0.24);
+            var padY = Math.Max(2.0, h * 0.24);
+            var rect = new Rectangle { Width = Math.Max(2.0, w - padX * 2), Height = Math.Max(2.0, h - padY * 2), Fill = inkBrush };
+            Canvas.SetLeft(rect, padX);
+            Canvas.SetTop(rect, padY);
+            canvas.Children.Add(rect);
+        }
+        else
+        {
+            // Crisp checkmark polyline
+            var poly = new Polyline
+            {
+                Stroke = inkBrush,
+                StrokeThickness = stroke,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                StrokeLineJoin = PenLineJoin.Round,
+                Points =
+                [
+                    new Point(w * 0.20, h * 0.54),
+                    new Point(w * 0.42, h * 0.78),
+                    new Point(w * 0.82, h * 0.22)
+                ]
+            };
+            canvas.Children.Add(poly);
+        }
+
+        return canvas;
     }
 
     /// <summary>
@@ -4207,10 +4610,18 @@ public sealed partial class PdfViewportControl : UserControl
 
             switch (fe)
             {
+                case Grid grid:
+                    foreach (var child in grid.Children)
+                    {
+                        if (child is FrameworkElement inner && inner.Tag is PdfInteractiveFormField)
+                            SyncControl(inner);
+                    }
+                    break;
                 case TextBox tb:
                     if (!string.Equals(field.TextValue, tb.Text, StringComparison.Ordinal))
                     {
                         field.TextValue = tb.Text;
+                        field.HasUserModified = true;
                         vm.MarkEdited();
                     }
                     break;
@@ -4275,6 +4686,8 @@ public sealed partial class PdfViewportControl : UserControl
         while (cur is not null && !ReferenceEquals(cur, stopAt))
         {
             if (cur is TextBox or ComboBox or CheckBox or RadioButton or ListBox or ListBoxItem)
+                return true;
+            if (cur is FrameworkElement fe && fe.Tag is PdfInteractiveFormField)
                 return true;
             cur = VisualTreeHelper.GetParent(cur);
         }

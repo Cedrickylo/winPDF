@@ -1402,9 +1402,18 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
             if (map.TryGetValue(field.Name, out var saved))
             {
                 if (field.Kind is PdfFormFieldKind.CheckBox or PdfFormFieldKind.RadioButton)
-                    field.BoolValue = saved.BoolValue;
-                else
+                {
+                    if (field.BoolValue != saved.BoolValue)
+                    {
+                        field.BoolValue = saved.BoolValue;
+                        field.HasUserModified = true;
+                    }
+                }
+                else if (!string.Equals(field.TextValue, saved.TextValue, StringComparison.Ordinal))
+                {
                     field.TextValue = saved.TextValue;
+                    field.HasUserModified = true;
+                }
             }
         }
         _pendingRecoveredFormValues = null;
@@ -1561,12 +1570,14 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
                 if (field.BoolValue)
                 {
                     field.BoolValue = false;
+                    field.HasUserModified = true;
                     changed = true;
                 }
             }
             else if (!string.IsNullOrEmpty(field.TextValue))
             {
                 field.TextValue = string.Empty;
+                field.HasUserModified = true;
                 changed = true;
             }
         }

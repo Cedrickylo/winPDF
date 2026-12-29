@@ -554,4 +554,85 @@ public sealed class QaAuditFixesTests
             try { File.Delete(dstPath); } catch { }
         }
     }
+
+    [Fact]
+    public async Task LoadFormFields_ExtractsNativeAppearanceMetadata_Da_Q_MkBg_MkCa_AndMaxLen()
+    {
+        // Pure parser tests
+        var (pt, col) = PdfFormAndCommentService.ParseDefaultAppearance("/Helv 11.5 Tf 0.2 0.4 0.6 rg");
+        Assert.Equal(11.5, pt);
+        Assert.Equal(0xFF336699u, col);
+        Assert.Equal("cross", PdfFormAndCommentService.MapCheckSymbolFromCaption("8"));
+        Assert.Equal("check", PdfFormAndCommentService.MapCheckSymbolFromCaption("4"));
+        Assert.Equal("circle", PdfFormAndCommentService.MapCheckSymbolFromCaption("l"));
+        Assert.Equal("square", PdfFormAndCommentService.MapCheckSymbolFromCaption("n"));
+
+        // Full PDF round-trip extraction
+        var pdfPath = CreateTempPdf(1, doc =>
+        {
+            var page = doc.Pages[0];
+
+            var tx = new PdfDictionary(doc);
+            tx.Elements["/Type"] = new PdfName("/Annot");
+            tx.Elements["/Subtype"] = new PdfName("/Widget");
+            tx.Elements["/FT"] = new PdfName("/Tx");
+            tx.Elements["/T"] = new PdfString("GivenName");
+            tx.Elements["/DA"] = new PdfString("/Helv 10 Tf 0 0 0 rg");
+            tx.Elements["/Q"] = new PdfInteger(1);
+            tx.Elements["/MaxLen"] = new PdfInteger(40);
+            tx.Elements["/Rect"] = new PdfRectangle(new XPoint(100, 600), new XPoint(300, 620));
+            tx.Elements["/P"] = page.Reference!;
+            var txMk = new PdfDictionary(doc);
+            var yellowBg = new PdfArray(doc);
+            yellowBg.Elements.Add(new PdfReal(1.0));
+            yellowBg.Elements.Add(new PdfReal(1.0));
+            yellowBg.Elements.Add(new PdfReal(0.6));
+            txMk.Elements["/BG"] = yellowBg;
+            tx.Elements["/MK"] = txMk;
+            doc.Internals.AddObject(tx);
+
+            var cb = new PdfDictionary(doc);
+            cb.Elements["/Type"] = new PdfName("/Annot");
+            cb.Elements["/Subtype"] = new PdfName("/Widget");
+            cb.Elements["/FT"] = new PdfName("/Btn");
+            cb.Elements["/T"] = new PdfString("English");
+            cb.Elements["/Rect"] = new PdfRectangle(new XPoint(100, 560), new XPoint(112, 572));
+            cb.Elements["/P"] = page.Reference!;
+            var cbMk = new PdfDictionary(doc);
+            cbMk.Elements["/CA"] = new PdfString("8");
+            cb.Elements["/MK"] = cbMk;
+            doc.Internals.AddObject(cb);
+
+            var annots = new PdfArray(doc);
+            annots.Elements.Add(tx.Reference!);
+            annots.Elements.Add(cb.Reference!);
+            page.Elements["/Annots"] = annots;
+
+            var fields = new PdfArray(doc);
+            fields.Elements.Add(tx.Reference!);
+            fields.Elements.Add(cb.Reference!);
+            var acro = new PdfDictionary(doc);
+            acro.Elements["/Fields"] = fields;
+            doc.Internals.Catalog.Elements["/AcroForm"] = acro;
+        });
+
+        try
+        {
+            var loaded = await PdfFormAndCommentService.LoadFormFieldsAsync(pdfPath);
+            Assert.Equal(2, loaded.Count);
+
+            var txField = Assert.Single(loaded, f => f.FieldName == "GivenName");
+            Assert.Equal(10.0, txField.FontSizePoints);
+            Assert.Equal(1, txField.Alignment);
+            Assert.Equal(40, txField.MaxLength);
+            Assert.Equal(0xFFFFFF99u, txField.BackgroundColorArgb);
+
+            var cbField = Assert.Single(loaded, f => f.FieldName == "English");
+            Assert.Equal("cross", cbField.CheckSymbol);
+        }
+        finally
+        {
+            try { File.Delete(pdfPath); } catch { }
+        }
+    }
 }
