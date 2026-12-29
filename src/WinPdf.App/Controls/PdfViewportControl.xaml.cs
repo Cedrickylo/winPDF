@@ -37,6 +37,8 @@ public sealed partial class PdfViewportControl : UserControl
     private const float MaxZoom = 5.0f;
     private const float ZoomNoOpEpsilon = 0.0002f;
     private const float ZoomBoundaryEpsilon = 0.0005f;
+    private const float ZoomBoundsTolerance = 0.0002f;
+    private const float PendingZoomMatchEpsilon = 0.0005f;
 
     private DocumentTabViewModel? _viewModel;
     private readonly List<PageSlot> _slots = [];
@@ -47,8 +49,14 @@ public sealed partial class PdfViewportControl : UserControl
     private PointerRoutedEventArgs? _lastHandledWheelArgs;
     private UIElement? _viewportScrollTemplateRoot;
     private readonly PointerEventHandler _wheelHandler;
-    private float _zoomFactor = 1.0f;
+    private float _lastViewChangedZoom = 1.0f;
     private long _lastZoomActivityTicks;
+    private float _lastValidZoom = 1.0f;
+    private double _lastValidH;
+    private double _lastValidV;
+    private bool _hasLastValidView;
+    private bool _clampingOutOfBoundsZoom;
+    private long _lastOutOfBoundsClampTicks;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _zoomSettleTimer;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _scrollSettleTimer;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _regionSettleTimer;
@@ -220,11 +228,13 @@ public sealed partial class PdfViewportControl : UserControl
         _zoomSettleTimer.IsRepeating = false;
         _zoomSettleTimer.Tick += (_, _) =>
         {
+            if (IsZoomOutOfBounds(ViewportScroll.ZoomFactor)) return;
             if (!_isTwoFingerGesture)
             {
-                if (GetFreshPendingZoom() is not null)
+                if (GetFreshPendingZoom() is { } p && Math.Abs(ClampZoom(ViewportScroll.ZoomFactor) - p.TargetZoom) < PendingZoomMatchEpsilon)
                     _pendingZoom = null;
-                UpdateCurrentPageIndicator();
+                if (_pendingZoom is null)
+                    UpdateCurrentPageIndicator();
             }
             _ = RefreshVisiblePagesAsync(forceRerender: true, allowHighRes: true);
             RestoreTextSelectionContextMenuIfVisible();
@@ -235,11 +245,13 @@ public sealed partial class PdfViewportControl : UserControl
         _scrollSettleTimer.IsRepeating = false;
         _scrollSettleTimer.Tick += (_, _) =>
         {
+            if (IsZoomOutOfBounds(ViewportScroll.ZoomFactor)) return;
             if (!_isTwoFingerGesture)
             {
-                if (GetFreshPendingZoom() is not null)
+                if (GetFreshPendingZoom() is { } p && Math.Abs(ClampZoom(ViewportScroll.ZoomFactor) - p.TargetZoom) < PendingZoomMatchEpsilon)
                     _pendingZoom = null;
-                UpdateCurrentPageIndicator();
+                if (_pendingZoom is null)
+                    UpdateCurrentPageIndicator();
             }
             _ = RefreshVisiblePagesAsync(forceRerender: false, allowHighRes: true);
             RestoreTextSelectionContextMenuIfVisible();
@@ -263,7 +275,11 @@ public sealed partial class PdfViewportControl : UserControl
         _touchLongPressTimer.Interval = TimeSpan.FromMilliseconds(450);
         _touchLongPressTimer.IsRepeating = false;
         _touchLongPressTimer.Tick += (_, _) => OnTouchLongPressTick();
-        _regionSettleTimer.Tick += (_, _) => _ = RefreshZoomedRegionsAsync();
+        _regionSettleTimer.Tick += (_, _) =>
+        {
+            if (IsZoomOutOfBounds(ViewportScroll.ZoomFactor)) return;
+            _ = RefreshZoomedRegionsAsync();
+        };
 
         _idleTrimTimer = DispatcherQueue.CreateTimer();
         _idleTrimTimer.Interval = TimeSpan.FromSeconds(12);
@@ -490,7 +506,7 @@ public sealed partial class PdfViewportControl : UserControl
         return (
             ViewportScroll.HorizontalOffset,
             ViewportScroll.VerticalOffset,
-            _zoomFactor,
+            ClampZoom(ViewportScroll.ZoomFactor),
             ReflowScroll.VerticalOffset);
     }
 
@@ -510,8 +526,12 @@ public sealed partial class PdfViewportControl : UserControl
 
         DispatcherQueue.TryEnqueue(() =>
         {
-            ApplyScaleAndScroll(state.ZoomFactor, state.HorizontalOffset, state.VerticalOffset, triggerSettleRender: false);
-            _ = RefreshVisiblePagesAsync(forceRerender: true, allowHighRes: true);
+            ViewportScroll.UpdateLayout();
+            ViewportScroll.ChangeView(
+                state.HorizontalOffset,
+                state.VerticalOffset,
+                ClampZoom(state.ZoomFactor),
+                disableAnimation: true);
         });
     }
 
@@ -569,13 +589,8 @@ public sealed partial class PdfViewportControl : UserControl
     {
         UnsubscribeFromXamlRoot();
         _pendingZoom = null;
-        _zoomFactor = 1.0f;
+        _hasLastValidView = false;
         _lastZoomActivityTicks = 0;
-        if (PagesHostScale is not null)
-        {
-            PagesHostScale.ScaleX = 1.0;
-            PagesHostScale.ScaleY = 1.0;
-        }
         _zoomSettleTimer.Stop();
         _scrollSettleTimer.Stop();
         _regionSettleTimer.Stop();
@@ -624,6 +639,10 @@ public sealed partial class PdfViewportControl : UserControl
         return pending;
     }
 
+    private static bool IsZoomOutOfBounds(float zoom) =>
+        float.IsNaN(zoom) || float.IsInfinity(zoom) ||
+        zoom < MinZoom - ZoomBoundsTolerance || zoom > MaxZoom + ZoomBoundsTolerance;
+
     private static float ClampZoom(float zoom) =>
         (float.IsNaN(zoom) || float.IsInfinity(zoom)) ? 1.0f : Math.Clamp(zoom, MinZoom, MaxZoom);
 
@@ -636,77 +655,38 @@ public sealed partial class PdfViewportControl : UserControl
     }
 
     private float GetEffectiveZoomFactor() =>
-        ClampZoom(GetFreshPendingZoom()?.TargetZoom ?? _zoomFactor);
+        ClampZoom(GetFreshPendingZoom()?.TargetZoom ?? ViewportScroll.ZoomFactor);
 
     private (double Width, double Height) GetUnscaledContentSize()
     {
-        var w = PagesHost.ActualWidth > 1.0 ? PagesHost.ActualWidth : _pagesUnscaledWidth;
-        var h = PagesHost.ActualHeight > 1.0 ? PagesHost.ActualHeight : _pagesUnscaledHeight;
-        return (Math.Max(1.0, w), Math.Max(1.0, h));
-    }
+        var baseW = PagesHost.ActualWidth > 1.0 ? PagesHost.ActualWidth : _pagesUnscaledWidth;
+        var baseH = PagesHost.ActualHeight > 1.0 ? PagesHost.ActualHeight : _pagesUnscaledHeight;
+        var w = baseW;
+        var h = baseH;
+        var zoom = ViewportScroll.ZoomFactor;
 
-    private void PagesHost_SizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        if (e.NewSize.Width > 1.0 && e.NewSize.Height > 1.0)
-            SyncScaledContentHostSize();
-    }
-
-    private void SyncScaledContentHostSize()
-    {
-        if (ViewportContentHost is null || PagesHostScale is null) return;
-        var (unscaledW, unscaledH) = GetUnscaledContentSize();
-        var scaledW = Math.Max(1.0, unscaledW * _zoomFactor);
-        var scaledH = Math.Max(1.0, unscaledH * _zoomFactor);
-        if (Math.Abs(ViewportContentHost.Width - scaledW) > 0.25 || double.IsNaN(ViewportContentHost.Width))
-            ViewportContentHost.Width = scaledW;
-        if (Math.Abs(ViewportContentHost.Height - scaledH) > 0.25 || double.IsNaN(ViewportContentHost.Height))
-            ViewportContentHost.Height = scaledH;
-        if (Math.Abs(PagesHostScale.ScaleX - _zoomFactor) > 0.0001)
-            PagesHostScale.ScaleX = _zoomFactor;
-        if (Math.Abs(PagesHostScale.ScaleY - _zoomFactor) > 0.0001)
-            PagesHostScale.ScaleY = _zoomFactor;
-    }
-
-    private void ApplyScaleAndScroll(float targetZoom, double nextH, double nextV, bool triggerSettleRender = true)
-    {
-        var clamped = ClampZoom(targetZoom);
-        _zoomFactor = clamped;
-        _lastZoomActivityTicks = Environment.TickCount64;
-
-        UpdateContentHostAlignment();
-        SyncScaledContentHostSize();
-        ViewportScroll.UpdateLayout();
-
-        var clampedH = PageLuminanceGrid.ClampScrollOffset(nextH, Math.Max(0.0, ViewportScroll.ScrollableWidth));
-        var clampedV = PageLuminanceGrid.ClampScrollOffset(nextV, Math.Max(0.0, ViewportScroll.ScrollableHeight));
-        ViewportScroll.ChangeView(clampedH, clampedV, null, disableAnimation: true);
-
-        if (_viewModel is not null && Math.Abs(_viewModel.ZoomFactor - clamped) > 0.002f)
-            _viewModel.ZoomFactor = clamped;
-
-        UpdateOverlayScrollbars();
-
-        if (!triggerSettleRender) return;
-
-        var zoomChanged = Math.Abs(clamped - _lastZoomRendered) > 0.06f;
-        if (zoomChanged)
+        // Along any axis that is currently scrollable, ScrollViewer's live Extent / ZoomFactor
+        // is the exact unscaled extent ScrollViewer uses to clamp HorizontalOffset / VerticalOffset.
+        // Only trust Extent / ZoomFactor while ZoomFactor is within [0.25, 5.0] and consistent with
+        // PagesHost's unscaled dimensions (guards against DirectManipulation rubber-band over-zoom
+        // and transient Extent/ZoomFactor desync during zoom transitions).
+        if (!IsZoomOutOfBounds(zoom))
         {
-            TextSelectionContextMenuDismissRequested?.Invoke();
-            _scrollSettleTimer.Stop();
-            _regionSettleTimer.Stop();
-            _zoomSettleTimer.Stop();
-            _zoomSettleTimer.Start();
-        }
-        else
-        {
-            _scrollSettleTimer.Stop();
-            _scrollSettleTimer.Start();
-            if (clamped > 1.25f)
+            if (ViewportScroll.ScrollableWidth > 1.0 && ViewportScroll.ExtentWidth > 1.0)
             {
-                _regionSettleTimer.Stop();
-                _regionSettleTimer.Start();
+                var extentW = ViewportScroll.ExtentWidth / zoom;
+                if (baseW <= 1.0 || (extentW >= baseW * 0.97 && extentW <= baseW * 1.03))
+                    w = extentW;
+            }
+            if (ViewportScroll.ScrollableHeight > 1.0 && ViewportScroll.ExtentHeight > 1.0)
+            {
+                var extentH = ViewportScroll.ExtentHeight / zoom;
+                if (baseH <= 1.0 || (extentH >= baseH * 0.97 && extentH <= baseH * 1.03))
+                    h = extentH;
             }
         }
+
+        return (Math.Max(1.0, w), Math.Max(1.0, h));
     }
 
     private double GetAxisLayoutScale(bool isVertical)
@@ -764,7 +744,9 @@ public sealed partial class PdfViewportControl : UserControl
             TimestampTicks = Environment.TickCount64
         };
 
-        ApplyScaleAndScroll(clamped, nextH, nextV);
+        _lastZoomActivityTicks = Environment.TickCount64;
+        UpdateContentHostAlignment();
+        ViewportScroll.ChangeView(nextH, nextV, clamped, disableAnimation: true);
     }
 
     public void SetZoom(float targetZoom, bool preserveAutoFitBaseline = false, Point? anchorPoint = null)
@@ -781,7 +763,7 @@ public sealed partial class PdfViewportControl : UserControl
         }
 
         var pending = GetFreshPendingZoom();
-        var prevZoom = ClampZoom(pending?.TargetZoom ?? _zoomFactor);
+        var prevZoom = ClampZoom(pending?.TargetZoom ?? ViewportScroll.ZoomFactor);
         if (Math.Abs(clamped - prevZoom) < ZoomNoOpEpsilon ||
             (clamped <= MinZoom + ZoomNoOpEpsilon && prevZoom <= MinZoom + ZoomBoundaryEpsilon) ||
             (clamped >= MaxZoom - ZoomNoOpEpsilon && prevZoom >= MaxZoom - ZoomBoundaryEpsilon))
@@ -857,7 +839,7 @@ public sealed partial class PdfViewportControl : UserControl
         var pending = GetFreshPendingZoom();
         var baseH = pending?.TargetH ?? ViewportScroll.HorizontalOffset;
         var baseV = pending?.TargetV ?? ViewportScroll.VerticalOffset;
-        var baseZoom = ClampZoom(pending?.TargetZoom ?? _zoomFactor);
+        var baseZoom = ClampZoom(pending?.TargetZoom ?? ViewportScroll.ZoomFactor);
 
         var (_, currentContentY) = PageLuminanceGrid.ViewportToContentPoint(
             baseH,
@@ -925,7 +907,7 @@ public sealed partial class PdfViewportControl : UserControl
 
         if ((uint)pageIndex >= (uint)_slots.Count) return;
         var slot = _slots[pageIndex];
-        var zoom = _zoomFactor;
+        var zoom = ClampZoom(ViewportScroll.ZoomFactor);
         var isVertical = _viewModel?.IsVerticalScrolling != false;
         var layoutScale = GetAxisLayoutScale(isVertical);
         var (unscaledW, unscaledH) = GetUnscaledContentSize();
@@ -970,7 +952,7 @@ public sealed partial class PdfViewportControl : UserControl
             matchOffsetY = r.Y * slot.LogicalHeight;
         }
 
-        var zoom = _zoomFactor;
+        var zoom = ClampZoom(ViewportScroll.ZoomFactor);
         var isVertical = _viewModel?.IsVerticalScrolling != false;
         var layoutScale = GetAxisLayoutScale(isVertical);
         if (!isVertical)
@@ -994,7 +976,7 @@ public sealed partial class PdfViewportControl : UserControl
         var slot = _slots[field.PageIndex];
         var r = TransformRect(field.Rect, _viewModel?.RotationSteps ?? 0);
         var fieldOffsetY = r.Y * slot.LogicalHeight;
-        var zoom = _zoomFactor;
+        var zoom = ClampZoom(ViewportScroll.ZoomFactor);
         var isVertical = _viewModel?.IsVerticalScrolling != false;
         var layoutScale = GetAxisLayoutScale(isVertical);
 
@@ -1129,8 +1111,8 @@ public sealed partial class PdfViewportControl : UserControl
         RebuildLayout();
         DispatcherQueue.TryEnqueue(() =>
         {
-            ApplyScaleAndScroll(savedZoom, savedH, savedV, triggerSettleRender: false);
-            _ = RefreshVisiblePagesAsync(forceRerender: true, allowHighRes: true);
+            ViewportScroll.UpdateLayout();
+            ViewportScroll.ChangeView(savedH, savedV, ClampZoom(savedZoom), disableAnimation: true);
         });
     }
 
@@ -1442,7 +1424,6 @@ public sealed partial class PdfViewportControl : UserControl
         }
 
         UpdateContentHostAlignment();
-        SyncScaledContentHostSize();
     }
 
     private PageSlot CreateSlot(
@@ -1522,7 +1503,7 @@ public sealed partial class PdfViewportControl : UserControl
                 PowerEfficiencyService.CurrentMode == AppPowerMode.Suspended)
                 return;
 
-            if (_zoomFactor > 1.25f)
+            if (ClampZoom(ViewportScroll.ZoomFactor) > 1.25f)
             {
                 _regionSettleTimer.Stop();
                 _regionSettleTimer.Start();
@@ -1539,7 +1520,7 @@ public sealed partial class PdfViewportControl : UserControl
                 PowerEfficiencyService.CurrentMode == AppPowerMode.Suspended)
                 return;
 
-            if (_zoomFactor > 1.25f)
+            if (ClampZoom(ViewportScroll.ZoomFactor) > 1.25f)
             {
                 _regionSettleTimer.Stop();
                 _regionSettleTimer.Start();
@@ -3201,6 +3182,7 @@ public sealed partial class PdfViewportControl : UserControl
     private void ClearAllSlots()
     {
         _pendingZoom = null;
+        _hasLastValidView = false;
         _lastZoomActivityTicks = 0;
         ResetDrawingState();
         foreach (var slot in _slots)
@@ -3226,18 +3208,80 @@ public sealed partial class PdfViewportControl : UserControl
     {
         if (_viewModel is null || _slots.Count == 0 || _viewModel.LayoutMode == PageLayoutMode.Reflow) return;
 
-        var clampedZoom = _zoomFactor;
+        var rawZoom = ViewportScroll.ZoomFactor;
+        var clampedZoom = ClampZoom(rawZoom);
+        var isOutOfZoomBounds = IsZoomOutOfBounds(rawZoom);
         if (Math.Abs(_viewModel.ZoomFactor - clampedZoom) > 0.002f)
             _viewModel.ZoomFactor = clampedZoom;
 
+        // Guard against DirectManipulation rubber-band over-zoom past [0.25, 5.0]:
+        // cancel DirectManipulation immediately (even while IsIntermediate) and clamp back
+        // to the anchored valid view so the last page never shrinks/jumps out of view past 25%
+        // and over-zoom past 500% never triggers redundant high-res re-renders.
+        if (isOutOfZoomBounds)
+        {
+            _pendingZoom = null;
+            var nowTicks = Environment.TickCount64;
+            _lastZoomActivityTicks = nowTicks;
+            if (!_clampingOutOfBoundsZoom && (!e.IsIntermediate || (nowTicks - _lastOutOfBoundsClampTicks) >= 16))
+            {
+                _clampingOutOfBoundsZoom = true;
+                _lastOutOfBoundsClampTicks = nowTicks;
+                try
+                {
+                    ViewportScroll.CancelDirectManipulations();
+                    var vw = ViewportScroll.ViewportWidth;
+                    var vh = ViewportScroll.ViewportHeight;
+                    var (unscaledW, unscaledH) = GetUnscaledContentSize();
+                    var isVertical = _viewModel.IsVerticalScrolling;
+                    double safeH, safeV;
+                    if (_hasLastValidView && vw > 1.0 && vh > 1.0)
+                    {
+                        (safeH, safeV, _) = PageLuminanceGrid.ComputeZoomAnchor(
+                            _lastValidH,
+                            _lastValidV,
+                            _lastValidZoom,
+                            clampedZoom,
+                            vw,
+                            vh,
+                            unscaledW,
+                            unscaledH,
+                            vw * 0.5,
+                            vh * 0.5,
+                            isHorizontallyCentered: isVertical,
+                            isVerticallyCentered: !isVertical);
+                    }
+                    else
+                    {
+                        var maxH = Math.Max(0.0, unscaledW * clampedZoom - vw);
+                        var maxV = Math.Max(0.0, unscaledH * clampedZoom - vh);
+                        safeH = PageLuminanceGrid.ClampScrollOffset(ViewportScroll.HorizontalOffset, maxH);
+                        safeV = PageLuminanceGrid.ClampScrollOffset(ViewportScroll.VerticalOffset, maxV);
+                    }
+                    ViewportScroll.ChangeView(safeH, safeV, clampedZoom, disableAnimation: true);
+                }
+                finally
+                {
+                    _clampingOutOfBoundsZoom = false;
+                }
+            }
+            return;
+        }
+
         var now = Environment.TickCount64;
+        var zoomMovedThisEvent = Math.Abs(clampedZoom - _lastViewChangedZoom) > PendingZoomMatchEpsilon;
+        _lastViewChangedZoom = clampedZoom;
+        if (zoomMovedThisEvent)
+            _lastZoomActivityTicks = now;
+
         var suppressPageIndicator = false;
         var pending = GetFreshPendingZoom();
         if (pending is not null)
         {
             if (_isTwoFingerGesture)
             {
-                if (Math.Abs(ViewportScroll.HorizontalOffset - pending.TargetH) > 4.0 ||
+                if (Math.Abs(clampedZoom - pending.TargetZoom) >= PendingZoomMatchEpsilon ||
+                    Math.Abs(ViewportScroll.HorizontalOffset - pending.TargetH) > 4.0 ||
                     Math.Abs(ViewportScroll.VerticalOffset - pending.TargetV) > 4.0)
                 {
                     suppressPageIndicator = true;
@@ -3245,48 +3289,81 @@ public sealed partial class PdfViewportControl : UserControl
             }
             else
             {
-                var vw = ViewportScroll.ViewportWidth;
-                var vh = ViewportScroll.ViewportHeight;
-                var (unscaledW, unscaledH) = GetUnscaledContentSize();
-                var (desiredH, desiredV) = PageLuminanceGrid.ContentPointToScrollOffsets(
-                    pending.ContentX,
-                    pending.ContentY,
-                    clampedZoom,
-                    vw,
-                    vh,
-                    unscaledW,
-                    unscaledH,
-                    pending.AnchorX,
-                    pending.AnchorY,
-                    pending.IsHorizontallyCentered,
-                    pending.IsVerticallyCentered);
-
-                var errH = Math.Abs(ViewportScroll.HorizontalOffset - desiredH);
-                var errV = Math.Abs(ViewportScroll.VerticalOffset - desiredV);
-                if ((errH > 1.5 || errV > 1.5) && pending.CorrectionAttempts < 3)
+                var zoomMatches = Math.Abs(clampedZoom - pending.TargetZoom) < PendingZoomMatchEpsilon;
+                if (zoomMatches)
                 {
-                    pending.CorrectionAttempts++;
-                    pending.TargetH = desiredH;
-                    pending.TargetV = desiredV;
-                    pending.TimestampTicks = now;
-                    _lastZoomActivityTicks = now;
-                    ViewportScroll.ChangeView(desiredH, desiredV, null, disableAnimation: true);
-                    return;
-                }
+                    var vw = ViewportScroll.ViewportWidth;
+                    var vh = ViewportScroll.ViewportHeight;
+                    var (unscaledW, unscaledH) = GetUnscaledContentSize();
+                    var (desiredH, desiredV) = PageLuminanceGrid.ContentPointToScrollOffsets(
+                        pending.ContentX,
+                        pending.ContentY,
+                        clampedZoom,
+                        vw,
+                        vh,
+                        unscaledW,
+                        unscaledH,
+                        pending.AnchorX,
+                        pending.AnchorY,
+                        pending.IsHorizontallyCentered,
+                        pending.IsVerticallyCentered);
 
-                if (!e.IsIntermediate)
+                    var errH = Math.Abs(ViewportScroll.HorizontalOffset - desiredH);
+                    var errV = Math.Abs(ViewportScroll.VerticalOffset - desiredV);
+                    if ((errH > 1.5 || errV > 1.5) && pending.CorrectionAttempts < 3)
+                    {
+                        pending.CorrectionAttempts++;
+                        pending.TargetH = desiredH;
+                        pending.TargetV = desiredV;
+                        pending.TimestampTicks = now;
+                        _lastZoomActivityTicks = now;
+                        ViewportScroll.ChangeView(desiredH, desiredV, null, disableAnimation: true);
+                        return;
+                    }
+
+                    if (!e.IsIntermediate)
+                        _pendingZoom = null;
+                    else if (errH > 1.5 || errV > 1.5)
+                        suppressPageIndicator = true;
+                }
+                else if (!e.IsIntermediate && (now - pending.TimestampTicks) >= 120)
+                {
+                    if (pending.CorrectionAttempts < 2)
+                    {
+                        pending.CorrectionAttempts++;
+                        pending.TimestampTicks = now;
+                        _lastZoomActivityTicks = now;
+                        ViewportScroll.ChangeView(pending.TargetH, pending.TargetV, pending.TargetZoom, disableAnimation: true);
+                        return;
+                    }
                     _pendingZoom = null;
-                else if (errH > 1.5 || errV > 1.5)
+                }
+                else
+                {
+                    // ZoomFactor has not yet reached pending.TargetZoom; offsets are still
+                    // transient so updating CurrentPageNumber here would glitch the nav pane.
                     suppressPageIndicator = true;
+                }
             }
         }
 
-        // Defer CurrentPageNumber updates while actively zooming (rapid Ctrl+Wheel / touchpad pinch
-        // bursts or 2-finger touch pinch); settle timers refresh it once zoom stops.
+        // Record the last known clean in-bounds view so rubber-band recovery (especially on the
+        // last page at 25%) anchors cleanly back without pushing content out of view.
+        if (!suppressPageIndicator && ViewportScroll.ViewportWidth > 1.0 && ViewportScroll.ViewportHeight > 1.0)
+        {
+            _lastValidZoom = clampedZoom;
+            _lastValidH = ViewportScroll.HorizontalOffset;
+            _lastValidV = ViewportScroll.VerticalOffset;
+            _hasLastValidView = true;
+        }
+
+        // Defer CurrentPageNumber updates while actively zooming (DirectManipulation touchpad pinch,
+        // rapid Ctrl+Wheel bursts, or 2-finger touch pinch); settle timers refresh it once zoom stops.
         var sinceZoomMs = now - _lastZoomActivityTicks;
         var isActivelyZooming =
             _isTwoFingerGesture ||
             _pendingZoom is not null ||
+            zoomMovedThisEvent ||
             sinceZoomMs < 180 ||
             (e.IsIntermediate && sinceZoomMs < 260);
 
@@ -3351,10 +3428,10 @@ public sealed partial class PdfViewportControl : UserControl
             ViewportContentHost.HorizontalAlignment = desiredH;
         if (ViewportContentHost.VerticalAlignment != desiredV)
             ViewportContentHost.VerticalAlignment = desiredV;
-        if (PagesHost.HorizontalAlignment != HorizontalAlignment.Left)
-            PagesHost.HorizontalAlignment = HorizontalAlignment.Left;
-        if (PagesHost.VerticalAlignment != VerticalAlignment.Top)
-            PagesHost.VerticalAlignment = VerticalAlignment.Top;
+        if (PagesHost.HorizontalAlignment != desiredH)
+            PagesHost.HorizontalAlignment = desiredH;
+        if (PagesHost.VerticalAlignment != desiredV)
+            PagesHost.VerticalAlignment = desiredV;
     }
 
     private void ViewportScroll_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -3635,7 +3712,7 @@ public sealed partial class PdfViewportControl : UserControl
     {
         if (_slots.Count == 0) return (0, -1);
 
-        var zoom = _zoomFactor;
+        var zoom = ClampZoom(ViewportScroll.ZoomFactor);
         var isVertical = _viewModel?.IsVerticalScrolling != false;
         var layoutScale = GetAxisLayoutScale(isVertical);
 
@@ -3683,7 +3760,10 @@ public sealed partial class PdfViewportControl : UserControl
     {
         if (_viewModel is null || _slots.Count == 0) return;
 
-        var clampedZoom = _zoomFactor;
+        var rawZoom = ViewportScroll.ZoomFactor;
+        if (IsZoomOutOfBounds(rawZoom)) return;
+
+        var clampedZoom = ClampZoom(rawZoom);
         var isVertical = _viewModel.IsVerticalScrolling;
         var layoutScale = GetAxisLayoutScale(isVertical);
         var offset = isVertical ? ViewportScroll.VerticalOffset : ViewportScroll.HorizontalOffset;
@@ -3723,7 +3803,7 @@ public sealed partial class PdfViewportControl : UserControl
         if (last < first) return;
 
         var scale = DisplayScaleHelper.GetScaleForElement(this);
-        var zoom = _zoomFactor;
+        var zoom = ClampZoom(ViewportScroll.ZoomFactor);
         _lastRasterizationScale = scale;
         if (forceRerender) _lastZoomRendered = zoom;
 
@@ -4765,7 +4845,7 @@ public sealed partial class PdfViewportControl : UserControl
         if (PowerEfficiencyService.CurrentMode == AppPowerMode.Suspended)
             return Task.CompletedTask;
 
-        var zoom = _zoomFactor;
+        var zoom = ClampZoom(ViewportScroll.ZoomFactor);
         if (zoom <= 1.25f) return Task.CompletedTask;
 
         var scale = DisplayScaleHelper.GetScaleForElement(this);
@@ -5027,7 +5107,7 @@ public sealed partial class PdfViewportControl : UserControl
             if (ct.IsCancellationRequested || bmp is null || bmp.IsDisposed || _viewModel != vm) return;
 
             var (first, last) = GetVisiblePageRange();
-            var keepMargin = _zoomFactor > 1.25f ? 0 : Math.Max(0, PowerEfficiencyService.ActivePrefetchMargin);
+            var keepMargin = ClampZoom(ViewportScroll.ZoomFactor) > 1.25f ? 0 : Math.Max(0, PowerEfficiencyService.ActivePrefetchMargin);
             if (slot.PageIndex < first - keepMargin || slot.PageIndex > last + keepMargin)
                 return;
 
@@ -5971,7 +6051,7 @@ public sealed partial class PdfViewportControl : UserControl
             _pinchStartDist = curDist;
         }
 
-        var curZoom = _zoomFactor;
+        var curZoom = ClampZoom(ViewportScroll.ZoomFactor);
         var zoomDidChange = Math.Abs(anchor.ClampedZoom - curZoom) >= ZoomNoOpEpsilon;
         var offsetDidChange = Math.Abs(anchor.HorizontalOffset - ViewportScroll.HorizontalOffset) >= 0.5 ||
                               Math.Abs(anchor.VerticalOffset - ViewportScroll.VerticalOffset) >= 0.5;
@@ -5993,7 +6073,14 @@ public sealed partial class PdfViewportControl : UserControl
             TimestampTicks = Environment.TickCount64
         };
 
-        ApplyScaleAndScroll(anchor.ClampedZoom, anchor.HorizontalOffset, anchor.VerticalOffset);
+        _lastZoomActivityTicks = Environment.TickCount64;
+        ViewportScroll.ChangeView(anchor.HorizontalOffset, anchor.VerticalOffset, anchor.ClampedZoom, disableAnimation: true);
+        UpdateOverlayScrollbars();
+        if (Math.Abs(anchor.ClampedZoom - _lastZoomRendered) > 0.06f)
+        {
+            _zoomSettleTimer.Stop();
+            _zoomSettleTimer.Start();
+        }
     }
 
     private void RootGrid_PointerReleased_MultiTouch(object sender, PointerRoutedEventArgs e)
@@ -6050,7 +6137,8 @@ public sealed partial class PdfViewportControl : UserControl
                     DispatcherQueue.TryEnqueue(() =>
                     {
                         if (!ReferenceEquals(_pendingZoom, captured) || _isTwoFingerGesture) return;
-                        var settledZoom = _zoomFactor;
+                        if (IsZoomOutOfBounds(ViewportScroll.ZoomFactor)) return;
+                        var settledZoom = ClampZoom(ViewportScroll.ZoomFactor);
                         if (Math.Abs(settledZoom - captured.TargetZoom) < 0.005f)
                         {
                             var (unscaledW, unscaledH) = GetUnscaledContentSize();
@@ -6079,7 +6167,7 @@ public sealed partial class PdfViewportControl : UserControl
                     });
                 }
 
-                var finalZoom = ClampZoom(_pendingZoom?.TargetZoom ?? _zoomFactor);
+                var finalZoom = ClampZoom(_pendingZoom?.TargetZoom ?? ViewportScroll.ZoomFactor);
                 if (Math.Abs(finalZoom - _lastZoomRendered) > 0.06f)
                 {
                     _zoomSettleTimer.Stop();
@@ -6120,7 +6208,7 @@ public sealed partial class PdfViewportControl : UserControl
         var pending = GetFreshPendingZoom();
         _pinchStartH = pending?.TargetH ?? ViewportScroll.HorizontalOffset;
         _pinchStartV = pending?.TargetV ?? ViewportScroll.VerticalOffset;
-        _pinchStartZoom = ClampZoom(pending?.TargetZoom ?? _zoomFactor);
+        _pinchStartZoom = ClampZoom(pending?.TargetZoom ?? ViewportScroll.ZoomFactor);
     }
 
     private void EnterTwoFingerGesture()
