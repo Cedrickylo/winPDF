@@ -8,9 +8,8 @@
         <!-- Standard Paged Canvas (Single / Double / Cover, Vertical or Horizontal scroll) -->
         <ScrollViewer
             x:Name="ViewportScroll"
-            ZoomMode="Enabled"
-            MinZoomFactor="0.25"
-            MaxZoomFactor="5.0"
+            Background="Transparent"
+            ZoomMode="Disabled"
             HorizontalScrollMode="Enabled"
             VerticalScrollMode="Enabled"
             HorizontalScrollBarVisibility="Hidden"
@@ -23,19 +22,27 @@
             PointerMoved="ViewportScroll_PointerMoved"
             PointerReleased="ViewportScroll_PointerReleased"
             PointerCanceled="ViewportScroll_PointerReleased">
-            <Grid
+            <Canvas
                 x:Name="ViewportContentHost"
                 Background="Transparent"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Top">
                 <StackPanel
                     x:Name="PagesHost"
+                    Canvas.Left="0"
+                    Canvas.Top="0"
                     Orientation="Vertical"
-                    HorizontalAlignment="Center"
+                    HorizontalAlignment="Left"
                     VerticalAlignment="Top"
                     Padding="24,18,24,32"
-                    Spacing="14" />
-            </Grid>
+                    Spacing="14"
+                    RenderTransformOrigin="0,0"
+                    SizeChanged="PagesHost_SizeChanged">
+                    <StackPanel.RenderTransform>
+                        <ScaleTransform x:Name="PagesHostScale" ScaleX="1" ScaleY="1" />
+                    </StackPanel.RenderTransform>
+                </StackPanel>
+            </Canvas>
         </ScrollViewer>
 
         <!-- Reflow Reading View (clean responsive text flow) -->

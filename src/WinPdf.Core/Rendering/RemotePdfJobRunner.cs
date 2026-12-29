@@ -156,8 +156,8 @@ public static class RemotePdfJobRunner
             workerExe = jobWorkerCandidate;
             return true;
         }
-        workerExe = RemotePdfDocumentSession.ResolveWorkerExecutablePath();
-        return workerExe is not null;
+        workerExe = null;
+        return false;
     }
 
     public static async Task<WorkerJobMessage> RunJobAsync(

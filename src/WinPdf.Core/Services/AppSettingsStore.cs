@@ -47,6 +47,13 @@ public enum EfficiencyModePreference
     Off = 2
 }
 
+public enum ExternalPdfOpenBehavior
+{
+    AlwaysReuseWindow = 0,
+    ReuseOnlyWhenEmpty = 1,
+    AlwaysNewWindow = 2
+}
+
 public sealed class AppSettings
 {
     public HistoryViewMode HomeHistoryView { get; set; } = HistoryViewMode.List;
@@ -65,6 +72,7 @@ public sealed class AppSettings
     public int MemoryPressureThresholdMb { get; set; } = 512;
     public bool SuspendWhenMinimized { get; set; } = true;
     public bool IsolateTabs { get; set; } = false;
+    public ExternalPdfOpenBehavior ExternalPdfOpenBehavior { get; set; } = ExternalPdfOpenBehavior.AlwaysReuseWindow;
 
     // Navigation & Reading
     public double NavigationPaneWidth { get; set; } = 244.0;

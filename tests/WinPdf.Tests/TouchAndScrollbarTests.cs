@@ -167,6 +167,445 @@ public sealed class TouchAndScrollbarTests
     }
 
     [Fact]
+    public void ZoomAnchor_TallMixedSizeMultiPageDocument_StaysAnchoredAcrossFullRoundTrip()
+    {
+        // Build a 120-page document with mixed page sizes (letter, landscape, tall poster)
+        const double pagesWidth = 868.0;
+        const double spacing = 14.0;
+        const double vw = 1200.0;
+        const double vh = 800.0;
+
+        var intervals = new List<(double Start, double Size)>(120);
+        double cursorY = 18.0;
+        for (var i = 0; i < 120; i++)
+        {
+            double pageH = (i % 7) switch
+            {
+                0 => 634.0,  // landscape
+                3 => 1520.0, // tall legal/poster
+                _ => 1061.0  // US Letter
+            };
+            intervals.Add((cursorY, pageH));
+            cursorY += pageH + spacing;
+        }
+        var pagesHeight = (cursorY - spacing) + 32.0;
+
+        // Start centered on Page 100 (index 99) at 0.25x zoom
+        var page100 = intervals[99];
+        var targetContentY = page100.Start + page100.Size * 0.5;
+        var zoom = 0.25f;
+        var h = 0.0;
+        var v = PageLuminanceGrid.ClampScrollOffset(targetContentY * zoom - vh * 0.5, pagesHeight * zoom - vh);
+
+        Assert.Equal(99, PageLuminanceGrid.ResolveCurrentPageIndex(intervals, v, vh, pagesHeight * zoom - vh, zoom));
+
+        // 1. Direct jumps: 0.25x -> 1.0x -> 5.0x -> 0.25x
+        float[] directSteps = [1.0f, 5.0f, 0.25f];
+        foreach (var nextTarget in directSteps)
+        {
+            (h, v, zoom) = PageLuminanceGrid.ComputeZoomAnchor(
+                h, v, zoom, nextTarget,
+                vw, vh, pagesWidth, pagesHeight,
+                anchorX: vw * 0.5, anchorY: vh * 0.5,
+                isHorizontallyCentered: true);
+
+            var (cx, cy) = PageLuminanceGrid.ViewportToContentPoint(
+                h, v, zoom, vw, vh, pagesWidth, pagesHeight,
+                vw * 0.5, vh * 0.5, isHorizontallyCentered: true);
+
+            Assert.Equal(nextTarget, zoom, 3);
+            Assert.Equal(pagesWidth * 0.5, cx, 2);
+            Assert.Equal(targetContentY, cy, 2);
+            Assert.Equal(99, PageLuminanceGrid.ResolveCurrentPageIndex(intervals, v, vh, pagesHeight * zoom - vh, zoom));
+        }
+
+        // 2. Rapid multi-step wheel burst: 0.25x -> 5.0x -> 0.25x using fractional touchpad deltas (+24 / -24)
+        var startV = v;
+        var anchorX = 680.0;
+        var anchorY = 310.0;
+        var (lockedX, lockedY) = PageLuminanceGrid.ViewportToContentPoint(
+            h, v, zoom, vw, vh, pagesWidth, pagesHeight, anchorX, anchorY, isHorizontallyCentered: true);
+
+        // Zoom all the way up to 5.0x in small touchpad increments
+        for (var step = 0; step < 120 && zoom < 5.0f; step++)
+        {
+            var nextZ = PageLuminanceGrid.ComputeWheelZoomTarget(zoom, wheelDelta: 24, stepPerDetent: 0.15f);
+            (h, v) = PageLuminanceGrid.ContentPointToScrollOffsets(
+                lockedX, lockedY, nextZ, vw, vh, pagesWidth, pagesHeight, anchorX, anchorY, isHorizontallyCentered: true);
+            zoom = nextZ;
+        }
+        Assert.Equal(5.0f, zoom, 3);
+        var (at5xX, at5xY) = PageLuminanceGrid.ViewportToContentPoint(
+            h, v, zoom, vw, vh, pagesWidth, pagesHeight, anchorX, anchorY, isHorizontallyCentered: true);
+        Assert.Equal(lockedX, at5xX, 2);
+        Assert.Equal(lockedY, at5xY, 2);
+
+        // Zoom all the way back down to 0.25x
+        for (var step = 0; step < 120 && zoom > 0.25f; step++)
+        {
+            var nextZ = PageLuminanceGrid.ComputeWheelZoomTarget(zoom, wheelDelta: -24, stepPerDetent: 0.15f);
+            (h, v) = PageLuminanceGrid.ContentPointToScrollOffsets(
+                lockedX, lockedY, nextZ, vw, vh, pagesWidth, pagesHeight, anchorX, anchorY, isHorizontallyCentered: true);
+            zoom = nextZ;
+        }
+        Assert.Equal(0.25f, zoom, 3);
+        Assert.Equal(0.0, h, 2);
+        Assert.Equal(startV, v, 2);
+        Assert.Equal(99, PageLuminanceGrid.ResolveCurrentPageIndex(intervals, v, vh, pagesHeight * zoom - vh, zoom));
+    }
+
+    [Fact]
+    public void PinchAnchor_CenteredAndClamped_KeepsTallDocumentAnchored()
+    {
+        const double vw = 1200.0;
+        const double vh = 800.0;
+        const double pagesWidth = 868.0;
+        const double pagesHeight = 130_000.0;
+
+        // At 0.25x, scaled width is 217 <= 1200 (centered at H=0).
+        // Pinching to 0.50x (scaled width 434 <= 1200) must keep H=0 while anchoring page 100 vertically.
+        var page100CenterY = 107_000.0;
+        var v025 = page100CenterY * 0.25 - 400.0;
+        var (h050, v050, z050) = PageLuminanceGrid.ComputePinchAnchor(
+            currentHorizontalOffset: 0.0,
+            currentVerticalOffset: v025,
+            currentZoom: 0.25f,
+            prevMidX: 600.0,
+            prevMidY: 400.0,
+            curMidX: 600.0,
+            curMidY: 400.0,
+            zoomRatio: 2.0,
+            viewportWidth: vw,
+            viewportHeight: vh,
+            pagesWidth: pagesWidth,
+            pagesHeight: pagesHeight,
+            isHorizontallyCentered: true);
+
+        Assert.Equal(0.50f, z050, 3);
+        Assert.Equal(0.0, h050, 3);
+        Assert.Equal(page100CenterY * 0.50 - 400.0, v050, 2);
+
+        // Pinching from 0.50x -> 2.0x with midpoint panning down by +50px and right by +40px
+        var (h200, v200, z200) = PageLuminanceGrid.ComputePinchAnchor(
+            currentHorizontalOffset: h050,
+            currentVerticalOffset: v050,
+            currentZoom: z050,
+            prevMidX: 600.0,
+            prevMidY: 400.0,
+            curMidX: 640.0,
+            curMidY: 450.0,
+            zoomRatio: 4.0,
+            viewportWidth: vw,
+            viewportHeight: vh,
+            pagesWidth: pagesWidth,
+            pagesHeight: pagesHeight,
+            isHorizontallyCentered: true);
+
+        Assert.Equal(2.0f, z200, 3);
+        Assert.InRange(h200, 0.0, pagesWidth * 2.0 - vw);
+        Assert.InRange(v200, 0.0, pagesHeight * 2.0 - vh);
+        var (anchoredX, anchoredY) = PageLuminanceGrid.ViewportToContentPoint(
+            h200, v200, z200, vw, vh, pagesWidth, pagesHeight, 640.0, 450.0, isHorizontallyCentered: true);
+        Assert.Equal(pagesWidth * 0.5, anchoredX, 2);
+        Assert.Equal(page100CenterY, anchoredY, 2);
+
+        // Pinching past bottom edge clamps cleanly to ScrollableHeight / ScrollableWidth
+        var (hClamp, vClamp, zClamp) = PageLuminanceGrid.ComputePinchAnchor(
+            currentHorizontalOffset: pagesWidth * 2.0 - vw,
+            currentVerticalOffset: pagesHeight * 2.0 - vh,
+            currentZoom: 2.0f,
+            prevMidX: 1100.0,
+            prevMidY: 750.0,
+            curMidX: 50.0,
+            curMidY: 50.0,
+            zoomRatio: 5.0,
+            viewportWidth: vw,
+            viewportHeight: vh,
+            pagesWidth: pagesWidth,
+            pagesHeight: pagesHeight,
+            isHorizontallyCentered: true);
+
+        Assert.Equal(5.0f, zClamp, 3);
+        Assert.Equal(pagesWidth * 5.0 - vw, hClamp, 2);
+        Assert.Equal(pagesHeight * 5.0 - vh, vClamp, 2);
+
+        // Horizontal scroll mode (vertically centered): short pages stay at V=0 when scaledH <= vh
+        var (hHoriz, vHoriz, zHoriz) = PageLuminanceGrid.ComputePinchAnchor(
+            currentHorizontalOffset: 25_000.0,
+            currentVerticalOffset: 0.0,
+            currentZoom: 0.5f,
+            prevMidX: 600.0,
+            prevMidY: 400.0,
+            curMidX: 600.0,
+            curMidY: 400.0,
+            zoomRatio: 1.5,
+            viewportWidth: vw,
+            viewportHeight: vh,
+            pagesWidth: 100_000.0,
+            pagesHeight: 1000.0,
+            isHorizontallyCentered: false,
+            isVerticallyCentered: true);
+
+        Assert.Equal(0.75f, zHoriz, 3);
+        Assert.Equal(0.0, vHoriz, 3); // 1000 * 0.75 = 750 <= 800
+        Assert.Equal((25_000.0 + 600.0) * 1.5 - 600.0, hHoriz, 2);
+    }
+
+    [Fact]
+    public void WheelZoomTarget_ScalesProportionallyForMouseAndPrecisionTouchpad()
+    {
+        // Standard discrete mouse wheel detent (+120 / -120) is symmetric
+        var zUp = PageLuminanceGrid.ComputeWheelZoomTarget(1.0f, 120, stepPerDetent: 0.15f);
+        Assert.Equal(1.15f, zUp, 4);
+        var zBack = PageLuminanceGrid.ComputeWheelZoomTarget(zUp, -120, stepPerDetent: 0.15f);
+        Assert.Equal(1.0f, zBack, 4);
+
+        // 10 Precision Touchpad events of +12 equal 1 standard +120 notch
+        var zPad = 1.0f;
+        for (var i = 0; i < 10; i++)
+            zPad = PageLuminanceGrid.ComputeWheelZoomTarget(zPad, 12, stepPerDetent: 0.15f);
+        Assert.Equal(1.15f, zPad, 3);
+
+        // Tiny touchpad delta at 0.25x still advances zoom smoothly
+        var zTiny = PageLuminanceGrid.ComputeWheelZoomTarget(0.25f, 4, stepPerDetent: 0.15f);
+        Assert.True(zTiny > 0.2505f && zTiny < 0.26f);
+
+        // Bounds & NaN safety
+        Assert.Equal(5.0f, PageLuminanceGrid.ComputeWheelZoomTarget(4.9f, 120, 0.15f), 3);
+        Assert.Equal(0.25f, PageLuminanceGrid.ComputeWheelZoomTarget(0.26f, -120, 0.15f), 3);
+        Assert.Equal(1.0f, PageLuminanceGrid.ComputeWheelZoomTarget(float.NaN, 0, 0.15f), 3);
+    }
+
+    [Fact]
+    public void CurrentPageIndicator_StaysStableAtLowZoomAndBoundaries()
+    {
+        var intervals = Enumerable.Range(0, 100)
+            .Select(i => (Start: 18.0 + i * 1075.0, Size: 1061.0))
+            .ToArray();
+        var pagesHeight = 18.0 + 100 * 1075.0 - 14.0 + 32.0;
+        const double vh = 800.0;
+
+        // At 0.25x, top of document (offset 0) reports page 0 even though viewport center is on page 1
+        Assert.Equal(0, PageLuminanceGrid.ResolveCurrentPageIndex(intervals, 0.0, vh, pagesHeight * 0.25 - vh, 0.25f));
+
+        // Bottom of document reports last page (index 99)
+        var maxScroll = pagesHeight * 0.25 - vh;
+        Assert.Equal(99, PageLuminanceGrid.ResolveCurrentPageIndex(intervals, maxScroll, vh, maxScroll, 0.25f));
+
+        // Mid-document with 5px sliver of page 49 at top edge, page 50 centered -> reports page 50 (index 50)
+        var page50CenterY = intervals[50].Start + intervals[50].Size * 0.5;
+        var offsetAt025 = page50CenterY * 0.25 - vh * 0.5;
+        Assert.Equal(50, PageLuminanceGrid.ResolveCurrentPageIndex(intervals, offsetAt025, vh, maxScroll, 0.25f));
+
+        // With DPI layout rounding scale (e.g. 1.004x actual height), scaled offset still resolves exact page 50
+        var dpiScaledOffset = (page50CenterY * 1.004) * 0.25 - vh * 0.5;
+        Assert.Equal(50, PageLuminanceGrid.ResolveCurrentPageIndex(intervals, dpiScaledOffset, vh, maxScroll * 1.004, 0.25f, layoutScale: 1.004));
+    }
+
+    [Fact]
+    public void ClampedZoomBoundaries_ZoomingPastMinOrMaxProducesNoOffsetJumpOrRerender()
+    {
+        const float minZoom = 0.25f;
+        const float maxZoom = 5.0f;
+        const double vw = 1200.0;
+        const double vh = 800.0;
+        const double pagesWidth = 868.0;
+
+        var intervals = Enumerable.Range(0, 100)
+            .Select(i => (Start: 18.0 + i * 1075.0, Size: 1061.0))
+            .ToArray();
+        var pagesHeight = 18.0 + 100 * 1075.0 - 14.0 + 32.0;
+        var page50CenterY = intervals[50].Start + intervals[50].Size * 0.5;
+
+        // 1. Floor (0.25x): repeated zoom-out wheel deltas and pinch-out ratios must stay at 0.25x with zero offset jump
+        var floorH = 0.0;
+        var floorV = PageLuminanceGrid.ClampScrollOffset(page50CenterY * minZoom - vh * 0.5, pagesHeight * minZoom - vh);
+        var lastZoomRendered = minZoom;
+
+        foreach (var wheelDelta in new[] { -120, -24, -4, -240 })
+        {
+            var nextZ = PageLuminanceGrid.ComputeWheelZoomTarget(minZoom, wheelDelta, stepPerDetent: 0.15f, minZoom, maxZoom);
+            Assert.Equal(minZoom, nextZ, 4);
+            Assert.True(Math.Abs(nextZ - minZoom) < 0.0002f);
+
+            var (nextH, nextV, clampedZ) = PageLuminanceGrid.ComputeZoomAnchor(
+                floorH, floorV, minZoom, nextZ,
+                vw, vh, pagesWidth, pagesHeight,
+                anchorX: 760.0, anchorY: 250.0,
+                isHorizontallyCentered: true);
+            Assert.Equal(minZoom, clampedZ, 4);
+            Assert.Equal(floorH, nextH, 3);
+            Assert.Equal(floorV, nextV, 3);
+        }
+
+        foreach (var pinchRatio in new[] { 0.85, 0.5, 0.2 })
+        {
+            var (nextH, nextV, clampedZ) = PageLuminanceGrid.ComputePinchAnchor(
+                floorH, floorV, minZoom,
+                prevMidX: 600.0, prevMidY: 400.0,
+                curMidX: 600.0, curMidY: 400.0,
+                zoomRatio: pinchRatio,
+                viewportWidth: vw, viewportHeight: vh,
+                pagesWidth: pagesWidth, pagesHeight: pagesHeight,
+                isHorizontallyCentered: true,
+                minZoom: minZoom, maxZoom: maxZoom);
+            Assert.Equal(minZoom, clampedZ, 4);
+            Assert.Equal(floorH, nextH, 3);
+            Assert.Equal(floorV, nextV, 3);
+        }
+
+        // Simulated DirectManipulation rubber-band below 0.25x (0.25 -> 0.18 -> 0.22 -> 0.25):
+        // clamping effective zoom keeps offsets, page index, and rerender trigger completely stable.
+        var (floorContentX, floorContentY) = PageLuminanceGrid.ViewportToContentPoint(
+            floorH, floorV, minZoom, vw, vh, pagesWidth, pagesHeight, vw * 0.5, vh * 0.5, isHorizontallyCentered: true);
+        foreach (var rawZoom in new[] { 0.18f, 0.22f, 0.25f })
+        {
+            var clampedZoom = Math.Clamp(rawZoom, minZoom, maxZoom);
+            Assert.False(Math.Abs(clampedZoom - lastZoomRendered) > 0.06f);
+            var (nextH, nextV) = PageLuminanceGrid.ContentPointToScrollOffsets(
+                floorContentX, floorContentY, clampedZoom, vw, vh, pagesWidth, pagesHeight,
+                vw * 0.5, vh * 0.5, isHorizontallyCentered: true);
+            Assert.Equal(floorH, nextH, 3);
+            Assert.Equal(floorV, nextV, 3);
+            Assert.Equal(50, PageLuminanceGrid.ResolveCurrentPageIndex(intervals, nextV, vh, pagesHeight * clampedZoom - vh, clampedZoom));
+        }
+
+        // 2. Ceiling (5.0x): repeated zoom-in wheel deltas, pinch ratios, and rubber-band over-zoom (> 5.0x)
+        // must produce zero offset jump and never trigger a redundant rerender (> 0.06 delta).
+        var ceilH = PageLuminanceGrid.ClampScrollOffset(pagesWidth * 0.5 * maxZoom - vw * 0.5, pagesWidth * maxZoom - vw);
+        var ceilV = PageLuminanceGrid.ClampScrollOffset(page50CenterY * maxZoom - vh * 0.5, pagesHeight * maxZoom - vh);
+        lastZoomRendered = maxZoom;
+
+        foreach (var wheelDelta in new[] { 120, 24, 4, 240 })
+        {
+            var nextZ = PageLuminanceGrid.ComputeWheelZoomTarget(maxZoom, wheelDelta, stepPerDetent: 0.15f, minZoom, maxZoom);
+            Assert.Equal(maxZoom, nextZ, 4);
+            Assert.True(Math.Abs(nextZ - maxZoom) < 0.0002f);
+
+            var (nextH, nextV, clampedZ) = PageLuminanceGrid.ComputeZoomAnchor(
+                ceilH, ceilV, maxZoom, nextZ,
+                vw, vh, pagesWidth, pagesHeight,
+                anchorX: 340.0, anchorY: 520.0,
+                isHorizontallyCentered: true);
+            Assert.Equal(maxZoom, clampedZ, 4);
+            Assert.Equal(ceilH, nextH, 3);
+            Assert.Equal(ceilV, nextV, 3);
+        }
+
+        foreach (var pinchRatio in new[] { 1.15, 2.0, 4.0 })
+        {
+            var (nextH, nextV, clampedZ) = PageLuminanceGrid.ComputePinchAnchor(
+                ceilH, ceilV, maxZoom,
+                prevMidX: 600.0, prevMidY: 400.0,
+                curMidX: 600.0, curMidY: 400.0,
+                zoomRatio: pinchRatio,
+                viewportWidth: vw, viewportHeight: vh,
+                pagesWidth: pagesWidth, pagesHeight: pagesHeight,
+                isHorizontallyCentered: true,
+                minZoom: minZoom, maxZoom: maxZoom);
+            Assert.Equal(maxZoom, clampedZ, 4);
+            Assert.Equal(ceilH, nextH, 3);
+            Assert.Equal(ceilV, nextV, 3);
+        }
+
+        var (ceilContentX, ceilContentY) = PageLuminanceGrid.ViewportToContentPoint(
+            ceilH, ceilV, maxZoom, vw, vh, pagesWidth, pagesHeight, vw * 0.5, vh * 0.5, isHorizontallyCentered: true);
+        foreach (var rawZoom in new[] { 5.08f, 5.20f, 5.0f })
+        {
+            var clampedZoom = Math.Clamp(rawZoom, minZoom, maxZoom);
+            Assert.False(Math.Abs(clampedZoom - lastZoomRendered) > 0.06f);
+            var (nextH, nextV) = PageLuminanceGrid.ContentPointToScrollOffsets(
+                ceilContentX, ceilContentY, clampedZoom, vw, vh, pagesWidth, pagesHeight,
+                vw * 0.5, vh * 0.5, isHorizontallyCentered: true);
+            Assert.Equal(ceilH, nextH, 3);
+            Assert.Equal(ceilV, nextV, 3);
+            Assert.Equal(50, PageLuminanceGrid.ResolveCurrentPageIndex(intervals, nextV, vh, pagesHeight * clampedZoom - vh, clampedZoom));
+        }
+    }
+
+    [Fact]
+    public void ZoomingInOnPage_KeepsCurrentPageIndicatorStableWithAdjacentTopEdgeSliver()
+    {
+        const double vw = 1200.0;
+        const double vh = 800.0;
+        const double pagesWidth = 868.0;
+        var intervals = Enumerable.Range(0, 40)
+            .Select(i => (Start: 18.0 + i * 1075.0, Size: 1061.0))
+            .ToArray();
+        var pagesHeight = 18.0 + 40 * 1075.0 - 14.0 + 32.0;
+
+        // Position viewport so a 1px sliver of page 9's bottom edge touches the top of the viewport,
+        // while page 10 fills almost the entire viewport (including the viewport center).
+        var zoom = 1.0f;
+        var h = 0.0;
+        var page9Bottom = intervals[9].Start + intervals[9].Size;
+        var v = (page9Bottom - 1.0) * zoom;
+        Assert.Equal(10, PageLuminanceGrid.ResolveCurrentPageIndex(intervals, v, vh, pagesHeight * zoom - vh, zoom));
+
+        foreach (var nextZoom in new[] { 1.15f, 1.5f, 2.5f, 4.0f, 5.0f })
+        {
+            (h, v, zoom) = PageLuminanceGrid.ComputeZoomAnchor(
+                h, v, zoom, nextZoom,
+                vw, vh, pagesWidth, pagesHeight,
+                anchorX: vw * 0.5, anchorY: vh * 0.5,
+                isHorizontallyCentered: true);
+
+            Assert.Equal(10, PageLuminanceGrid.ResolveCurrentPageIndex(intervals, v, vh, pagesHeight * zoom - vh, zoom));
+        }
+    }
+
+    [Fact]
+    public void LastPageAt25Percent_RubberBandRecoveryKeepsLastPagePinnedInView()
+    {
+        const float minZoom = 0.25f;
+        const double vw = 1200.0;
+        const double vh = 800.0;
+        const double pagesWidth = 868.0;
+
+        var intervals = Enumerable.Range(0, 20)
+            .Select(i => (Start: 18.0 + i * 1075.0, Size: 1061.0))
+            .ToArray();
+        var pagesHeight = 18.0 + 20 * 1075.0 - 14.0 + 32.0;
+
+        // Start at the bottom of the last page (index 19) at 0.25x
+        var maxV025 = pagesHeight * minZoom - vh;
+        var lastValidH = 0.0;
+        var lastValidV = maxV025;
+        var lastValidZoom = minZoom;
+
+        Assert.Equal(19, PageLuminanceGrid.ResolveCurrentPageIndex(intervals, lastValidV, vh, maxV025, minZoom));
+
+        // DirectManipulation rubber-band below 0.25x (e.g. 0.245x, 0.18x) recovers using the last valid view
+        // and keeps the last page pinned cleanly at maxV025 with zero upward/off-screen jump.
+        foreach (var rawZoom in new[] { 0.245f, 0.20f, 0.15f })
+        {
+            var clampedZoom = Math.Clamp(rawZoom, minZoom, 5.0f);
+            var (safeH, safeV, safeZ) = PageLuminanceGrid.ComputeZoomAnchor(
+                lastValidH, lastValidV, lastValidZoom, clampedZoom,
+                vw, vh, pagesWidth, pagesHeight,
+                anchorX: vw * 0.5, anchorY: vh * 0.5,
+                isHorizontallyCentered: true);
+
+            Assert.Equal(minZoom, safeZ, 4);
+            Assert.Equal(0.0, safeH, 3);
+            Assert.Equal(maxV025, safeV, 3);
+            Assert.Equal(19, PageLuminanceGrid.ResolveCurrentPageIndex(intervals, safeV, vh, maxV025, safeZ));
+        }
+
+        // Fast pinch from 0.35x on the last page overshooting past 0.25x clamps directly to bottom of last page at 0.25x
+        var maxV035 = pagesHeight * 0.35f - vh;
+        var (fastH, fastV, fastZ) = PageLuminanceGrid.ComputeZoomAnchor(
+            0.0, maxV035, 0.35f, minZoom,
+            vw, vh, pagesWidth, pagesHeight,
+            anchorX: vw * 0.5, anchorY: vh * 0.5,
+            isHorizontallyCentered: true);
+        Assert.Equal(minZoom, fastZ, 4);
+        Assert.Equal(0.0, fastH, 3);
+        Assert.Equal(maxV025, fastV, 3);
+        Assert.Equal(19, PageLuminanceGrid.ResolveCurrentPageIndex(intervals, fastV, vh, maxV025, fastZ));
+    }
+
+    [Fact]
     public void BoundedPdfBitmapSize_CapsTotalMegapixels()
     {
         var (w, h) = DisplayScaleMath.ComputeBoundedPdfBitmapSize(

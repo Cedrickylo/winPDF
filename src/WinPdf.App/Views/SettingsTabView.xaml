@@ -367,6 +367,26 @@
                             <ToggleSwitch x:Name="ExplorerThumbnailsSwitch" Grid.Column="2" OnContent="On" OffContent="Off" MinWidth="0" VerticalAlignment="Center" Toggled="ExplorerThumbnailsSwitch_Toggled" />
                         </Grid>
                     </Border>
+
+                    <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="16,14">
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <FontIcon Glyph="&#xE8A7;" FontSize="18" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Text="When opening PDFs from Windows" FontSize="14" />
+                                <TextBlock Text="Choose whether externally opened .pdf files reuse a running window or open a new one" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ComboBox x:Name="ExternalPdfOpenBehaviorCombo" Grid.Column="2" Width="216" VerticalAlignment="Center" SelectionChanged="ExternalPdfOpenBehaviorCombo_SelectionChanged">
+                                <ComboBoxItem Content="Open in running window" />
+                                <ComboBoxItem Content="Reuse when no PDF is open" />
+                                <ComboBoxItem Content="Always open in new window" />
+                            </ComboBox>
+                        </Grid>
+                    </Border>
                 </StackPanel>
 
                 <!-- Keyboard Shortcuts Dropdown (matched card corners & spacing) -->

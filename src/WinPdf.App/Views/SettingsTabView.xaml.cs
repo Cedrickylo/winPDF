@@ -27,6 +27,7 @@ public sealed partial class SettingsTabView : UserControl
         SystemEffectsService.AttachComboBox(TabSleepTimeoutCombo);
         SystemEffectsService.AttachComboBox(MemoryThresholdCombo);
         SystemEffectsService.AttachComboBox(EfficiencyModeCombo);
+        SystemEffectsService.AttachComboBox(ExternalPdfOpenBehaviorCombo);
         Loaded += (_, _) =>
         {
             var iconFile = Path.Combine(AppContext.BaseDirectory, "Assets", "winpdf-256.png");
@@ -202,6 +203,7 @@ public sealed partial class SettingsTabView : UserControl
             AutoSleepTabsSwitch.IsOn = s.AutoSleepBackgroundTabs;
             SuspendMinimizedSwitch.IsOn = s.SuspendWhenMinimized;
             IsolateTabsSwitch.IsOn = s.IsolateTabs;
+            ExternalPdfOpenBehaviorCombo.SelectedIndex = Math.Clamp((int)s.ExternalPdfOpenBehavior, 0, 2);
 
             UpdateSystemStatusHints();
             UpdateStorageStats();
@@ -486,6 +488,13 @@ public sealed partial class SettingsTabView : UserControl
     {
         if (_loading) return;
         AppSettingsStore.Current.IsolateTabs = IsolateTabsSwitch.IsOn;
+        AppSettingsStore.Save();
+    }
+
+    private void ExternalPdfOpenBehaviorCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || ExternalPdfOpenBehaviorCombo.SelectedIndex < 0) return;
+        AppSettingsStore.Current.ExternalPdfOpenBehavior = (ExternalPdfOpenBehavior)ExternalPdfOpenBehaviorCombo.SelectedIndex;
         AppSettingsStore.Save();
     }
 

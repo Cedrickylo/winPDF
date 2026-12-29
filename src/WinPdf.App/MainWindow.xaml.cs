@@ -26,6 +26,7 @@ namespace WinPdf.App;
 public sealed partial class MainWindow : Window
 {
     private const int SW_MINIMIZE = 6;
+    private const int SW_RESTORE = 9;
     private const double DefaultWindowWidthDip = 1360.0;
     private const double DefaultWindowHeightDip = 880.0;
     private const double DefaultMinWindowWidthDip = 560.0;
@@ -41,6 +42,14 @@ public sealed partial class MainWindow : Window
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool SetForegroundWindow(IntPtr hWnd);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool IsIconic(IntPtr hWnd);
 
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -188,11 +197,27 @@ public sealed partial class MainWindow : Window
     private bool _isWindowActivated = true;
 
     public bool IsWindowActivated => _isWindowActivated;
+    public DateTimeOffset LastActivatedUtc { get; private set; } = DateTimeOffset.UtcNow;
     public bool IsWindowMinimized => AppWindow.Presenter is OverlappedPresenter op && op.State == OverlappedPresenterState.Minimized;
+    public bool HasOpenDocuments => MainTabView.TabItems
+        .OfType<TabViewItem>()
+        .Any(t => t.Tag is DocumentTabViewModel);
 
     public int SleepingTabCount => MainTabView.TabItems
         .OfType<TabViewItem>()
         .Count(t => t.Tag is DocumentTabViewModel vm && vm.IsSleeping);
+
+    public void BringToForeground()
+    {
+        var hWnd = WindowNative.GetWindowHandle(this);
+        if (hWnd != IntPtr.Zero)
+        {
+            if (IsWindowMinimized || IsIconic(hWnd))
+                ShowWindow(hWnd, SW_RESTORE);
+            SetForegroundWindow(hWnd);
+        }
+        Activate();
+    }
 
     private void MainWindow_Activated(object sender, WindowActivatedEventArgs args)
     {
@@ -200,6 +225,7 @@ public sealed partial class MainWindow : Window
         NotifyGlobalWindowActivity();
         if (_isWindowActivated)
         {
+            LastActivatedUtc = DateTimeOffset.UtcNow;
             _homeView.UpdateDefaultPdfBanner();
             if (_isSettingsOpen)
                 _settingsView.Refresh();

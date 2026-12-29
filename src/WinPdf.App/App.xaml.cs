@@ -7,6 +7,7 @@ public partial class App : Application
 {
     private static readonly List<MainWindow> _windows = [];
     private static readonly Dictionary<string, (MainWindow Source, TabViewItem Tab)> _pendingTransfers = [];
+    private static Microsoft.UI.Dispatching.DispatcherQueue? _uiDispatcherQueue;
     internal static bool HasCheckedStartupRecovery { get; set; }
 
     public App()
@@ -58,6 +59,7 @@ public partial class App : Application
 
     private static void CurrentDomain_ProcessExit(object? sender, EventArgs e)
     {
+        Services.SingleInstanceService.StopServer();
         FlushAllRecoverySnapshots();
     }
 
@@ -70,6 +72,8 @@ public partial class App : Application
     internal static void UnregisterWindow(MainWindow window)
     {
         _windows.Remove(window);
+        if (_windows.Count == 0)
+            Services.SingleInstanceService.StopServer();
     }
 
     public static MainWindow? FindWindowForContent(UIElement element)
@@ -122,21 +126,85 @@ public partial class App : Application
             return;
         }
 
+        var initialFiles = cmdArgs.Skip(1)
+            .Where(p => File.Exists(p) && p.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
+            .Select(Path.GetFullPath)
+            .ToArray();
+
+        var openBehavior = WinPdf.Core.Services.AppSettingsStore.Current.ExternalPdfOpenBehavior;
+        if (initialFiles.Length > 0 &&
+            Services.SingleInstanceService.TryForwardToRunningInstance(initialFiles, openBehavior))
+        {
+            Exit();
+            return;
+        }
+
+        _uiDispatcherQueue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
         Services.SystemEffectsService.Initialize();
         var mainWindow = new MainWindow();
         Services.PowerEfficiencyService.Initialize(mainWindow.DispatcherQueue);
         mainWindow.Activate();
 
-        if (cmdArgs.Length > 1)
-        {
-            var initialFiles = cmdArgs.Skip(1)
-                .Where(p => File.Exists(p) && p.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
-                .ToArray();
+        Services.SingleInstanceService.StartServer(HandleExternalOpenRequestAsync);
 
-            if (initialFiles.Length > 0)
-            {
-                _ = mainWindow.OpenFilesAsync(initialFiles);
-            }
+        if (initialFiles.Length > 0)
+        {
+            _ = mainWindow.OpenFilesAsync(initialFiles);
         }
+    }
+
+    private static Task<bool> HandleExternalOpenRequestAsync(Services.ExternalOpenRequest request)
+    {
+        var validFiles = request.FilePaths
+            .Where(p => !string.IsNullOrWhiteSpace(p) && File.Exists(p) && p.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        if (validFiles.Length == 0)
+            return Task.FromResult(false);
+
+        var dq = _uiDispatcherQueue ?? CurrentMainWindow?.DispatcherQueue;
+        if (dq is null)
+            return Task.FromResult(false);
+
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!dq.TryEnqueue(() =>
+        {
+            var windows = _windows.ToArray();
+            if (windows.Length == 0)
+            {
+                tcs.TrySetResult(false);
+                return;
+            }
+
+            MainWindow? target = request.Behavior switch
+            {
+                WinPdf.Core.Services.ExternalPdfOpenBehavior.ReuseOnlyWhenEmpty =>
+                    windows
+                        .Where(w => !w.HasOpenDocuments)
+                        .OrderByDescending(w => w.IsWindowActivated)
+                        .ThenByDescending(w => w.LastActivatedUtc)
+                        .FirstOrDefault(),
+                WinPdf.Core.Services.ExternalPdfOpenBehavior.AlwaysReuseWindow =>
+                    windows
+                        .OrderByDescending(w => w.IsWindowActivated)
+                        .ThenByDescending(w => w.LastActivatedUtc)
+                        .FirstOrDefault(),
+                _ => null
+            };
+
+            if (target is null)
+            {
+                tcs.TrySetResult(false);
+                return;
+            }
+
+            tcs.TrySetResult(true);
+            target.BringToForeground();
+            _ = target.OpenFilesAsync(validFiles);
+        }))
+        {
+            tcs.TrySetResult(false);
+        }
+
+        return tcs.Task;
     }
 }

@@ -202,10 +202,27 @@ public sealed class WorkerIsolationTests
         }
     }
 
+    private static string? FindJobWorkerExe()
+    {
+        var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", ".."));
+        string[] candidates =
+        [
+            Path.Combine(AppContext.BaseDirectory, "WinPdf.JobWorker.exe"),
+            Path.Combine(repoRoot, "publish", "win-x64", "WinPdf.JobWorker.exe"),
+            Path.Combine(repoRoot, "src", "WinPdf.JobWorker", "bin", "x64", "Release", "net11.0-windows10.0.26100.0", "win-x64", "WinPdf.JobWorker.exe"),
+            Path.Combine(repoRoot, "src", "WinPdf.JobWorker", "bin", "x64", "Debug", "net11.0-windows10.0.26100.0", "WinPdf.JobWorker.exe"),
+            Path.Combine(repoRoot, "src", "WinPdf.JobWorker", "bin", "x64", "Release", "net11.0-windows10.0.26100.0", "WinPdf.JobWorker.exe")
+        ];
+        return candidates
+            .Where(File.Exists)
+            .OrderByDescending(File.GetLastWriteTimeUtc)
+            .FirstOrDefault();
+    }
+
     [Fact]
     public async Task JobWorker_ExportsTextFileOutOfProcess()
     {
-        var workerExe = FindWorkerExe();
+        var workerExe = FindJobWorkerExe();
         Assert.NotNull(workerExe);
 
         var pdfPath = Path.Combine(Path.GetTempPath(), $"winpdf_job_test_{Guid.NewGuid():N}.pdf");
