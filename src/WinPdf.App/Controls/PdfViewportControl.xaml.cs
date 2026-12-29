@@ -138,6 +138,8 @@ public sealed partial class PdfViewportControl : UserControl
     private double _pinchStartDist;
     private bool _pinchNeedsRebase;
     private bool _isTwoFingerGesture;
+    private bool _usingNativeTwoFingerPinch;
+    private bool _suppressTouchCaptureLossRemoval;
     private float _reflowPinchStartZoom = 1.0f;
     private double _reflowPinchStartDist;
     private bool _activePenDown;
@@ -5975,7 +5977,7 @@ public sealed partial class PdfViewportControl : UserControl
             return;
         }
 
-        if (_touchState != TouchGestureState.TwoFingerGesture || _touchContacts.Count < 2)
+        if (_touchState != TouchGestureState.TwoFingerGesture || _usingNativeTwoFingerPinch || _touchContacts.Count < 2)
             return;
 
         if (_pinchNeedsRebase)
@@ -6051,10 +6053,13 @@ public sealed partial class PdfViewportControl : UserControl
             _pinchStartDist = curDist;
         }
 
-        var curZoom = ClampZoom(ViewportScroll.ZoomFactor);
+        var curPending = GetFreshPendingZoom();
+        var curZoom = ClampZoom(curPending?.TargetZoom ?? ViewportScroll.ZoomFactor);
+        var curH = curPending?.TargetH ?? ViewportScroll.HorizontalOffset;
+        var curV = curPending?.TargetV ?? ViewportScroll.VerticalOffset;
         var zoomDidChange = Math.Abs(anchor.ClampedZoom - curZoom) >= ZoomNoOpEpsilon;
-        var offsetDidChange = Math.Abs(anchor.HorizontalOffset - ViewportScroll.HorizontalOffset) >= 0.5 ||
-                              Math.Abs(anchor.VerticalOffset - ViewportScroll.VerticalOffset) >= 0.5;
+        var offsetDidChange = Math.Abs(anchor.HorizontalOffset - curH) >= 0.5 ||
+                              Math.Abs(anchor.VerticalOffset - curV) >= 0.5;
         if (!zoomDidChange && !offsetDidChange)
             return;
 
@@ -6094,6 +6099,7 @@ public sealed partial class PdfViewportControl : UserControl
         }
 
         if (e.Pointer.PointerDeviceType != PointerDeviceType.Touch) return;
+        if (_suppressTouchCaptureLossRemoval) return;
         _touchContacts.Remove(e.Pointer.PointerId);
 
         if (_touchLongPressPointerId.HasValue && _touchLongPressPointerId.Value == e.Pointer.PointerId)
@@ -6121,14 +6127,16 @@ public sealed partial class PdfViewportControl : UserControl
         if (_touchContacts.Count == 0)
         {
             var wasTwoFinger = _touchState == TouchGestureState.TwoFingerGesture;
+            var wasNativePinch = _usingNativeTwoFingerPinch;
             _touchState = TouchGestureState.Idle;
             _isTwoFingerGesture = false;
+            _usingNativeTwoFingerPinch = false;
             _pinchNeedsRebase = false;
             _preTouchSelectedAnnotation = null;
             _textSelectionCreatedByCurrentTouch = false;
             _pendingTouchTextTapPointerId = null;
             _pendingTouchTextTapPageIndex = -1;
-            if (wasTwoFinger && _viewModel?.LayoutMode != PageLayoutMode.Reflow)
+            if (wasTwoFinger && !wasNativePinch && _viewModel?.LayoutMode != PageLayoutMode.Reflow)
             {
                 if (_pendingZoom is { } finalPinch)
                 {
@@ -6211,8 +6219,16 @@ public sealed partial class PdfViewportControl : UserControl
         _pinchStartZoom = ClampZoom(pending?.TargetZoom ?? ViewportScroll.ZoomFactor);
     }
 
+    private bool CanUseNativeTouchPinch() =>
+        _viewModel?.LayoutMode != PageLayoutMode.Reflow &&
+        GetDesiredSlotManipulationMode() == ManipulationModes.System;
+
     private void EnterTwoFingerGesture()
     {
+        var wasChildCapturingTouch =
+            (_drawingSlot is not null && _activePointerDeviceType == PointerDeviceType.Touch) ||
+            _textSelectSlot is not null;
+
         _touchState = TouchGestureState.TwoFingerGesture;
         _isTwoFingerGesture = true;
         _preferredZoomBeforeShrink = null;
@@ -6225,16 +6241,37 @@ public sealed partial class PdfViewportControl : UserControl
         ClearPendingSpotPlacement();
         RollbackActiveTouchAction();
 
-        // Cancel DirectManipulation on the ScrollViewer and page slots so native pinch-zoom
-        // never runs concurrently with our multi-touch pinch coordinator.
-        ViewportScroll.CancelDirectManipulations();
-        ViewportContentHost.CancelDirectManipulations();
-        PagesHost.CancelDirectManipulations();
-        if (_slots.Count > 0)
+        // In Read / Select / Convert modes (ManipulationMode=System) when no child element
+        // has captured touch, let WinUI 3's native 120fps DirectManipulation handle 2-finger
+        // touchscreen pinch-zoom directly (identical smoothness to touchpad zoom) instead of
+        // canceling DirectManipulation and fighting it with UI-thread ChangeView calls.
+        if (CanUseNativeTouchPinch() && !wasChildCapturingTouch)
         {
-            var (first, last) = GetVisiblePageRange();
-            for (var i = Math.Max(0, first - 1); i <= Math.Min(_slots.Count - 1, last + 1); i++)
-                _slots[i].Grid.CancelDirectManipulations();
+            _usingNativeTwoFingerPinch = true;
+            _pendingZoom = null;
+            return;
+        }
+
+        _usingNativeTwoFingerPinch = false;
+
+        // When an annotation/drawing tool is active (ManipulationMode=None) or in Reflow mode,
+        // cancel DirectManipulation and drive smooth 2-finger pinch/scroll from our coordinator.
+        _suppressTouchCaptureLossRemoval = true;
+        try
+        {
+            ViewportScroll.CancelDirectManipulations();
+            ViewportContentHost.CancelDirectManipulations();
+            PagesHost.CancelDirectManipulations();
+            if (_slots.Count > 0)
+            {
+                var (first, last) = GetVisiblePageRange();
+                for (var i = Math.Max(0, first - 1); i <= Math.Min(_slots.Count - 1, last + 1); i++)
+                    _slots[i].Grid.CancelDirectManipulations();
+            }
+        }
+        finally
+        {
+            _suppressTouchCaptureLossRemoval = false;
         }
 
         RebasePinchBaseline();
@@ -6250,32 +6287,42 @@ public sealed partial class PdfViewportControl : UserControl
         var vm = _viewModel;
         if (vm is null) return;
 
-        // Rollback uncommitted single-finger touch stroke / erase / move / resize / rotate / pin drag
-        if (_drawingSlot is not null && _activePointerDeviceType == PointerDeviceType.Touch)
+        // Rollback uncommitted single-finger touch stroke / erase / move / resize / rotate / pin drag.
+        // Suppress capture-loss contact removal while releasing child captures so the active finger
+        // stays tracked in _touchContacts for the 2-finger pinch that just began.
+        _suppressTouchCaptureLossRemoval = true;
+        try
         {
-            var slot = _drawingSlot;
-            slot.Grid.ReleasePointerCaptures();
-
-            if (_touchEraseBatchActive)
+            if (_drawingSlot is not null && _activePointerDeviceType == PointerDeviceType.Touch)
             {
-                vm.AnnotationsStore.CancelBatch();
-                _touchEraseBatchActive = false;
+                var slot = _drawingSlot;
+                slot.Grid.ReleasePointerCaptures();
+
+                if (_touchEraseBatchActive)
+                {
+                    vm.AnnotationsStore.CancelBatch();
+                    _touchEraseBatchActive = false;
+                }
+
+                if (_manipulatingItem is not null && _origSnapshot is not null)
+                {
+                    _origSnapshot.ApplyTo(_manipulatingItem);
+                    PopulateInteractiveLayer(slot, vm);
+                }
+
+                ResetDrawingState();
             }
 
-            if (_manipulatingItem is not null && _origSnapshot is not null)
+            if (_textSelectSlot is not null)
             {
-                _origSnapshot.ApplyTo(_manipulatingItem);
-                PopulateInteractiveLayer(slot, vm);
+                var slot = _textSelectSlot;
+                ResetTextSelectionDragState();
+                slot.Grid.ReleasePointerCaptures();
             }
-
-            ResetDrawingState();
         }
-
-        if (_textSelectSlot is not null)
+        finally
         {
-            var slot = _textSelectSlot;
-            ResetTextSelectionDragState();
-            slot.Grid.ReleasePointerCaptures();
+            _suppressTouchCaptureLossRemoval = false;
         }
 
         if (_textSelectionCreatedByCurrentTouch)
