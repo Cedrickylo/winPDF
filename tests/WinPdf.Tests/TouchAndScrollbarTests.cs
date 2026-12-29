@@ -719,4 +719,96 @@ public sealed class TouchAndScrollbarTests
             if (File.Exists(dst)) File.Delete(dst);
         }
     }
+
+    [Fact]
+    public void TitleBarPassthroughRect_ClipsToViewportAndScalesForHiDpi()
+    {
+        // Normal button inside title bar at 150% DPI (leaves top 6 DIPs draggable)
+        var home = DisplayScaleMath.ComputeTitleBarPassthroughRectPx(
+            leftDip: 2.0,
+            topDip: 6.0,
+            widthDip: 36.0,
+            heightDip: 34.0,
+            titleBarWidthDip: 600.0,
+            titleBarHeightDip: 40.0,
+            scaleFactor: 1.5);
+        Assert.NotNull(home);
+        Assert.Equal((3, 9, 54, 51), home!.Value);
+
+        // Tab partially scrolled past the left edge of the TabView ScrollViewer clips cleanly
+        var clippedTab = DisplayScaleMath.ComputeTitleBarPassthroughRectPx(
+            leftDip: 40.0,
+            topDip: 8.0,
+            widthDip: 120.0,
+            heightDip: 32.0,
+            titleBarWidthDip: 600.0,
+            titleBarHeightDip: 40.0,
+            scaleFactor: 1.0,
+            clipLeftDip: 80.0,
+            clipRightDip: 300.0);
+        Assert.Equal((80, 8, 80, 32), clippedTab!.Value);
+
+        // Fully off-screen scrolled tab produces null (never creates invisible dead zones)
+        var offscreenTab = DisplayScaleMath.ComputeTitleBarPassthroughRectPx(
+            leftDip: 320.0,
+            topDip: 8.0,
+            widthDip: 120.0,
+            heightDip: 32.0,
+            titleBarWidthDip: 600.0,
+            titleBarHeightDip: 40.0,
+            scaleFactor: 1.25,
+            clipLeftDip: 80.0,
+            clipRightDip: 300.0);
+        Assert.Null(offscreenTab);
+    }
+
+    [Fact]
+    public void WindowDragThreshold_DistinguishesTapFromDragForMouseAndTouch()
+    {
+        // Small jitter does not trigger window drag
+        Assert.False(DisplayScaleMath.HasExceededWindowDragThreshold(5.0, 5.0, isTouchInput: false));
+        Assert.False(DisplayScaleMath.HasExceededWindowDragThreshold(6.0, 6.0, isTouchInput: true));
+
+        // Deliberate movement triggers drag (8 DIP mouse, 10 DIP touch)
+        Assert.True(DisplayScaleMath.HasExceededWindowDragThreshold(8.0, 0.0, isTouchInput: false));
+        Assert.False(DisplayScaleMath.HasExceededWindowDragThreshold(8.0, 0.0, isTouchInput: true));
+        Assert.True(DisplayScaleMath.HasExceededWindowDragThreshold(0.0, 10.0, isTouchInput: true));
+
+        // Touch long-press detection distinguishes quick tap from hold
+        Assert.False(DisplayScaleMath.IsTouchLongPress(200));
+        Assert.True(DisplayScaleMath.IsTouchLongPress(450));
+        Assert.True(DisplayScaleMath.IsTouchLongPress(1200));
+    }
+
+    [Fact]
+    public void RestoredWindowPositionForDrag_AnchorsUnderPointerAndClampsY()
+    {
+        // Dragging from center (ratio 0.5) of maximized window keeps restored 1000px window centered on pointer
+        var (x, y) = DisplayScaleMath.ComputeRestoredWindowPositionForDrag(
+            pointerScreenX: 960,
+            pointerScreenY: 20,
+            horizontalRatio: 0.5,
+            restoredWidthPx: 1000,
+            dragOffsetYPx: 16,
+            workAreaX: 0,
+            workAreaY: 0,
+            workAreaWidthPx: 1920,
+            workAreaHeightPx: 1040);
+        Assert.Equal(460, x);
+        Assert.Equal(4, y);
+
+        // Extreme left ratio clamps to 0.1 so window stays reachable
+        var (leftX, clampedY) = DisplayScaleMath.ComputeRestoredWindowPositionForDrag(
+            pointerScreenX: 100,
+            pointerScreenY: 5,
+            horizontalRatio: 0.0,
+            restoredWidthPx: 1000,
+            dragOffsetYPx: 20,
+            workAreaX: 0,
+            workAreaY: 0,
+            workAreaWidthPx: 1920,
+            workAreaHeightPx: 1040);
+        Assert.Equal(0, leftX);
+        Assert.Equal(0, clampedY);
+    }
 }

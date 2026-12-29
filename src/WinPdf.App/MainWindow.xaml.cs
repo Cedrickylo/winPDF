@@ -75,6 +75,22 @@ public sealed partial class MainWindow : Window
     private bool _closingPromptActive;
     private XamlRoot? _subscribedXamlRoot;
     private double _lastDpiScale = 1.0;
+    private ScrollViewer? _tabListScrollViewer;
+    private FrameworkElement? _tabScrollDecreaseButton;
+    private FrameworkElement? _tabScrollIncreaseButton;
+    private RectInt32[] _lastPassthroughRects = [];
+    private bool _titleBarPassthroughUpdatePending;
+    private uint? _titleBarDragPointerId;
+    private FrameworkElement? _titleBarDragSource;
+    private Windows.Foundation.Point _titleBarDragStartDip;
+    private Windows.Foundation.Point _titleBarDragAnchorDip;
+    private PointInt32 _titleBarDragStartWinPos;
+    private POINT _titleBarDragStartCursorPos;
+    private PointerDeviceType _titleBarDragDeviceType;
+    private long _titleBarPressTickMs;
+    private bool _titleBarDragActive;
+    private FrameworkElement? _suppressedClickSource;
+    private long _suppressedClickTickMs;
 
     public bool IsFullScreen => AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen;
 
@@ -87,7 +103,18 @@ public sealed partial class MainWindow : Window
             AppWindow.SetIcon(iconPath);
 
         ExtendsContentIntoTitleBar = true;
-        SetTitleBar(TitleBarDragRegion);
+        SetTitleBar(TitleBarDragLayer);
+        AttachTitleBarDragHandle(HomeTabButton);
+        AttachTitleBarDragHandle(AddTabMenuButton);
+        AttachTitleBarDragHandle(TitleBarSettingsButton);
+        RootLayout.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(TitleBarDragHandle_PointerMoved), handledEventsToo: true);
+        RootLayout.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(TitleBarDragHandle_PointerReleased), handledEventsToo: true);
+        RootLayout.AddHandler(UIElement.PointerCanceledEvent, new PointerEventHandler(TitleBarDragHandle_PointerCanceled), handledEventsToo: true);
+        RootLayout.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(TitleBarDragHandle_PointerCaptureLost), handledEventsToo: true);
+        HomeTabButton.SizeChanged += TitleBarControl_SizeChanged;
+        AddTabMenuButton.SizeChanged += TitleBarControl_SizeChanged;
+        TitleBarSettingsButton.SizeChanged += TitleBarControl_SizeChanged;
+        TitleBarDragRegion.SizeChanged += TitleBarControl_SizeChanged;
         ApplySystemThemeAndEffects();
         SystemEffectsService.PreferencesChanged += OnSystemPreferencesChanged;
         Activated += MainWindow_Activated;
@@ -153,6 +180,7 @@ public sealed partial class MainWindow : Window
             _lastDpiScale = DisplayScaleMath.NormalizeScale(_subscribedXamlRoot.RasterizationScale);
         }
 
+        HookTabStripScrollVisuals();
         UpdateTitleBarLayout();
         UpdateMinimumWindowSize();
 
@@ -325,9 +353,14 @@ public sealed partial class MainWindow : Window
     {
         if (TitleBarSettingsButton is null) return;
 
+        var hideDragLayer = IsFullScreen || _isSlideshowActive;
+        if (TitleBarDragLayer is not null)
+            TitleBarDragLayer.Visibility = hideDragLayer ? Visibility.Collapsed : Visibility.Visible;
+
         if (IsFullScreen)
         {
             TitleBarSettingsButton.Margin = new Thickness(4, 4, 6, 4);
+            ScheduleTitleBarPassthroughUpdate();
             return;
         }
 
@@ -342,6 +375,381 @@ public sealed partial class MainWindow : Window
             : 138.0;
 
         TitleBarSettingsButton.Margin = new Thickness(4, 4, Math.Ceiling(captionInsetDip) + 4.0, 4);
+        ScheduleTitleBarPassthroughUpdate();
+    }
+
+    private void HookTabStripScrollVisuals()
+    {
+        if (_tabListScrollViewer is null)
+        {
+            var tabListView = FindDescendantByName(MainTabView, "TabListView");
+            if (tabListView is not null)
+            {
+                _tabListScrollViewer = FindDescendantByName(tabListView, "ScrollViewer") as ScrollViewer;
+                if (_tabListScrollViewer is not null)
+                {
+                    _tabListScrollViewer.ViewChanged += TabListScrollViewer_ViewChanged;
+                    _tabListScrollViewer.SizeChanged += TitleBarControl_SizeChanged;
+                }
+            }
+        }
+
+        _tabScrollDecreaseButton ??= FindDescendantByName(MainTabView, "ScrollDecreaseButton");
+        _tabScrollIncreaseButton ??= FindDescendantByName(MainTabView, "ScrollIncreaseButton");
+    }
+
+    private void TabListScrollViewer_ViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
+        => ScheduleTitleBarPassthroughUpdate();
+
+    private void TitleBarControl_SizeChanged(object sender, SizeChangedEventArgs e)
+        => ScheduleTitleBarPassthroughUpdate();
+
+    private void MainTabView_TabItemsChanged(TabView sender, Windows.Foundation.Collections.IVectorChangedEventArgs args)
+        => ScheduleTitleBarPassthroughUpdate();
+
+    private void ScheduleTitleBarPassthroughUpdate()
+    {
+        if (_titleBarPassthroughUpdatePending) return;
+        _titleBarPassthroughUpdatePending = true;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            _titleBarPassthroughUpdatePending = false;
+            UpdateTitleBarPassthroughRegions();
+        });
+    }
+
+    private void UpdateTitleBarPassthroughRegions()
+    {
+        if (RootLayout is null || RootLayout.XamlRoot is null) return;
+
+        InputNonClientPointerSource nonClientInputSrc;
+        try
+        {
+            nonClientInputSrc = InputNonClientPointerSource.GetForWindowId(AppWindow.Id);
+        }
+        catch
+        {
+            return;
+        }
+
+        if (IsFullScreen || _isSlideshowActive)
+        {
+            if (_lastPassthroughRects.Length > 0)
+            {
+                nonClientInputSrc.ClearRegionRects(NonClientRegionKind.Passthrough);
+                _lastPassthroughRects = [];
+            }
+            return;
+        }
+
+        HookTabStripScrollVisuals();
+
+        var titleBarWidth = RootLayout.ActualWidth;
+        var titleBarHeight = TitleBarDragLayer.ActualHeight > 0 ? TitleBarDragLayer.ActualHeight : 40.0;
+        if (titleBarWidth <= 0 || titleBarHeight <= 0) return;
+
+        var scale = DisplayScaleHelper.GetScaleForWindow(this);
+        var rects = new List<RectInt32>(MainTabView.TabItems.Count + 5);
+
+        void TryAddElement(FrameworkElement? element, double? clipLeft = null, double? clipRight = null)
+        {
+            if (element is null ||
+                element.Visibility != Visibility.Visible ||
+                element.ActualWidth <= 0 ||
+                element.ActualHeight <= 0 ||
+                element.Opacity <= 0)
+            {
+                return;
+            }
+
+            try
+            {
+                var bounds = element
+                    .TransformToVisual(RootLayout)
+                    .TransformBounds(new Windows.Foundation.Rect(0, 0, element.ActualWidth, element.ActualHeight));
+                var px = DisplayScaleMath.ComputeTitleBarPassthroughRectPx(
+                    bounds.X,
+                    bounds.Y,
+                    bounds.Width,
+                    bounds.Height,
+                    titleBarWidth,
+                    titleBarHeight,
+                    scale,
+                    clipLeft,
+                    clipRight);
+                if (px is { } r)
+                    rects.Add(new RectInt32(r.X, r.Y, r.Width, r.Height));
+            }
+            catch
+            {
+            }
+        }
+
+        // Interactive header/footer controls — margins and top strip above them remain draggable
+        TryAddElement(HomeTabButton);
+        TryAddElement(_tabScrollDecreaseButton);
+        TryAddElement(_tabScrollIncreaseButton);
+        TryAddElement(AddTabMenuButton);
+        TryAddElement(TitleBarSettingsButton);
+
+        // Clip tab headers to the visible tab ScrollViewer viewport so scrolled-out tabs never block dragging
+        double? tabClipLeft = null;
+        double? tabClipRight = null;
+        if (_tabListScrollViewer is not null &&
+            _tabListScrollViewer.Visibility == Visibility.Visible &&
+            _tabListScrollViewer.ActualWidth > 0)
+        {
+            try
+            {
+                var svBounds = _tabListScrollViewer
+                    .TransformToVisual(RootLayout)
+                    .TransformBounds(new Windows.Foundation.Rect(0, 0, _tabListScrollViewer.ActualWidth, _tabListScrollViewer.ActualHeight));
+                tabClipLeft = svBounds.X;
+                tabClipRight = svBounds.X + svBounds.Width;
+            }
+            catch
+            {
+            }
+        }
+
+        foreach (var tab in MainTabView.TabItems.OfType<TabViewItem>())
+        {
+            // Target the inner TabContainer when present so the strip above each tab remains draggable
+            var target = FindDescendantByName(tab, "TabContainer") ?? tab;
+            TryAddElement(target, tabClipLeft, tabClipRight);
+        }
+
+        var nextRects = rects.ToArray();
+        if (nextRects.AsSpan().SequenceEqual(_lastPassthroughRects))
+            return;
+
+        _lastPassthroughRects = nextRects;
+        nonClientInputSrc.SetRegionRects(NonClientRegionKind.Passthrough, nextRects);
+    }
+
+    private void AttachTitleBarDragHandle(FrameworkElement element)
+    {
+        element.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(TitleBarDragHandle_PointerPressed), handledEventsToo: true);
+    }
+
+    private void TitleBarDragHandle_PointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (IsFullScreen || _isSlideshowActive || sender is not FrameworkElement element)
+            return;
+
+        var pt = e.GetCurrentPoint(RootLayout);
+        if (e.Pointer.PointerDeviceType == PointerDeviceType.Mouse && !pt.Properties.IsLeftButtonPressed)
+            return;
+
+        _suppressedClickSource = null;
+        _titleBarDragPointerId = e.Pointer.PointerId;
+        _titleBarDragSource = element;
+        _titleBarDragStartDip = pt.Position;
+        _titleBarDragAnchorDip = pt.Position;
+        _titleBarDragDeviceType = e.Pointer.PointerDeviceType;
+        _titleBarPressTickMs = Environment.TickCount64;
+        _titleBarDragActive = false;
+    }
+
+    private void TitleBarDragHandle_PointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (_titleBarDragPointerId != e.Pointer.PointerId || _titleBarDragSource is null)
+            return;
+
+        if (IsFullScreen || _isSlideshowActive)
+        {
+            EndTitleBarButtonDrag(e.Pointer);
+            return;
+        }
+
+        var pt = e.GetCurrentPoint(RootLayout);
+        var isContactHeld = _titleBarDragDeviceType == PointerDeviceType.Mouse
+            ? pt.Properties.IsLeftButtonPressed
+            : pt.IsInContact;
+        if (!isContactHeld)
+        {
+            EndTitleBarButtonDrag(e.Pointer);
+            return;
+        }
+
+        if (!_titleBarDragActive)
+        {
+            var dx = pt.Position.X - _titleBarDragStartDip.X;
+            var dy = pt.Position.Y - _titleBarDragStartDip.Y;
+            var isTouch = _titleBarDragDeviceType == PointerDeviceType.Touch;
+            if (!DisplayScaleMath.HasExceededWindowDragThreshold(dx, dy, isTouch))
+                return;
+
+            _titleBarDragActive = true;
+            _suppressedClickSource = _titleBarDragSource;
+            _suppressedClickTickMs = Environment.TickCount64;
+            if (AddTabFlyout.IsOpen)
+                AddTabFlyout.Hide();
+
+            // Capture on RootLayout so ButtonBase immediately loses capture and cancels its Click
+            RootLayout.CapturePointer(e.Pointer);
+
+            if (AppWindow.Presenter is OverlappedPresenter op && op.State == OverlappedPresenterState.Maximized)
+            {
+                var scale = DisplayScaleHelper.GetScaleForWindow(this);
+                var ratio = RootLayout.ActualWidth > 1.0 ? pt.Position.X / RootLayout.ActualWidth : 0.5;
+                var winPos = AppWindow.Position;
+                int screenX;
+                int screenY;
+                if (_titleBarDragDeviceType == PointerDeviceType.Mouse && GetCursorPos(out var curPt))
+                {
+                    screenX = curPt.X;
+                    screenY = curPt.Y;
+                }
+                else
+                {
+                    screenX = winPos.X + DisplayScaleMath.DipToPhysicalPixels(pt.Position.X, scale);
+                    screenY = winPos.Y + DisplayScaleMath.DipToPhysicalPixels(pt.Position.Y, scale);
+                }
+
+                var dragOffsetYPx = DisplayScaleMath.DipToPhysicalPixels(Math.Clamp(pt.Position.Y, 6.0, 34.0), scale);
+                op.Restore();
+
+                var restoredSize = AppWindow.Size;
+                var workArea = DisplayScaleHelper.GetWorkAreaForScreenPoint(screenX, screenY);
+                var (rx, ry) = DisplayScaleMath.ComputeRestoredWindowPositionForDrag(
+                    screenX,
+                    screenY,
+                    ratio,
+                    restoredSize.Width,
+                    dragOffsetYPx,
+                    workArea.X,
+                    workArea.Y,
+                    workArea.Width,
+                    workArea.Height);
+                AppWindow.Move(new PointInt32(rx, ry));
+                _titleBarDragStartWinPos = new PointInt32(rx, ry);
+                _titleBarDragStartCursorPos = new POINT { X = screenX, Y = screenY };
+                _titleBarDragAnchorDip = new Windows.Foundation.Point(
+                    DisplayScaleMath.PhysicalPixelsToDip(screenX - rx, scale),
+                    DisplayScaleMath.PhysicalPixelsToDip(screenY - ry, scale));
+            }
+            else
+            {
+                _titleBarDragStartWinPos = AppWindow.Position;
+                if (_titleBarDragDeviceType == PointerDeviceType.Mouse)
+                    GetCursorPos(out _titleBarDragStartCursorPos);
+                _titleBarDragAnchorDip = _titleBarDragStartDip;
+            }
+        }
+
+        if (_titleBarDragDeviceType == PointerDeviceType.Mouse && GetCursorPos(out var currentCursor))
+        {
+            var nextX = _titleBarDragStartWinPos.X + (currentCursor.X - _titleBarDragStartCursorPos.X);
+            var nextY = _titleBarDragStartWinPos.Y + (currentCursor.Y - _titleBarDragStartCursorPos.Y);
+            var pos = AppWindow.Position;
+            if (nextX != pos.X || nextY != pos.Y)
+                AppWindow.Move(new PointInt32(nextX, nextY));
+        }
+        else
+        {
+            var currentScale = DisplayScaleHelper.GetScaleForWindow(this);
+            var deltaXPx = DisplayScaleMath.DipToPhysicalPixels(pt.Position.X - _titleBarDragAnchorDip.X, currentScale);
+            var deltaYPx = DisplayScaleMath.DipToPhysicalPixels(pt.Position.Y - _titleBarDragAnchorDip.Y, currentScale);
+            if (deltaXPx != 0 || deltaYPx != 0)
+            {
+                var pos = AppWindow.Position;
+                AppWindow.Move(new PointInt32(pos.X + deltaXPx, pos.Y + deltaYPx));
+            }
+        }
+
+        e.Handled = true;
+    }
+
+    private void TitleBarDragHandle_PointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (_titleBarDragPointerId != e.Pointer.PointerId)
+            return;
+
+        var wasDragging = _titleBarDragActive;
+        var isTouchLongHold = !wasDragging &&
+            _titleBarDragDeviceType == PointerDeviceType.Touch &&
+            DisplayScaleMath.IsTouchLongPress(Environment.TickCount64 - _titleBarPressTickMs) &&
+            (ReferenceEquals(_titleBarDragSource, HomeTabButton) || ReferenceEquals(_titleBarDragSource, TitleBarSettingsButton));
+
+        if (wasDragging || isTouchLongHold)
+        {
+            _suppressedClickSource = _titleBarDragSource;
+            _suppressedClickTickMs = Environment.TickCount64;
+        }
+
+        if (wasDragging)
+            e.Handled = true;
+
+        EndTitleBarButtonDrag(e.Pointer);
+    }
+
+    private void TitleBarDragHandle_PointerCanceled(object sender, PointerRoutedEventArgs e)
+    {
+        if (_titleBarDragPointerId != e.Pointer.PointerId)
+            return;
+
+        if (_titleBarDragActive)
+        {
+            _suppressedClickSource = _titleBarDragSource;
+            _suppressedClickTickMs = Environment.TickCount64;
+        }
+
+        EndTitleBarButtonDrag(e.Pointer);
+    }
+
+    private void TitleBarDragHandle_PointerCaptureLost(object sender, PointerRoutedEventArgs e)
+    {
+        if (_titleBarDragPointerId != e.Pointer.PointerId)
+            return;
+
+        // Ignore the button's own PointerCaptureLost when RootLayout steals capture to start the drag
+        if (_titleBarDragActive && ReferenceEquals(e.OriginalSource, RootLayout))
+        {
+            _suppressedClickSource = _titleBarDragSource;
+            _suppressedClickTickMs = Environment.TickCount64;
+            EndTitleBarButtonDrag(e.Pointer);
+        }
+    }
+
+    private void EndTitleBarButtonDrag(Pointer? pointer = null)
+    {
+        if (_titleBarDragActive && pointer is not null)
+        {
+            try
+            {
+                RootLayout.ReleasePointerCapture(pointer);
+            }
+            catch
+            {
+            }
+        }
+
+        _titleBarDragPointerId = null;
+        _titleBarDragSource = null;
+        _titleBarDragActive = false;
+    }
+
+    private bool ConsumeSuppressedTitleBarClick(FrameworkElement source)
+    {
+        if (ReferenceEquals(_suppressedClickSource, source) &&
+            (Environment.TickCount64 - _suppressedClickTickMs) < 500)
+        {
+            _suppressedClickSource = null;
+            return true;
+        }
+
+        if (ReferenceEquals(_titleBarDragSource, source) &&
+            (_titleBarDragActive ||
+             (_titleBarDragDeviceType == PointerDeviceType.Touch &&
+              DisplayScaleMath.IsTouchLongPress(Environment.TickCount64 - _titleBarPressTickMs) &&
+              (ReferenceEquals(source, HomeTabButton) || ReferenceEquals(source, TitleBarSettingsButton)))))
+        {
+            _suppressedClickSource = null;
+            return true;
+        }
+
+        return false;
     }
 
     internal IEnumerable<string> GetActiveRecoveryIds()
@@ -402,6 +810,8 @@ public sealed partial class MainWindow : Window
                 tab.MaxWidth = compact ? 168 : 240;
             }
         }
+
+        ScheduleTitleBarPassthroughUpdate();
     }
 
     private async void AppWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args)
@@ -464,6 +874,12 @@ public sealed partial class MainWindow : Window
         {
             _subscribedXamlRoot.Changed -= XamlRoot_Changed;
             _subscribedXamlRoot = null;
+        }
+        if (_tabListScrollViewer is not null)
+        {
+            _tabListScrollViewer.ViewChanged -= TabListScrollViewer_ViewChanged;
+            _tabListScrollViewer.SizeChanged -= TitleBarControl_SizeChanged;
+            _tabListScrollViewer = null;
         }
 
         _fsHideTimer.Stop();
@@ -678,12 +1094,24 @@ public sealed partial class MainWindow : Window
 
     private void SettingsToggle_Click(object sender, RoutedEventArgs e)
     {
+        if (ConsumeSuppressedTitleBarClick(TitleBarSettingsButton))
+        {
+            TitleBarSettingsButton.IsChecked = _isSettingsOpen;
+            return;
+        }
+
         if (_isSettingsOpen) CloseSettingsView();
         else ShowSettingsView();
     }
 
     private void HomeTabButton_Click(object sender, RoutedEventArgs e)
     {
+        if (ConsumeSuppressedTitleBarClick(HomeTabButton))
+        {
+            HomeTabButton.IsChecked = _isHomeSelected;
+            return;
+        }
+
         SelectHomeTab();
     }
 
@@ -713,6 +1141,7 @@ public sealed partial class MainWindow : Window
 
         SlideshowOverlay.Visibility = Visibility.Visible;
         SlideshowOverlay.Start(docVm);
+        UpdateTitleBarLayout();
     }
 
     public void ExitSlideshow()
@@ -764,6 +1193,7 @@ public sealed partial class MainWindow : Window
             SetFullScreenCaptionVisible(false);
         }
 
+        HookTabStripScrollVisuals();
         UpdateTitleBarLayout();
         UpdateMinimumWindowSize();
 
@@ -1541,6 +1971,8 @@ public sealed partial class MainWindow : Window
         {
             SelectHomeTab();
         }
+
+        ScheduleTitleBarPassthroughUpdate();
     }
 
     // Explorer-Style Multi-Window Tab Docking + Single-Tab Window Move
@@ -1673,6 +2105,12 @@ public sealed partial class MainWindow : Window
     // '+' Menu Flyout with live Mica/MicaAlt/Acrylic backdrop
     private void AddTabFlyout_Opening(object sender, object e)
     {
+        if (ConsumeSuppressedTitleBarClick(AddTabMenuButton))
+        {
+            AddTabFlyout.Hide();
+            return;
+        }
+
         RecentFilesSubMenu.Items.Clear();
         var recent = RecentFilesStore.Load();
         if (recent.Count == 0)

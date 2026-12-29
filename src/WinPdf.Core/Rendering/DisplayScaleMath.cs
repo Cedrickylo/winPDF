@@ -287,4 +287,98 @@ public static class DisplayScaleMath
 
         return Math.Clamp(Math.Round(baseCardWidth * zoomFactor), minCardWidth, maxCardWidth);
     }
+
+    /// <summary>
+    /// Clips a title-bar interactive control's DIP rectangle to the title bar bounds (and optional
+    /// horizontal viewport clip such as a TabView's ScrollViewer) and converts it to physical pixels
+    /// for InputNonClientPointerSource Passthrough regions. Returns null if empty or outside bounds.
+    /// </summary>
+    public static (int X, int Y, int Width, int Height)? ComputeTitleBarPassthroughRectPx(
+        double leftDip,
+        double topDip,
+        double widthDip,
+        double heightDip,
+        double titleBarWidthDip,
+        double titleBarHeightDip,
+        double scaleFactor,
+        double? clipLeftDip = null,
+        double? clipRightDip = null)
+    {
+        if (widthDip <= 0.0 || heightDip <= 0.0 || titleBarWidthDip <= 0.0 || titleBarHeightDip <= 0.0)
+            return null;
+
+        var minLeft = clipLeftDip.HasValue ? Math.Max(0.0, clipLeftDip.Value) : 0.0;
+        var maxRight = clipRightDip.HasValue ? Math.Min(titleBarWidthDip, clipRightDip.Value) : titleBarWidthDip;
+
+        var left = Math.Max(minLeft, leftDip);
+        var top = Math.Max(0.0, topDip);
+        var right = Math.Min(maxRight, leftDip + widthDip);
+        var bottom = Math.Min(titleBarHeightDip, topDip + heightDip);
+
+        if (right <= left || bottom <= top)
+            return null;
+
+        var scale = NormalizeScale(scaleFactor);
+        var x = (int)Math.Floor(left * scale);
+        var y = (int)Math.Floor(top * scale);
+        var r = (int)Math.Ceiling(right * scale);
+        var b = (int)Math.Ceiling(bottom * scale);
+
+        if (r <= x || b <= y)
+            return null;
+
+        return (x, y, r - x, b - y);
+    }
+
+    /// <summary>
+    /// Returns true once pointer movement from its press origin exceeds the window-drag threshold.
+    /// Touch uses a slightly larger threshold than mouse/pen to prevent accidental drags during taps.
+    /// </summary>
+    public static bool HasExceededWindowDragThreshold(
+        double deltaXDip,
+        double deltaYDip,
+        bool isTouchInput,
+        double mouseThresholdDip = 8.0,
+        double touchThresholdDip = 10.0)
+    {
+        var threshold = isTouchInput ? touchThresholdDip : mouseThresholdDip;
+        return (deltaXDip * deltaXDip) + (deltaYDip * deltaYDip) >= (threshold * threshold);
+    }
+
+    /// <summary>
+    /// Returns true when a touch press was held long enough to be treated as a hold rather than a tap.
+    /// </summary>
+    public static bool IsTouchLongPress(long elapsedMs, long longPressThresholdMs = 450)
+        => elapsedMs >= longPressThresholdMs;
+
+    /// <summary>
+    /// Computes the restored window top-left physical position when tearing off a maximized window
+    /// by dragging on the title bar, keeping the window horizontally anchored under the pointer.
+    /// </summary>
+    public static (int WindowX, int WindowY) ComputeRestoredWindowPositionForDrag(
+        int pointerScreenX,
+        int pointerScreenY,
+        double horizontalRatio,
+        int restoredWidthPx,
+        int dragOffsetYPx,
+        int workAreaX,
+        int workAreaY,
+        int workAreaWidthPx,
+        int workAreaHeightPx)
+    {
+        var clampedRatio = Math.Clamp(horizontalRatio, 0.1, 0.9);
+        var anchorOffsetX = (int)Math.Round(Math.Max(1, restoredWidthPx) * clampedRatio);
+        var anchorOffsetY = Math.Max(4, dragOffsetYPx);
+
+        var desiredX = pointerScreenX - anchorOffsetX;
+        var desiredY = pointerScreenY - anchorOffsetY;
+
+        if (workAreaWidthPx > 0 && workAreaHeightPx > 0)
+        {
+            var maxY = workAreaY + Math.Max(0, workAreaHeightPx - 48);
+            desiredY = Math.Clamp(desiredY, workAreaY, maxY);
+        }
+
+        return (desiredX, desiredY);
+    }
 }

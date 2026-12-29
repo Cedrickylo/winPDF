@@ -18,6 +18,15 @@
         PreviewKeyDown="RootLayout_PreviewKeyDown"
         KeyDown="RootLayout_KeyDown">
 
+        <!-- Full-width Title Bar Native Drag Layer (interactive controls are punched out via Passthrough regions) -->
+        <Border
+            x:Name="TitleBarDragLayer"
+            Height="40"
+            VerticalAlignment="Top"
+            HorizontalAlignment="Stretch"
+            Background="Transparent"
+            IsHitTestVisible="False" />
+
         <!-- Main TabView (Background Transparent so Mica/MicaAlt/Acrylic shines cleanly through tabs & strip) -->
         <TabView
             x:Name="MainTabView"
@@ -29,6 +38,7 @@
             CanDragTabs="True"
             CanReorderTabs="True"
             AllowDropTabs="True"
+            TabItemsChanged="MainTabView_TabItemsChanged"
             TabDragStarting="MainTabView_TabDragStarting"
             TabDroppedOutside="MainTabView_TabDroppedOutside"
             TabStripDragOver="MainTabView_TabStripDragOver"
@@ -107,12 +117,12 @@
                         </Button.Flyout>
                     </Button>
 
-                    <!-- Draggable title bar space -->
+                    <!-- Draggable title bar space (touch-friendly minimum width even when tabs are crowded) -->
                     <Grid
                         x:Name="TitleBarDragRegion"
                         Grid.Column="1"
                         Background="Transparent"
-                        MinWidth="24"
+                        MinWidth="48"
                         HorizontalAlignment="Stretch" />
 
                     <!-- Settings ToggleButton beside Minimize -->
