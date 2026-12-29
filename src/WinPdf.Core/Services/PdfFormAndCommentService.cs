@@ -1,4 +1,7 @@
+using System.Globalization;
 using PdfSharp.Drawing;
+using PdfSharp.Drawing.Layout;
+using PdfSharp.Fonts;
 using PdfSharp.Pdf;
 using PdfSharp.Pdf.Advanced;
 using PdfSharp.Pdf.Annotations;
@@ -54,6 +57,11 @@ public sealed record PdfCommentDraft(
 /// </summary>
 public static class PdfFormAndCommentService
 {
+    static PdfFormAndCommentService()
+    {
+        GlobalFontSettings.UseWindowsFontsUnderWindows = true;
+    }
+
     private const int FlagReadOnly = 1 << 0;
     private const int FlagMultiline = 1 << 12;
     private const int FlagRadio = 1 << 15;
@@ -209,7 +217,9 @@ public static class PdfFormAndCommentService
 
     /// <summary>
     /// Writes edited AcroForm field values (Text, CheckBox, RadioButton, ComboBox, ListBox)
-    /// into an open modifiable PdfDocument.
+    /// into an open modifiable PdfDocument and generates explicit <c>/AP</c> normal appearance
+    /// streams (<c>/N</c>) respecting page <c>/Rotate</c> and <c>/CropBox</c> so values render
+    /// reliably even in viewers that ignore <c>/NeedAppearances</c>.
     /// </summary>
     public static void ApplyFormFieldValues(PdfDocument doc, IReadOnlyList<PdfInteractiveFormField> formFields)
     {
@@ -220,6 +230,23 @@ public static class PdfFormAndCommentService
         if (acroForm is null || rootFields is null) return;
 
         acroForm.Elements["/NeedAppearances"] = new PdfBoolean(true);
+
+        // Map pages and widgets so generated /AP streams match each widget's page /Rotate and /CropBox
+        var pageIndexMap = new Dictionary<PdfObject, int>();
+        var widgetPageMap = new Dictionary<PdfObject, int>();
+        for (var p = 0; p < doc.PageCount; p++)
+        {
+            var page = doc.Pages[p];
+            pageIndexMap[page] = p;
+            var annots = ResolveArray(page.Elements["/Annots"]);
+            if (annots is null) continue;
+            foreach (var el in annots.Elements)
+            {
+                var dict = ResolveDict(el);
+                if (dict is not null)
+                    widgetPageMap.TryAdd(dict, p);
+            }
+        }
 
         // Index all AcroForm field dictionaries by their full dot-separated field name
         var fieldMap = new Dictionary<string, PdfDictionary>(StringComparer.Ordinal);
@@ -244,6 +271,7 @@ public static class PdfFormAndCommentService
 
             groupDict.Elements["/V"] = selectedPdfName;
 
+            var fallbackPageIndex = radioGroup.First().PageIndex;
             var kids = ResolveArray(groupDict.Elements["/Kids"]);
             if (kids is not null && kids.Elements.Count > 0)
             {
@@ -256,11 +284,14 @@ public static class PdfFormAndCommentService
                     var isThisSelected = selected is not null &&
                         string.Equals(kidState, selectedOnState, StringComparison.Ordinal);
                     kid.Elements["/AS"] = new PdfName(isThisSelected ? "/" + kidState : "/Off");
+                    ApplyButtonAppearance(doc, kid, kidState, isRadio: true, fallbackPageIndex, pageIndexMap, widgetPageMap);
                 }
             }
             else
             {
                 groupDict.Elements["/AS"] = selectedPdfName;
+                if (!string.Equals(selectedOnState, "Off", StringComparison.OrdinalIgnoreCase))
+                    ApplyButtonAppearance(doc, groupDict, selectedOnState, isRadio: true, fallbackPageIndex, pageIndexMap, widgetPageMap);
             }
         }
 
@@ -277,43 +308,250 @@ public static class PdfFormAndCommentService
                 case PdfFormFieldKind.CheckBox:
                 {
                     var onState = !string.IsNullOrWhiteSpace(edited.OptionValue)
-                        ? edited.OptionValue
+                        ? edited.OptionValue.TrimStart('/')
                         : GetWidgetOnStateName(fieldDict, null, 0, defaultState: "Yes");
-                    var stateName = new PdfName(edited.BoolValue ? "/" + onState.TrimStart('/') : "/Off");
+                    var stateName = new PdfName(edited.BoolValue ? "/" + onState : "/Off");
                     fieldDict.Elements["/V"] = stateName;
                     fieldDict.Elements["/AS"] = stateName;
 
-                    var kids = ResolveArray(fieldDict.Elements["/Kids"]);
-                    if (kids is not null)
+                    var widgets = CollectFieldWidgets(fieldDict);
+                    foreach (var widget in widgets)
                     {
-                        foreach (var el in kids.Elements)
-                        {
-                            var kid = ResolveDict(el);
-                            if (kid is not null && kid.Elements.ContainsKey("/Rect"))
-                                kid.Elements["/AS"] = stateName;
-                        }
+                        widget.Elements["/AS"] = stateName;
+                        ApplyButtonAppearance(doc, widget, onState, isRadio: false, edited.PageIndex, pageIndexMap, widgetPageMap);
                     }
                     break;
                 }
 
                 case PdfFormFieldKind.Choice:
                 case PdfFormFieldKind.ListBox:
-                {
-                    var textVal = edited.TextValue ?? string.Empty;
-                    fieldDict.Elements["/V"] = new PdfString(textVal, PdfStringEncoding.Unicode);
-                    RemoveStaleAppearance(fieldDict);
-                    break;
-                }
-
                 case PdfFormFieldKind.Text:
                 {
                     var textVal = edited.TextValue ?? string.Empty;
                     fieldDict.Elements["/V"] = new PdfString(textVal, PdfStringEncoding.Unicode);
                     RemoveStaleAppearance(fieldDict);
+
+                    var defaultFontPt = ParseDefaultAppearanceFontSize(fieldDict);
+                    var widgets = CollectFieldWidgets(fieldDict);
+                    foreach (var widget in widgets)
+                    {
+                        ApplyTextAppearance(
+                            doc,
+                            widget,
+                            textVal,
+                            edited.IsMultiline,
+                            defaultFontPt,
+                            edited.PageIndex,
+                            pageIndexMap,
+                            widgetPageMap);
+                    }
                     break;
                 }
             }
         }
+    }
+
+    private static List<PdfDictionary> CollectFieldWidgets(PdfDictionary fieldDict)
+    {
+        var widgets = new List<PdfDictionary>();
+        var kids = ResolveArray(fieldDict.Elements["/Kids"]);
+        if (kids is not null)
+        {
+            foreach (var el in kids.Elements)
+            {
+                var kid = ResolveDict(el);
+                if (kid is not null && kid.Elements.ContainsKey("/Rect"))
+                    widgets.Add(kid);
+            }
+        }
+
+        if (widgets.Count == 0 && fieldDict.Elements.ContainsKey("/Rect"))
+            widgets.Add(fieldDict);
+
+        return widgets;
+    }
+
+    private static PdfPage? ResolveWidgetPage(
+        PdfDocument doc,
+        PdfDictionary widget,
+        int fallbackPageIndex,
+        Dictionary<PdfObject, int> pageIndexMap,
+        Dictionary<PdfObject, int> widgetPageMap)
+    {
+        var pageIdx = ResolveWidgetPageIndex(doc, widget, pageIndexMap, widgetPageMap);
+        if ((uint)pageIdx >= (uint)doc.PageCount)
+            pageIdx = fallbackPageIndex;
+        return (uint)pageIdx < (uint)doc.PageCount ? doc.Pages[pageIdx] : null;
+    }
+
+    private static PdfFormXObject? BuildWidgetAppearanceForm(
+        PdfDocument doc,
+        PdfPageCoordinateTransform transform,
+        PdfRectangle pdfRect,
+        Action<XGraphics, double, double> drawInLocalVisual)
+    {
+        var rectW = Math.Max(4.0, Math.Abs(pdfRect.X2 - pdfRect.X1));
+        var rectH = Math.Max(4.0, Math.Abs(pdfRect.Y2 - pdfRect.Y1));
+
+        var beforeSet = new HashSet<PdfObject>(doc.Internals.GetAllObjects());
+
+        var form = new XForm(doc, XUnit.FromPoint(rectW), XUnit.FromPoint(rectH));
+        using (var fgfx = XGraphics.FromForm(form))
+        {
+            var (localW, localH) = transform.ApplyLocalAppearanceTransform(fgfx, rectW, rectH);
+            drawInLocalVisual(fgfx, localW, localH);
+        }
+
+        var afterObjs = doc.Internals.GetAllObjects();
+        for (var i = afterObjs.Length - 1; i >= 0; i--)
+        {
+            if (afterObjs[i] is PdfFormXObject fxo && !beforeSet.Contains(fxo))
+                return fxo;
+        }
+        return null;
+    }
+
+    private static void ApplyTextAppearance(
+        PdfDocument doc,
+        PdfDictionary widget,
+        string textValue,
+        bool isMultiline,
+        double? defaultFontPt,
+        int fallbackPageIndex,
+        Dictionary<PdfObject, int> pageIndexMap,
+        Dictionary<PdfObject, int> widgetPageMap)
+    {
+        var pdfRect = widget.Elements.GetRectangle("/Rect");
+        var page = ResolveWidgetPage(doc, widget, fallbackPageIndex, pageIndexMap, widgetPageMap);
+        if (pdfRect is null || pdfRect.IsZero || page is null)
+            return;
+
+        if (string.IsNullOrEmpty(textValue))
+        {
+            var rectW = Math.Max(4.0, Math.Abs(pdfRect.X2 - pdfRect.X1));
+            var rectH = Math.Max(4.0, Math.Abs(pdfRect.Y2 - pdfRect.Y1));
+            var emptyForm = new PdfDictionary(doc);
+            emptyForm.Elements["/Type"] = new PdfName("/XObject");
+            emptyForm.Elements["/Subtype"] = new PdfName("/Form");
+            emptyForm.Elements["/BBox"] = new PdfRectangle(new XPoint(0, 0), new XPoint(rectW, rectH));
+            emptyForm.CreateStream([]);
+            doc.Internals.AddObject(emptyForm);
+            if (emptyForm.Reference is not null)
+            {
+                var emptyAp = new PdfDictionary(doc);
+                emptyAp.Elements["/N"] = emptyForm.Reference;
+                widget.Elements["/AP"] = emptyAp;
+            }
+            return;
+        }
+
+        var transform = new PdfPageCoordinateTransform(page);
+        var formObj = BuildWidgetAppearanceForm(doc, transform, pdfRect, (fgfx, localW, localH) =>
+        {
+            var padX = Math.Min(3.0, localW * 0.08);
+            var padY = Math.Min(2.0, localH * 0.10);
+            var fontSize = defaultFontPt is > 0
+                ? Math.Clamp(defaultFontPt.Value, 6.0, Math.Max(8.0, localH * 0.85))
+                : (isMultiline ? 10.0 : Math.Clamp(localH * 0.62, 7.0, 14.0));
+            var font = new XFont("Arial", fontSize, XFontStyleEx.Regular);
+            var layoutRect = new XRect(padX, padY, Math.Max(2.0, localW - padX * 2), Math.Max(2.0, localH - padY * 2));
+
+            if (isMultiline || textValue.Contains('\n'))
+            {
+                var tf = new XTextFormatter(fgfx);
+                tf.DrawString(textValue.Replace("\r\n", "\n"), font, XBrushes.Black, layoutRect);
+            }
+            else
+            {
+                fgfx.DrawString(textValue, font, XBrushes.Black, layoutRect, XStringFormats.CenterLeft);
+            }
+        });
+
+        if (formObj?.Reference is not null)
+        {
+            var ap = new PdfDictionary(doc);
+            ap.Elements["/N"] = formObj.Reference;
+            widget.Elements["/AP"] = ap;
+        }
+    }
+
+    private static void ApplyButtonAppearance(
+        PdfDocument doc,
+        PdfDictionary widget,
+        string onStateName,
+        bool isRadio,
+        int fallbackPageIndex,
+        Dictionary<PdfObject, int> pageIndexMap,
+        Dictionary<PdfObject, int> widgetPageMap)
+    {
+        var pdfRect = widget.Elements.GetRectangle("/Rect");
+        var page = ResolveWidgetPage(doc, widget, fallbackPageIndex, pageIndexMap, widgetPageMap);
+        if (pdfRect is null || pdfRect.IsZero || page is null)
+            return;
+
+        var transform = new PdfPageCoordinateTransform(page);
+        var onForm = BuildWidgetAppearanceForm(doc, transform, pdfRect, (fgfx, localW, localH) =>
+        {
+            if (isRadio)
+            {
+                var diameter = Math.Max(3.0, Math.Min(localW, localH) * 0.54);
+                var cx = (localW - diameter) * 0.5;
+                var cy = (localH - diameter) * 0.5;
+                fgfx.DrawEllipse(XBrushes.Black, new XRect(cx, cy, diameter, diameter));
+            }
+            else
+            {
+                var stroke = Math.Clamp(Math.Min(localW, localH) * 0.14, 1.0, 2.4);
+                var pen = new XPen(XColors.Black, stroke)
+                {
+                    LineCap = XLineCap.Round,
+                    LineJoin = XLineJoin.Round
+                };
+                fgfx.DrawLine(pen, localW * 0.20, localH * 0.55, localW * 0.42, localH * 0.78);
+                fgfx.DrawLine(pen, localW * 0.42, localH * 0.78, localW * 0.82, localH * 0.22);
+            }
+        });
+
+        var rectW = Math.Max(4.0, Math.Abs(pdfRect.X2 - pdfRect.X1));
+        var rectH = Math.Max(4.0, Math.Abs(pdfRect.Y2 - pdfRect.Y1));
+        var offForm = new PdfDictionary(doc);
+        offForm.Elements["/Type"] = new PdfName("/XObject");
+        offForm.Elements["/Subtype"] = new PdfName("/Form");
+        offForm.Elements["/BBox"] = new PdfRectangle(new XPoint(0, 0), new XPoint(rectW, rectH));
+        offForm.CreateStream([]);
+        doc.Internals.AddObject(offForm);
+
+        if (onForm?.Reference is null || offForm.Reference is null)
+            return;
+
+        var cleanOn = onStateName.TrimStart('/');
+        if (string.IsNullOrEmpty(cleanOn) || cleanOn.Equals("Off", StringComparison.OrdinalIgnoreCase))
+            cleanOn = "Yes";
+
+        var normalDict = new PdfDictionary(doc);
+        normalDict.Elements["/" + cleanOn] = onForm.Reference;
+        normalDict.Elements["/Off"] = offForm.Reference;
+
+        var ap = new PdfDictionary(doc);
+        ap.Elements["/N"] = normalDict;
+        widget.Elements["/AP"] = ap;
+    }
+
+    private static double? ParseDefaultAppearanceFontSize(PdfDictionary fieldDict)
+    {
+        var da = ReadPdfString(fieldDict.Elements["/DA"]);
+        if (string.IsNullOrWhiteSpace(da)) return null;
+        var tokens = da.Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+        for (var i = 1; i < tokens.Length; i++)
+        {
+            if (string.Equals(tokens[i], "Tf", StringComparison.Ordinal) &&
+                double.TryParse(tokens[i - 1], NumberStyles.Float, CultureInfo.InvariantCulture, out var size) &&
+                size > 0.5)
+            {
+                return size;
+            }
+        }
+        return null;
     }
 
     private static void RemoveStaleAppearance(PdfDictionary fieldDict)

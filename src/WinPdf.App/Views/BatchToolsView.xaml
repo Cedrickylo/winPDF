@@ -279,6 +279,7 @@
                                     Padding="0"
                                     IsChecked="True"
                                     VerticalAlignment="Center"
+                                    AutomationProperties.Name="Select all queued files"
                                     Click="SelectAllCheckBox_Click" />
 
                                 <TextBlock
@@ -388,6 +389,7 @@
                                             MinWidth="0"
                                             Padding="0"
                                             VerticalAlignment="Center"
+                                            AutomationProperties.Name="Select file"
                                             IsChecked="{x:Bind IsSelected, Mode=TwoWay}"
                                             Click="ItemSelectCheckBox_Click" />
 
@@ -527,6 +529,7 @@
                                             <Button
                                                 Width="28" Height="28" Padding="0" CornerRadius="4"
                                                 Style="{StaticResource SubtleButtonStyle}"
+                                                AutomationProperties.Name="Move file up"
                                                 ToolTipService.ToolTip="Move up"
                                                 Visibility="{x:Bind ReorderButtonsVisibility}"
                                                 Click="MoveItemUp_Click">
@@ -535,6 +538,7 @@
                                             <Button
                                                 Width="28" Height="28" Padding="0" CornerRadius="4"
                                                 Style="{StaticResource SubtleButtonStyle}"
+                                                AutomationProperties.Name="Move file down"
                                                 ToolTipService.ToolTip="Move down"
                                                 Visibility="{x:Bind ReorderButtonsVisibility}"
                                                 Click="MoveItemDown_Click">
@@ -545,6 +549,7 @@
                                             <Button
                                                 Width="28" Height="28" Padding="0" CornerRadius="4"
                                                 Style="{StaticResource SubtleButtonStyle}"
+                                                AutomationProperties.Name="Open output file"
                                                 ToolTipService.ToolTip="Open output"
                                                 Visibility="{x:Bind CanOpenOutputVisibility, Mode=OneWay}"
                                                 Click="OpenItemOutput_Click">
@@ -555,6 +560,7 @@
                                             <Button
                                                 Width="28" Height="28" Padding="0" CornerRadius="4"
                                                 Style="{StaticResource SubtleButtonStyle}"
+                                                AutomationProperties.Name="Show output in File Explorer"
                                                 ToolTipService.ToolTip="Show in File Explorer"
                                                 Visibility="{x:Bind CanOpenOutputVisibility, Mode=OneWay}"
                                                 Click="RevealItemOutput_Click">
@@ -565,6 +571,7 @@
                                             <Button
                                                 Width="28" Height="28" Padding="0" CornerRadius="4"
                                                 Style="{StaticResource SubtleButtonStyle}"
+                                                AutomationProperties.Name="Remove file from queue"
                                                 ToolTipService.ToolTip="Remove from list"
                                                 Click="RemoveItem_Click">
                                                 <FontIcon Glyph="&#xE74D;" FontSize="12" />

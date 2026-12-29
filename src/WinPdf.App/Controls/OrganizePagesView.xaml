@@ -89,13 +89,13 @@
                                 </StackPanel>
 
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
-                                    <Button Width="32" Height="32" Padding="0" CornerRadius="6" Style="{StaticResource SubtleButtonStyle}" Tag="{x:Bind OriginalPageIndex}" ToolTipService.ToolTip="Rotate right 90°" Click="CardRotateRight_Click">
+                                    <Button Width="32" Height="32" Padding="0" CornerRadius="6" Style="{StaticResource SubtleButtonStyle}" Tag="{x:Bind OriginalPageIndex}" AutomationProperties.Name="Rotate page right 90 degrees" ToolTipService.ToolTip="Rotate right 90°" Click="CardRotateRight_Click">
                                         <FontIcon Glyph="&#xE7AD;" FontSize="12" />
                                     </Button>
-                                    <Button Width="32" Height="32" Padding="0" CornerRadius="6" Style="{StaticResource SubtleButtonStyle}" Tag="{x:Bind OriginalPageIndex}" ToolTipService.ToolTip="Duplicate page" Click="CardDuplicate_Click">
+                                    <Button Width="32" Height="32" Padding="0" CornerRadius="6" Style="{StaticResource SubtleButtonStyle}" Tag="{x:Bind OriginalPageIndex}" AutomationProperties.Name="Duplicate page" ToolTipService.ToolTip="Duplicate page" Click="CardDuplicate_Click">
                                         <FontIcon Glyph="&#xE8C8;" FontSize="12" />
                                     </Button>
-                                    <Button Width="32" Height="32" Padding="0" CornerRadius="6" Style="{StaticResource SubtleButtonStyle}" Tag="{x:Bind OriginalPageIndex}" ToolTipService.ToolTip="Delete page" Click="CardDelete_Click">
+                                    <Button Width="32" Height="32" Padding="0" CornerRadius="6" Style="{StaticResource SubtleButtonStyle}" Tag="{x:Bind OriginalPageIndex}" AutomationProperties.Name="Delete page" ToolTipService.ToolTip="Delete page" Click="CardDelete_Click">
                                         <FontIcon Glyph="&#xE74D;" FontSize="12" />
                                     </Button>
                                 </StackPanel>
@@ -138,6 +138,7 @@
                         StepFrequency="4"
                         Value="188"
                         VerticalAlignment="Center"
+                        AutomationProperties.Name="Thumbnail size"
                         ToolTipService.ToolTip="Thumbnail size (Ctrl+Scroll or pinch to zoom)"
                         ValueChanged="CardSizeSlider_ValueChanged" />
                 </StackPanel>

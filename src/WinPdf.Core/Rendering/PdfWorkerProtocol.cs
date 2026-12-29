@@ -161,6 +161,7 @@ public sealed class WorkerRequest
     public ReadingColorPalette? CustomPalette { get; set; }
     public bool CropMargins { get; set; }
     public bool HideAnnotations { get; set; }
+    public bool Grayscale { get; set; }
     public bool ComputeLuminanceGrid { get; set; } = true;
     public int MaxWidthPx { get; set; } = 2560;
     public double MaxMegapixels { get; set; } = 8.0;
@@ -201,6 +202,7 @@ public sealed class WorkerOpenResult
     public required PdfDocumentInfo Info { get; set; }
     public required List<PdfPageInfo> Pages { get; set; }
     public bool IsPasswordProtected { get; set; }
+    public uint RawPermissions { get; set; } = 0xFFFFFFFFu;
     public bool HoldsFileHandle { get; set; }
 }
 

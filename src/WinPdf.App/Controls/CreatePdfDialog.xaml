@@ -4,6 +4,7 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Title="Create PDF"
+    AutomationProperties.Name="Create PDF dialog"
     PrimaryButtonText="Create PDF"
     CloseButtonText="Cancel"
     DefaultButton="Primary"

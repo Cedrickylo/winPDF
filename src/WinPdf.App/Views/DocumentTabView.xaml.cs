@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Numerics;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
@@ -397,6 +398,10 @@ public sealed partial class DocumentTabView : UserControl
         Viewport.TextSelectionContextMenuDismissRequested += Viewport_TextSelectionContextMenuDismissRequested;
         Viewport.AnnotationContextMenuRequested -= Viewport_AnnotationContextMenuRequested;
         Viewport.AnnotationContextMenuRequested += Viewport_AnnotationContextMenuRequested;
+        Viewport.CopyRestricted -= Viewport_CopyRestricted;
+        Viewport.CopyRestricted += Viewport_CopyRestricted;
+        Viewport.SuspectTextEncodingCopied -= Viewport_SuspectTextEncodingCopied;
+        Viewport.SuspectTextEncodingCopied += Viewport_SuspectTextEncodingCopied;
         SyncAnnotationToolUi();
         WireOrganizeEvents();
         OrganizePagesGrid.Attach(_vm);
@@ -516,6 +521,8 @@ public sealed partial class DocumentTabView : UserControl
         Viewport.TextSelectionContextMenuRequested -= Viewport_TextSelectionContextMenuRequested;
         Viewport.TextSelectionContextMenuDismissRequested -= Viewport_TextSelectionContextMenuDismissRequested;
         Viewport.AnnotationContextMenuRequested -= Viewport_AnnotationContextMenuRequested;
+        Viewport.CopyRestricted -= Viewport_CopyRestricted;
+        Viewport.SuspectTextEncodingCopied -= Viewport_SuspectTextEncodingCopied;
 
         _saveFeedbackTimer.Stop();
         ResetSaveFeedbackUi();
@@ -652,14 +659,174 @@ public sealed partial class DocumentTabView : UserControl
         else Viewport.SetZoom(1.0f);
     }
 
+    public void FlushActiveFormFieldEdits() => Viewport.FlushActiveFormFieldEdits();
+
+    public void FocusPageNumberBox()
+    {
+        if (_vm is null) return;
+        if (_vm.ActiveMode == AppWorkspaceMode.Organize)
+            ApplyWorkspaceMode(AppWorkspaceMode.Read);
+        PageNumberBox.Focus(FocusState.Programmatic);
+        PageNumberBox.SelectAll();
+    }
+
+    public void NavigateFirstPage()
+    {
+        if (_vm is null || _vm.PageCount <= 0) return;
+        _vm.NavigateToPage(1);
+    }
+
+    public void NavigateLastPage()
+    {
+        if (_vm is null || _vm.PageCount <= 0) return;
+        _vm.NavigateToPage(_vm.PageCount);
+    }
+
+    public void NavigatePageUp()
+    {
+        if (_vm is null || _vm.PageCount <= 0) return;
+        if (_vm.ActiveMode == AppWorkspaceMode.Organize)
+            _vm.PreviousPage();
+        else
+            Viewport.ScrollViewportByPage(-1);
+    }
+
+    public void NavigatePageDown()
+    {
+        if (_vm is null || _vm.PageCount <= 0) return;
+        if (_vm.ActiveMode == AppWorkspaceMode.Organize)
+            _vm.NextPage();
+        else
+            Viewport.ScrollViewportByPage(+1);
+    }
+
+    private async Task<bool> CheckPermissionAsync(bool allowed, string restrictionMessage)
+    {
+        if (allowed) return true;
+        await ShowInfoDialogAsync("Action restricted by PDF permissions", restrictionMessage);
+        return false;
+    }
+
+    private void Viewport_CopyRestricted()
+    {
+        _ = ShowInfoDialogAsync("Copy restricted", "Copying or extracting text is restricted by this PDF's security settings.");
+    }
+
+    private void Viewport_SuspectTextEncodingCopied()
+    {
+        OcrHintBanner.Visibility = Visibility.Visible;
+    }
+
+    private void RunOcrFromHint_Click(object sender, RoutedEventArgs e)
+    {
+        OcrHintBanner.Visibility = Visibility.Collapsed;
+        TriggerOcrPages();
+    }
+
+    private void DismissOcrHint_Click(object sender, RoutedEventArgs e)
+    {
+        OcrHintBanner.Visibility = Visibility.Collapsed;
+    }
+
+    private async Task LaunchAttachmentSafelyAsync(
+        string displayName,
+        string? existingFilePath,
+        Func<string, Task>? extractToPathAsync = null)
+    {
+        if (XamlRoot is null) return;
+        var window = App.FindWindowForContent(this);
+
+        if (AttachmentSecurityHelper.IsDangerousAttachment(displayName, out var ext))
+        {
+            var canReveal = !string.IsNullOrWhiteSpace(existingFilePath) && File.Exists(existingFilePath);
+            var warnDlg = new ContentDialog
+            {
+                Title = "Blocked potentially dangerous attachment",
+                Content = $"\"{displayName}\" has an executable or script file type ({ext}) that cannot be launched directly for security reasons.\n\nYou can save it to disk or view it in File Explorer without executing it.",
+                PrimaryButtonText = "Save to disk",
+                SecondaryButtonText = canReveal ? "Show in folder" : string.Empty,
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = XamlRoot,
+                RequestedTheme = SystemEffectsService.EffectiveTheme
+            };
+
+            var res = await DialogAccessibilityHelper.ShowWithFocusManagementAsync(warnDlg);
+            if (res == ContentDialogResult.Primary && window is not null)
+            {
+                var safeName = Path.GetFileNameWithoutExtension(displayName);
+                var saveExt = Path.GetExtension(displayName);
+                var savePicker = new FileSavePicker
+                {
+                    SuggestedStartLocation = PickerLocationId.Downloads,
+                    SuggestedFileName = string.IsNullOrWhiteSpace(safeName) ? "attachment" : safeName
+                };
+                savePicker.FileTypeChoices.Add(
+                    string.IsNullOrEmpty(saveExt) ? "File" : $"{saveExt.TrimStart('.').ToUpperInvariant()} File",
+                    [string.IsNullOrEmpty(saveExt) ? ".bin" : saveExt]);
+                InitializeWithWindow.Initialize(savePicker, WindowNative.GetWindowHandle(window));
+                var dest = await savePicker.PickSaveFileAsync();
+                if (dest is not null)
+                {
+                    try
+                    {
+                        if (extractToPathAsync is not null)
+                            await extractToPathAsync(dest.Path);
+                        else if (!string.IsNullOrWhiteSpace(existingFilePath) && File.Exists(existingFilePath))
+                            File.Copy(existingFilePath, dest.Path, overwrite: true);
+                    }
+                    catch (Exception ex)
+                    {
+                        await ShowInfoDialogAsync("Could not save attachment", ex.Message);
+                    }
+                }
+            }
+            else if (res == ContentDialogResult.Secondary && canReveal)
+            {
+                try
+                {
+                    Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{existingFilePath}\"") { UseShellExecute = true });
+                }
+                catch
+                {
+                }
+            }
+            return;
+        }
+
+        try
+        {
+            var launchPath = existingFilePath;
+            if (string.IsNullOrWhiteSpace(launchPath) && extractToPathAsync is not null)
+            {
+                var extractDir = Path.Combine(Path.GetTempPath(), "WinPdfAttachments");
+                Directory.CreateDirectory(extractDir);
+                var safeName = Path.GetFileName(displayName);
+                launchPath = Path.Combine(extractDir, safeName);
+                await extractToPathAsync(launchPath);
+            }
+
+            if (!string.IsNullOrWhiteSpace(launchPath) && File.Exists(launchPath))
+            {
+                Process.Start(new ProcessStartInfo(launchPath) { UseShellExecute = true });
+            }
+        }
+        catch (Exception ex)
+        {
+            await ShowInfoDialogAsync("Could not open attachment", ex.Message);
+        }
+    }
+
     public async Task PrintDocumentAsync(Window ownerWindow)
     {
         if (_vm is null) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanPrint, "Printing is restricted by this PDF's security settings."))
+            return;
         try
         {
             _printService?.Dispose();
-            _printService = new PdfPrintService(ownerWindow, _vm.Session);
-            await _printService.ShowPrintDialogAsync();
+            _printService = new PdfPrintService(ownerWindow, _vm.Session, _vm.CurrentPageNumber);
+            await _printService.ShowPrintDialogAsync(XamlRoot);
         }
         catch (Exception ex)
         {
@@ -1689,10 +1856,12 @@ public sealed partial class DocumentTabView : UserControl
                     XamlRoot = XamlRoot,
                     RequestedTheme = SystemEffectsService.EffectiveTheme
                 };
-                var attRes = await attDlg.ShowAsync();
+                var attRes = await DialogAccessibilityHelper.ShowWithFocusManagementAsync(attDlg);
                 if (attRes == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(editableNote.AttachmentFilePath) && File.Exists(editableNote.AttachmentFilePath))
                 {
-                    try { Process.Start(new ProcessStartInfo(editableNote.AttachmentFilePath) { UseShellExecute = true }); } catch { }
+                    await LaunchAttachmentSafelyAsync(
+                        string.IsNullOrWhiteSpace(editableNote.Text) ? Path.GetFileName(editableNote.AttachmentFilePath) : editableNote.Text,
+                        editableNote.AttachmentFilePath);
                 }
                 else if (!isReadOnly && attRes == ContentDialogResult.Secondary)
                 {
@@ -1905,6 +2074,23 @@ public sealed partial class DocumentTabView : UserControl
         if (sender is ToggleButton btn && btn.Tag is string tag)
         {
             var tool = Enum.Parse<AnnotationToolKind>(tag);
+            if (tool != AnnotationToolKind.None)
+            {
+                var isEditTool = tool is AnnotationToolKind.Redact or AnnotationToolKind.AddText or AnnotationToolKind.Image or AnnotationToolKind.Link or AnnotationToolKind.FileAttachment;
+                if (isEditTool && !_vm.Permissions.CanModify)
+                {
+                    btn.IsChecked = false;
+                    _ = ShowInfoDialogAsync("Editing restricted", "Editing this PDF is restricted by the document's security settings.");
+                    return;
+                }
+                if (!isEditTool && !_vm.Permissions.CanAnnotateOrFillForms)
+                {
+                    btn.IsChecked = false;
+                    _ = ShowInfoDialogAsync("Annotations restricted", "Adding annotations is restricted by this PDF's security settings.");
+                    return;
+                }
+            }
+
             if (tool != AnnotationToolKind.None && _vm.ActiveAnnotationTool == tool && btn.IsChecked == false)
                 _vm.SelectAnnotationTool(AnnotationToolKind.None);
             else
@@ -1922,6 +2108,11 @@ public sealed partial class DocumentTabView : UserControl
     private void ShapeMenuItem_Click(object sender, RoutedEventArgs e)
     {
         if (_vm is null || sender is not MenuFlyoutItem item || item.Tag is not string tag) return;
+        if (!_vm.Permissions.CanAnnotateOrFillForms)
+        {
+            _ = ShowInfoDialogAsync("Annotations restricted", "Adding annotations is restricted by this PDF's security settings.");
+            return;
+        }
         _vm.SelectAnnotationTool(Enum.Parse<AnnotationToolKind>(tag));
         SyncAnnotationToolUi();
     }
@@ -1929,6 +2120,11 @@ public sealed partial class DocumentTabView : UserControl
     private void StampPreset_Click(object sender, RoutedEventArgs e)
     {
         if (_vm is null || sender is not MenuFlyoutItem item || item.Tag is not string tag) return;
+        if (!_vm.Permissions.CanAnnotateOrFillForms)
+        {
+            _ = ShowInfoDialogAsync("Annotations restricted", "Adding annotations or stamps is restricted by this PDF's security settings.");
+            return;
+        }
         var parts = tag.Split(',');
         if (parts.Length == 2 && uint.TryParse(parts[1], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var color))
         {
@@ -1942,6 +2138,8 @@ public sealed partial class DocumentTabView : UserControl
     private async void CustomStamp_Click(object sender, RoutedEventArgs e)
     {
         if (_vm is null || XamlRoot is null) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanAnnotateOrFillForms, "Adding annotations or stamps is restricted by this PDF's security settings."))
+            return;
         var input = new TextBox { Header = "Stamp text", Text = _vm.PendingStampText, PlaceholderText = "e.g. PAID, URGENT, COPY" };
         input.SelectAll();
         var dlg = new ContentDialog
@@ -1955,7 +2153,7 @@ public sealed partial class DocumentTabView : UserControl
             RequestedTheme = SystemEffectsService.EffectiveTheme
         };
 
-        if (await dlg.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(input.Text))
+        if (await DialogAccessibilityHelper.ShowWithFocusManagementAsync(dlg, input) == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(input.Text))
         {
             _vm.PendingStampText = input.Text.Trim().ToUpperInvariant();
             _vm.PendingStampColorArgb = _vm.ActiveAnnotationColorArgb == 0xFFFFD400 ? 0xFFD93025 : _vm.ActiveAnnotationColorArgb;
@@ -2393,19 +2591,11 @@ public sealed partial class DocumentTabView : UserControl
 
             if (!string.IsNullOrEmpty(openTarget))
             {
-                try
-                {
-                    var extractDir = Path.Combine(Path.GetTempPath(), "WinPdfAttachments");
-                    Directory.CreateDirectory(extractDir);
-                    var safeName = Path.GetFileName(openTarget);
-                    var tempPath = Path.Combine(extractDir, safeName);
-                    await PdfDocumentEditService.ExtractAttachmentAsync(_vm.Session.Info.FilePath, openTarget, tempPath, _vm.DocumentPassword);
-                    Process.Start(new ProcessStartInfo(tempPath) { UseShellExecute = true });
-                }
-                catch (Exception ex)
-                {
-                    await ShowInfoDialogAsync("Could not open attachment", ex.Message);
-                }
+                var targetName = openTarget;
+                await LaunchAttachmentSafelyAsync(
+                    targetName,
+                    existingFilePath: null,
+                    extractToPathAsync: destPath => PdfDocumentEditService.ExtractAttachmentAsync(_vm.Session.Info.FilePath, targetName, destPath, _vm.DocumentPassword));
                 continue;
             }
 
@@ -3295,6 +3485,11 @@ public sealed partial class DocumentTabView : UserControl
     private void ApplyMarkupToSelectedText(AnnotationToolKind kind)
     {
         if (_vm is null || !Viewport.HasTextSelection) return;
+        if (!_vm.Permissions.CanAnnotateOrFillForms)
+        {
+            _ = ShowInfoDialogAsync("Annotations restricted", "Adding annotations is restricted by this PDF's security settings.");
+            return;
+        }
         var rects = Viewport.SelectedTextRects;
         if (rects.Count == 0) return;
 
@@ -3321,6 +3516,11 @@ public sealed partial class DocumentTabView : UserControl
     private void CopyPageTextToClipboard(int pageIndex)
     {
         if (_vm is null || pageIndex < 0 || pageIndex >= _vm.PageCount) return;
+        if (!_vm.Permissions.CanCopyOrExtract)
+        {
+            _ = ShowInfoDialogAsync("Copy restricted", "Copying or extracting text is restricted by this PDF's security settings.");
+            return;
+        }
         try
         {
             var res = _vm.Session.GetTextSelection(pageIndex, 0, 0, 1, 1);
@@ -3329,6 +3529,8 @@ public sealed partial class DocumentTabView : UserControl
                 var dp = new Windows.ApplicationModel.DataTransfer.DataPackage();
                 dp.SetText(res.SelectedText);
                 Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+                if (res.HasSuspectTextEncoding)
+                    OcrHintBanner.Visibility = Visibility.Visible;
             }
         }
         catch { }
@@ -3337,12 +3539,19 @@ public sealed partial class DocumentTabView : UserControl
     private void CopyAllDocumentTextToClipboard()
     {
         if (_vm is null || _vm.PageCount == 0) return;
+        if (!_vm.Permissions.CanCopyOrExtract)
+        {
+            _ = ShowInfoDialogAsync("Copy restricted", "Copying or extracting text is restricted by this PDF's security settings.");
+            return;
+        }
         try
         {
             var sb = new System.Text.StringBuilder();
+            var anySuspect = false;
             for (var i = 0; i < _vm.PageCount; i++)
             {
                 var res = _vm.Session.GetTextSelection(i, 0, 0, 1, 1);
+                if (res.HasSuspectTextEncoding) anySuspect = true;
                 if (!string.IsNullOrWhiteSpace(res.SelectedText))
                 {
                     if (sb.Length > 0) sb.AppendLine().AppendLine();
@@ -3354,6 +3563,8 @@ public sealed partial class DocumentTabView : UserControl
                 var dp = new Windows.ApplicationModel.DataTransfer.DataPackage();
                 dp.SetText(sb.ToString());
                 Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+                if (anySuspect)
+                    OcrHintBanner.Visibility = Visibility.Visible;
             }
         }
         catch { }
@@ -3516,7 +3727,7 @@ public sealed partial class DocumentTabView : UserControl
             XamlRoot = XamlRoot,
             RequestedTheme = SystemEffectsService.EffectiveTheme
         };
-        await dlg.ShowAsync();
+        await DialogAccessibilityHelper.ShowWithFocusManagementAsync(dlg);
     }
 
     private void SearchQueryBox_KeyDown(object sender, KeyRoutedEventArgs e)

@@ -384,6 +384,27 @@ public static class PdfExportService
         }
     }
 
+    /// <summary>
+    /// Returns a non-colliding output file path in <paramref name="directory"/> by appending
+    /// <c> (2)</c>, <c> (3)</c>, etc. when the target filename already exists.
+    /// </summary>
+    public static string GetUniqueOutputPath(string directory, string baseNameWithoutExtension, string extension)
+    {
+        var ext = extension.StartsWith('.') ? extension : "." + extension;
+        var candidate = Path.Combine(directory, $"{baseNameWithoutExtension}{ext}");
+        if (!File.Exists(candidate))
+            return candidate;
+
+        for (var suffix = 2; suffix < 100_000; suffix++)
+        {
+            candidate = Path.Combine(directory, $"{baseNameWithoutExtension} ({suffix}){ext}");
+            if (!File.Exists(candidate))
+                return candidate;
+        }
+
+        return Path.Combine(directory, $"{baseNameWithoutExtension}_{Guid.NewGuid():N}{ext}");
+    }
+
     public static async Task<IReadOnlyList<string>> ConvertPdfToImagesAsync(
         string sourcePdfPath,
         string outputDirectory,
@@ -398,6 +419,7 @@ public static class PdfExportService
         bool includeAnnotations = true,
         bool combineIntoSingleImage = false)
     {
+        dpi = Math.Clamp(dpi, 36, 600);
         Directory.CreateDirectory(outputDirectory);
         var safeBase = SanitizeBaseName(baseFileName);
         var ext = format switch
@@ -465,7 +487,7 @@ public static class PdfExportService
             }
 
             var encoded = await EncodePixelsAsync(stitched, outW, outH, format);
-            var outPath = Path.Combine(outputDirectory, $"{safeBase}{ext}");
+            var outPath = GetUniqueOutputPath(outputDirectory, safeBase, ext);
             await File.WriteAllBytesAsync(outPath, encoded, ct);
             created.Add(outPath);
             return created;
@@ -492,8 +514,8 @@ public static class PdfExportService
             var encoded = await EncodePixelsAsync(pixels, rendered.PixelWidth, rendered.PixelHeight, format);
 
             var outPath = combineIntoSingleImage
-                ? Path.Combine(outputDirectory, $"{safeBase}{ext}")
-                : Path.Combine(outputDirectory, $"{safeBase}_page{pageIdx + 1}{ext}");
+                ? GetUniqueOutputPath(outputDirectory, safeBase, ext)
+                : GetUniqueOutputPath(outputDirectory, $"{safeBase}_page{pageIdx + 1}", ext);
             await File.WriteAllBytesAsync(outPath, encoded, ct);
             created.Add(outPath);
         }

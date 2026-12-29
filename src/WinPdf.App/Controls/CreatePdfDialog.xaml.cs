@@ -35,6 +35,12 @@ public sealed partial class CreatePdfDialog : ContentDialog
         }
 
         UpdateTabState();
+        Opened += (_, _) =>
+        {
+            var box = _isImageTab ? ImageTitleBox : BlankTitleBox;
+            box.Focus(FocusState.Programmatic);
+            box.SelectAll();
+        };
     }
 
     public bool IsConfirmed { get; private set; }

@@ -33,7 +33,7 @@
                                 <TextBlock Text="App theme" FontSize="14" />
                                 <TextBlock Text="Follow Windows theme automatically or choose Light or Dark" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </StackPanel>
-                            <ComboBox x:Name="AppThemeCombo" Grid.Column="2" Width="172" VerticalAlignment="Center" SelectionChanged="AppThemeCombo_SelectionChanged">
+                            <ComboBox x:Name="AppThemeCombo" Grid.Column="2" Width="172" VerticalAlignment="Center" AutomationProperties.Name="App theme" SelectionChanged="AppThemeCombo_SelectionChanged">
                                 <ComboBoxItem Content="Use system setting" />
                                 <ComboBoxItem Content="Light" />
                                 <ComboBoxItem Content="Dark" />
@@ -54,7 +54,7 @@
                                 <TextBlock Text="Window backdrop" FontSize="14" />
                                 <TextBlock x:Name="BackdropSubtitleText" Text="Mica material follows Windows transparency settings" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </StackPanel>
-                            <ComboBox x:Name="BackdropCombo" Grid.Column="2" Width="172" VerticalAlignment="Center" SelectionChanged="BackdropCombo_SelectionChanged">
+                            <ComboBox x:Name="BackdropCombo" Grid.Column="2" Width="172" VerticalAlignment="Center" AutomationProperties.Name="Window backdrop" SelectionChanged="BackdropCombo_SelectionChanged">
                                 <ComboBoxItem Content="Mica" />
                                 <ComboBoxItem Content="Mica Alt" />
                                 <ComboBoxItem Content="Acrylic" />
@@ -76,7 +76,7 @@
                                 <TextBlock Text="Animations &amp; transitions" FontSize="14" />
                                 <TextBlock x:Name="AnimationsSubtitleText" Text="Automatically honors Windows Animation effects setting" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </StackPanel>
-                            <ComboBox x:Name="AnimationsCombo" Grid.Column="2" Width="172" VerticalAlignment="Center" SelectionChanged="AnimationsCombo_SelectionChanged">
+                            <ComboBox x:Name="AnimationsCombo" Grid.Column="2" Width="172" VerticalAlignment="Center" AutomationProperties.Name="Animations and transitions" SelectionChanged="AnimationsCombo_SelectionChanged">
                                 <ComboBoxItem Content="Follow Windows" />
                                 <ComboBoxItem Content="Always on" />
                                 <ComboBoxItem Content="Off" />
@@ -101,7 +101,7 @@
                                 <TextBlock Text="Default page color mode" FontSize="14" />
                                 <TextBlock Text="Initial reading surface when opening a new PDF tab" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </StackPanel>
-                            <ComboBox x:Name="DefaultReadingThemeCombo" Grid.Column="2" Width="172" VerticalAlignment="Center" SelectionChanged="DefaultReadingThemeCombo_SelectionChanged">
+                            <ComboBox x:Name="DefaultReadingThemeCombo" Grid.Column="2" Width="172" VerticalAlignment="Center" AutomationProperties.Name="Default page color mode" SelectionChanged="DefaultReadingThemeCombo_SelectionChanged">
                                 <ComboBoxItem Content="Light" />
                                 <ComboBoxItem Content="Dark" />
                                 <ComboBoxItem Content="Sepia" />
@@ -121,7 +121,7 @@
                                 <TextBlock Text="Default page layout" FontSize="14" />
                                 <TextBlock Text="Choose single page, double spread, cover, or reflow" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </StackPanel>
-                            <ComboBox x:Name="DefaultLayoutCombo" Grid.Column="2" Width="172" VerticalAlignment="Center" SelectionChanged="DefaultLayoutCombo_SelectionChanged">
+                            <ComboBox x:Name="DefaultLayoutCombo" Grid.Column="2" Width="172" VerticalAlignment="Center" AutomationProperties.Name="Default page layout" SelectionChanged="DefaultLayoutCombo_SelectionChanged">
                                 <ComboBoxItem Content="Single" />
                                 <ComboBoxItem Content="Double" />
                                 <ComboBoxItem Content="Cover" />
@@ -142,7 +142,7 @@
                                 <TextBlock Text="Default zoom" FontSize="14" />
                                 <TextBlock Text="Initial zoom level for newly opened documents" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </StackPanel>
-                            <ComboBox x:Name="DefaultZoomCombo" Grid.Column="2" Width="172" VerticalAlignment="Center" SelectionChanged="DefaultZoomCombo_SelectionChanged">
+                            <ComboBox x:Name="DefaultZoomCombo" Grid.Column="2" Width="172" VerticalAlignment="Center" AutomationProperties.Name="Default zoom" SelectionChanged="DefaultZoomCombo_SelectionChanged">
                                 <ComboBoxItem Content="100%" />
                                 <ComboBoxItem Content="Fit width" />
                                 <ComboBoxItem Content="Fit page" />
@@ -163,7 +163,7 @@
                                 <TextBlock Text="Vertical scrolling by default" FontSize="14" />
                                 <TextBlock Text="Scroll continuously top-to-bottom instead of side-to-side" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </StackPanel>
-                            <ToggleSwitch x:Name="DefaultVerticalSwitch" Grid.Column="2" OnContent="On" OffContent="Off" MinWidth="0" VerticalAlignment="Center" Toggled="DefaultVerticalSwitch_Toggled" />
+                            <ToggleSwitch x:Name="DefaultVerticalSwitch" Grid.Column="2" OnContent="On" OffContent="Off" MinWidth="0" VerticalAlignment="Center" AutomationProperties.Name="Vertical scrolling by default" Toggled="DefaultVerticalSwitch_Toggled" />
                         </Grid>
                     </Border>
 
@@ -179,7 +179,7 @@
                                 <TextBlock Text="Open navigation pane by default" FontSize="14" />
                                 <TextBlock Text="Show thumbnails and outline when opening a new PDF tab" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </StackPanel>
-                            <ToggleSwitch x:Name="DefaultNavPaneOpenSwitch" Grid.Column="2" OnContent="On" OffContent="Off" MinWidth="0" VerticalAlignment="Center" Toggled="DefaultNavPaneOpenSwitch_Toggled" />
+                            <ToggleSwitch x:Name="DefaultNavPaneOpenSwitch" Grid.Column="2" OnContent="On" OffContent="Off" MinWidth="0" VerticalAlignment="Center" AutomationProperties.Name="Open navigation pane by default" Toggled="DefaultNavPaneOpenSwitch_Toggled" />
                         </Grid>
                     </Border>
 
@@ -211,7 +211,7 @@
                                 <TextBlock Text="Hide annotations by default" FontSize="14" />
                                 <TextBlock Text="Start newly opened documents with annotations hidden" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </StackPanel>
-                            <ToggleSwitch x:Name="DefaultHideAnnotationsSwitch" Grid.Column="2" OnContent="On" OffContent="Off" MinWidth="0" VerticalAlignment="Center" Toggled="DefaultHideAnnotationsSwitch_Toggled" />
+                            <ToggleSwitch x:Name="DefaultHideAnnotationsSwitch" Grid.Column="2" OnContent="On" OffContent="Off" MinWidth="0" VerticalAlignment="Center" AutomationProperties.Name="Hide annotations by default" Toggled="DefaultHideAnnotationsSwitch_Toggled" />
                         </Grid>
                     </Border>
 
@@ -227,7 +227,7 @@
                                 <TextBlock Text="Highlight fillable form fields" FontSize="14" />
                                 <TextBlock Text="Visually tint interactive AcroForm fields in new tabs" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </StackPanel>
-                            <ToggleSwitch x:Name="DefaultHighlightFormsSwitch" Grid.Column="2" OnContent="On" OffContent="Off" MinWidth="0" VerticalAlignment="Center" Toggled="DefaultHighlightFormsSwitch_Toggled" />
+                            <ToggleSwitch x:Name="DefaultHighlightFormsSwitch" Grid.Column="2" OnContent="On" OffContent="Off" MinWidth="0" VerticalAlignment="Center" AutomationProperties.Name="Highlight fillable form fields" Toggled="DefaultHighlightFormsSwitch_Toggled" />
                         </Grid>
                     </Border>
 
@@ -243,7 +243,7 @@
                                 <TextBlock Text="Ctrl + Scroll zoom step" FontSize="14" />
                                 <TextBlock Text="Zoom increment per mouse wheel notch" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </StackPanel>
-                            <ComboBox x:Name="WheelZoomStepCombo" Grid.Column="2" Width="172" VerticalAlignment="Center" SelectionChanged="WheelZoomStepCombo_SelectionChanged">
+                            <ComboBox x:Name="WheelZoomStepCombo" Grid.Column="2" Width="172" VerticalAlignment="Center" AutomationProperties.Name="Ctrl plus scroll zoom step" SelectionChanged="WheelZoomStepCombo_SelectionChanged">
                                 <ComboBoxItem Content="10%" Tag="0.10" />
                                 <ComboBoxItem Content="15% (Default)" Tag="0.15" />
                                 <ComboBoxItem Content="20%" Tag="0.20" />
@@ -268,7 +268,7 @@
                                 <TextBlock Text="Default eraser mode" FontSize="14" />
                                 <TextBlock Text="Delete whole strokes or erase only inside the brush area" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </StackPanel>
-                            <ComboBox x:Name="DefaultEraserModeCombo" Grid.Column="2" Width="172" VerticalAlignment="Center" SelectionChanged="DefaultEraserModeCombo_SelectionChanged">
+                            <ComboBox x:Name="DefaultEraserModeCombo" Grid.Column="2" Width="172" VerticalAlignment="Center" AutomationProperties.Name="Default eraser mode" SelectionChanged="DefaultEraserModeCombo_SelectionChanged">
                                 <ComboBoxItem Content="Per stroke" />
                                 <ComboBoxItem Content="Brush area" />
                             </ComboBox>
@@ -287,7 +287,7 @@
                                 <TextBlock Text="Default eraser brush size" FontSize="14" />
                                 <TextBlock x:Name="DefaultEraserBrushLabel" Text="18 px" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </StackPanel>
-                            <Slider x:Name="DefaultEraserBrushSlider" Grid.Column="2" Width="172" Minimum="6" Maximum="48" StepFrequency="2" VerticalAlignment="Center" ValueChanged="DefaultEraserBrushSlider_ValueChanged" />
+                            <Slider x:Name="DefaultEraserBrushSlider" Grid.Column="2" Width="172" Minimum="6" Maximum="48" StepFrequency="2" VerticalAlignment="Center" AutomationProperties.Name="Default eraser brush size" ValueChanged="DefaultEraserBrushSlider_ValueChanged" />
                         </Grid>
                     </Border>
 
@@ -303,7 +303,7 @@
                                 <TextBlock Text="Default annotation author" FontSize="14" />
                                 <TextBlock Text="Name attached to new sticky notes and comments" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </StackPanel>
-                            <TextBox x:Name="DefaultAuthorBox" Grid.Column="2" Width="172" VerticalAlignment="Center" PlaceholderText="Author name" LostFocus="DefaultAuthorBox_LostFocus" />
+                            <TextBox x:Name="DefaultAuthorBox" Grid.Column="2" Width="172" VerticalAlignment="Center" PlaceholderText="Author name" AutomationProperties.Name="Default annotation author" LostFocus="DefaultAuthorBox_LostFocus" />
                         </Grid>
                     </Border>
 
@@ -319,7 +319,7 @@
                                 <TextBlock Text="Default text size" FontSize="14" />
                                 <TextBlock Text="Initial font size for added text and text boxes" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </StackPanel>
-                            <ComboBox x:Name="DefaultFontSizeCombo" Grid.Column="2" Width="172" VerticalAlignment="Center" SelectionChanged="DefaultFontSizeCombo_SelectionChanged">
+                            <ComboBox x:Name="DefaultFontSizeCombo" Grid.Column="2" Width="172" VerticalAlignment="Center" AutomationProperties.Name="Default text size" SelectionChanged="DefaultFontSizeCombo_SelectionChanged">
                                 <ComboBoxItem Content="10 pt" Tag="10" />
                                 <ComboBoxItem Content="12 pt" Tag="12" />
                                 <ComboBoxItem Content="13 pt (Default)" Tag="13" />
@@ -364,7 +364,7 @@
                                 <TextBlock Text="File Explorer PDF thumbnails" FontSize="14" />
                                 <TextBlock x:Name="ExplorerThumbnailsStatusText" Text="Show page 1 preview with a small WinPDF icon in the bottom-right corner" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                             </StackPanel>
-                            <ToggleSwitch x:Name="ExplorerThumbnailsSwitch" Grid.Column="2" OnContent="On" OffContent="Off" MinWidth="0" VerticalAlignment="Center" Toggled="ExplorerThumbnailsSwitch_Toggled" />
+                            <ToggleSwitch x:Name="ExplorerThumbnailsSwitch" Grid.Column="2" OnContent="On" OffContent="Off" MinWidth="0" VerticalAlignment="Center" AutomationProperties.Name="File Explorer PDF thumbnails" Toggled="ExplorerThumbnailsSwitch_Toggled" />
                         </Grid>
                     </Border>
 
@@ -380,7 +380,7 @@
                                 <TextBlock Text="When opening PDFs from Windows" FontSize="14" />
                                 <TextBlock Text="Choose whether externally opened .pdf files reuse a running window or open a new one" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                             </StackPanel>
-                            <ComboBox x:Name="ExternalPdfOpenBehaviorCombo" Grid.Column="2" Width="216" VerticalAlignment="Center" SelectionChanged="ExternalPdfOpenBehaviorCombo_SelectionChanged">
+                            <ComboBox x:Name="ExternalPdfOpenBehaviorCombo" Grid.Column="2" Width="216" VerticalAlignment="Center" AutomationProperties.Name="Behavior when opening PDFs from Windows" SelectionChanged="ExternalPdfOpenBehaviorCombo_SelectionChanged">
                                 <ComboBoxItem Content="Open in running window" />
                                 <ComboBoxItem Content="Reuse when no PDF is open" />
                                 <ComboBoxItem Content="Always open in new window" />
@@ -458,8 +458,8 @@
                         <TextBlock Grid.Row="5" Grid.Column="0" Text="Next / previous tab" FontSize="13" />
                         <TextBlock Grid.Row="5" Grid.Column="1" Text="Ctrl + Tab / Ctrl + Shift + Tab" FontFamily="Consolas" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
 
-                        <TextBlock Grid.Row="6" Grid.Column="0" Text="Find in document" FontSize="13" />
-                        <TextBlock Grid.Row="6" Grid.Column="1" Text="Ctrl + F" FontFamily="Consolas" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock Grid.Row="6" Grid.Column="0" Text="Find in document / Go to page" FontSize="13" />
+                        <TextBlock Grid.Row="6" Grid.Column="1" Text="Ctrl + F / Ctrl + G" FontFamily="Consolas" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
 
                         <TextBlock Grid.Row="7" Grid.Column="0" Text="Undo / Redo" FontSize="13" />
                         <TextBlock Grid.Row="7" Grid.Column="1" Text="Ctrl + Z / Ctrl + Y" FontFamily="Consolas" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />

@@ -33,6 +33,7 @@ public sealed partial class CameraCaptureDialog : ContentDialog
         SystemEffectsService.AttachComboBox(CameraDeviceCombo);
         IsPrimaryButtonEnabled = false;
         Loaded += CameraCaptureDialog_Loaded;
+        Opened += (_, _) => CameraDeviceCombo.Focus(FocusState.Programmatic);
         Closed += (_, _) => _ = StopCameraAsync(closing: true);
     }
 

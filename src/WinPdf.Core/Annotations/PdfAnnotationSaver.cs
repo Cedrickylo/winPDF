@@ -25,6 +25,273 @@ public static class PdfAnnotationSaver
         GlobalFontSettings.UseWindowsFontsUnderWindows = true;
     }
 
+    /// <summary>
+    /// Detects whether a PDF contains existing digital signatures (AcroForm <c>/Sig</c> fields or <c>/ByteRange</c> entries).
+    /// </summary>
+    public static bool HasDigitalSignatures(string filePath, string? password = null) =>
+        InspectCompliance(filePath, password).HasDigitalSignatures;
+
+    /// <summary>
+    /// Inspects a PDF for digital signatures, Tagged PDF/UA (<c>/StructTreeRoot</c>),
+    /// PDF/A XMP conformance metadata (<c>pdfaid:part</c>/<c>pdfaid:conformance</c>), and PDF version.
+    /// </summary>
+    public static PdfDocumentComplianceInfo InspectCompliance(string filePath, string? password = null)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+            return new PdfDocumentComplianceInfo(0, false, false, null);
+
+        var fileVersion = TryReadHeaderVersion(filePath);
+        var hasSignatures = false;
+        var isTagged = false;
+        string? pdfAConformance = null;
+
+        try
+        {
+            using var doc = string.IsNullOrEmpty(password)
+                ? PdfReader.Open(filePath, PdfDocumentOpenMode.Import)
+                : PdfReader.Open(filePath, password, PdfDocumentOpenMode.Import);
+
+            if (fileVersion == 0 && doc.Version > 0)
+                fileVersion = doc.Version;
+
+            var catalog = doc.Internals.Catalog;
+            if (catalog.Elements.ContainsKey("/StructTreeRoot"))
+                isTagged = true;
+
+            // Inspect XMP metadata stream for PDF/A conformance
+            var metaDict = PdfEditableAnnotationService.ResolveDict(catalog.Elements["/Metadata"]);
+            if (metaDict?.Stream is { } metaStream)
+            {
+                byte[]? xmpBytes = null;
+                try { xmpBytes = metaStream.UnfilteredValue; } catch { }
+                xmpBytes ??= metaStream.Value;
+                if (xmpBytes is { Length: > 0 })
+                {
+                    var xmpText = Encoding.UTF8.GetString(xmpBytes);
+                    pdfAConformance = ParsePdfAConformanceFromXmp(xmpText);
+                }
+            }
+
+            // Inspect AcroForm fields recursively for /Sig fields or /ByteRange
+            var acroForm = PdfEditableAnnotationService.ResolveDict(catalog.Elements["/AcroForm"]);
+            if (acroForm is not null)
+            {
+                var fields = PdfEditableAnnotationService.ResolveArray(acroForm.Elements["/Fields"]);
+                if (fields is not null)
+                {
+                    var visited = new HashSet<PdfObject>();
+                    if (ContainsSignatureField(fields, visited))
+                        hasSignatures = true;
+                }
+            }
+
+            // Also inspect page widget annotations in case a signature widget is detached from /AcroForm /Fields
+            if (!hasSignatures)
+            {
+                for (var p = 0; p < doc.PageCount && !hasSignatures; p++)
+                {
+                    var annots = PdfEditableAnnotationService.ResolveArray(doc.Pages[p].Elements["/Annots"]);
+                    if (annots is null) continue;
+                    foreach (var el in annots.Elements)
+                    {
+                        var dict = PdfEditableAnnotationService.ResolveDict(el);
+                        if (dict is not null && IsSignatureDictionary(dict))
+                        {
+                            hasSignatures = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Fall through to raw structural marker scan for PDFs PdfSharp cannot open in Import mode (e.g. PDF 2.0 / custom streams)
+        }
+
+        // Raw structural scan catches incremental signature updates and PDFs PdfSharp couldn't parse
+        if (!hasSignatures || !isTagged || pdfAConformance is null)
+        {
+            ScanRawComplianceMarkers(filePath, ref hasSignatures, ref isTagged, ref pdfAConformance);
+        }
+
+        return new PdfDocumentComplianceInfo(fileVersion, hasSignatures, isTagged, pdfAConformance);
+    }
+
+    private static int TryReadHeaderVersion(string filePath)
+    {
+        try
+        {
+            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            Span<byte> buf = stackalloc byte[1024];
+            var read = fs.Read(buf);
+            var idx = buf[..read].IndexOf("%PDF-"u8);
+            if (idx >= 0 && idx + 8 <= read)
+            {
+                var major = buf[idx + 5] - (byte)'0';
+                var dot = buf[idx + 6];
+                var minor = buf[idx + 7] - (byte)'0';
+                if (dot == (byte)'.' && major is >= 1 and <= 9 && minor is >= 0 and <= 9)
+                    return major * 10 + minor;
+            }
+        }
+        catch
+        {
+        }
+        return 0;
+    }
+
+    private static bool ContainsSignatureField(PdfArray fields, HashSet<PdfObject> visited)
+    {
+        foreach (var item in fields.Elements)
+        {
+            var dict = PdfEditableAnnotationService.ResolveDict(item);
+            if (dict is null || !visited.Add(dict)) continue;
+
+            if (IsSignatureDictionary(dict))
+                return true;
+
+            var kids = PdfEditableAnnotationService.ResolveArray(dict.Elements["/Kids"]);
+            if (kids is not null && ContainsSignatureField(kids, visited))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsSignatureDictionary(PdfDictionary dict)
+    {
+        if (string.Equals(dict.Elements.GetName("/FT"), "/Sig", StringComparison.Ordinal))
+            return true;
+        if (string.Equals(dict.Elements.GetName("/Type"), "/Sig", StringComparison.Ordinal))
+            return true;
+        if (dict.Elements.ContainsKey("/ByteRange"))
+            return true;
+
+        var vDict = PdfEditableAnnotationService.ResolveDict(dict.Elements["/V"]);
+        if (vDict is not null &&
+            (vDict.Elements.ContainsKey("/ByteRange") ||
+             string.Equals(vDict.Elements.GetName("/Type"), "/Sig", StringComparison.Ordinal)))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    internal static string? ParsePdfAConformanceFromXmp(string xmp)
+    {
+        if (string.IsNullOrWhiteSpace(xmp)) return null;
+        var part = ExtractXmlTagOrAttribute(xmp, "pdfaid:part");
+        if (string.IsNullOrWhiteSpace(part)) return null;
+        var conf = ExtractXmlTagOrAttribute(xmp, "pdfaid:conformance");
+        return string.IsNullOrWhiteSpace(conf)
+            ? $"PDF/A-{part.Trim()}"
+            : $"PDF/A-{part.Trim()}{conf.Trim().ToLowerInvariant()}";
+    }
+
+    private static string? ExtractXmlTagOrAttribute(string xml, string name)
+    {
+        // Element form: <pdfaid:part>2</pdfaid:part>
+        var openTag = "<" + name + ">";
+        var idx = xml.IndexOf(openTag, StringComparison.OrdinalIgnoreCase);
+        if (idx >= 0)
+        {
+            var start = idx + openTag.Length;
+            var end = xml.IndexOf('<', start);
+            if (end > start && end - start <= 16)
+                return xml[start..end].Trim();
+        }
+
+        // Attribute form: pdfaid:part="2" or pdfaid:part='2'
+        var attrPrefix = name + "=";
+        idx = xml.IndexOf(attrPrefix, StringComparison.OrdinalIgnoreCase);
+        if (idx >= 0)
+        {
+            var qStart = idx + attrPrefix.Length;
+            if (qStart < xml.Length && (xml[qStart] == '"' || xml[qStart] == '\''))
+            {
+                var quote = xml[qStart];
+                var qEnd = xml.IndexOf(quote, qStart + 1);
+                if (qEnd > qStart + 1 && qEnd - qStart <= 16)
+                    return xml[(qStart + 1)..qEnd].Trim();
+            }
+        }
+
+        return null;
+    }
+
+    private static void ScanRawComplianceMarkers(
+        string filePath,
+        ref bool hasSignatures,
+        ref bool isTagged,
+        ref string? pdfAConformance)
+    {
+        try
+        {
+            const int chunkSize = 256 * 1024;
+            const int overlap = 256;
+            const long maxScanBytes = 32L * 1024 * 1024;
+
+            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var buffer = new byte[chunkSize + overlap];
+            var carry = 0;
+            long totalScanned = 0;
+            var sawByteRange = false;
+            var sawSigMarker = false;
+
+            while (totalScanned < maxScanBytes)
+            {
+                var read = fs.Read(buffer, carry, chunkSize);
+                if (read <= 0) break;
+                totalScanned += read;
+                var len = carry + read;
+                var text = Encoding.Latin1.GetString(buffer, 0, len);
+
+                if (!hasSignatures)
+                {
+                    if (!sawByteRange && text.Contains("/ByteRange", StringComparison.Ordinal))
+                        sawByteRange = true;
+                    if (!sawSigMarker &&
+                        (text.Contains("/FT/Sig", StringComparison.Ordinal) ||
+                         text.Contains("/FT /Sig", StringComparison.Ordinal) ||
+                         text.Contains("/Type/Sig", StringComparison.Ordinal) ||
+                         text.Contains("/Type /Sig", StringComparison.Ordinal) ||
+                         text.Contains("/adbe.pkcs7", StringComparison.OrdinalIgnoreCase) ||
+                         text.Contains("/ETSI.CAdES", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        sawSigMarker = true;
+                    }
+                    if (sawByteRange || sawSigMarker)
+                    {
+                        if (sawByteRange && sawSigMarker)
+                            hasSignatures = true;
+                    }
+                }
+
+                if (!isTagged && text.Contains("/StructTreeRoot", StringComparison.Ordinal))
+                    isTagged = true;
+
+                if (pdfAConformance is null && text.Contains("pdfaid:part", StringComparison.OrdinalIgnoreCase))
+                    pdfAConformance = ParsePdfAConformanceFromXmp(text);
+
+                if (hasSignatures && isTagged && pdfAConformance is not null)
+                    break;
+
+                carry = Math.Min(overlap, len);
+                Buffer.BlockCopy(buffer, len - carry, buffer, 0, carry);
+            }
+
+            if (!hasSignatures && (sawByteRange || sawSigMarker))
+            {
+                // /ByteRange alone or /FT /Sig alone still strongly indicates a signature dictionary
+                hasSignatures = sawByteRange || sawSigMarker;
+            }
+        }
+        catch
+        {
+        }
+    }
+
     public static Task SaveAsync(
         string sourceFilePath,
         string destinationFilePath,
@@ -94,10 +361,48 @@ public static class PdfAnnotationSaver
                             var annotsArr = PdfEditableAnnotationService.ResolveArray(page.Elements["/Annots"]);
                             if (annotsArr is not null)
                             {
+                                var removedParents = new HashSet<PdfDictionary>();
+                                var linkedPopups = new HashSet<PdfDictionary>();
+                                foreach (var idx in indices)
+                                {
+                                    if (idx >= 0 && idx < annotsArr.Elements.Count)
+                                    {
+                                        var removedDict = PdfEditableAnnotationService.ResolveDict(annotsArr.Elements[idx]);
+                                        if (removedDict is not null)
+                                        {
+                                            removedParents.Add(removedDict);
+                                            var popupDict = PdfEditableAnnotationService.ResolveDict(removedDict.Elements["/Popup"]);
+                                            if (popupDict is not null)
+                                                linkedPopups.Add(popupDict);
+                                        }
+                                    }
+                                }
+
                                 foreach (var idx in indices.OrderByDescending(i => i))
                                 {
                                     if (idx >= 0 && idx < annotsArr.Elements.Count)
                                         annotsArr.Elements.RemoveAt(idx);
+                                }
+
+                                // Also prune linked /Popup helper annotations belonging to removed parent annotations
+                                if (removedParents.Count > 0 || linkedPopups.Count > 0)
+                                {
+                                    for (var i = annotsArr.Elements.Count - 1; i >= 0; i--)
+                                    {
+                                        var candidate = PdfEditableAnnotationService.ResolveDict(annotsArr.Elements[i]);
+                                        if (candidate is null) continue;
+                                        if (linkedPopups.Contains(candidate))
+                                        {
+                                            annotsArr.Elements.RemoveAt(i);
+                                            continue;
+                                        }
+                                        if (string.Equals(candidate.Elements.GetName("/Subtype"), "/Popup", StringComparison.Ordinal))
+                                        {
+                                            var parent = PdfEditableAnnotationService.ResolveDict(candidate.Elements["/Parent"]);
+                                            if (parent is not null && removedParents.Contains(parent))
+                                                annotsArr.Elements.RemoveAt(i);
+                                        }
+                                    }
                                 }
                             }
                             RemoveTaggedEditableTextStreams(page);
@@ -457,28 +762,20 @@ public static class PdfAnnotationSaver
         var visW = transform.VisualWidth;
         var visH = transform.VisualHeight;
 
-        // Compute padded visual bounds so strokes, arrowheads, and text boxes never clip inside /BBox
+        // Compute padded visual bounds so strokes, arrowheads, and rotated text boxes never clip inside /BBox
         var padPt = item.Kind switch
         {
             AnnotationToolKind.Arrow => Math.Max(14.0, item.StrokeWidth * 4.5),
             AnnotationToolKind.Ink or AnnotationToolKind.Signature or AnnotationToolKind.Line or AnnotationToolKind.Rectangle or AnnotationToolKind.Ellipse => Math.Max(4.0, item.StrokeWidth * 1.5),
+            AnnotationToolKind.TextBox or AnnotationToolKind.AddText => Math.Max(4.0, item.StrokeWidth * 1.5),
             _ => 2.0
         };
 
-        var vx = item.Bounds.X * visW;
-        var vy = item.Bounds.Y * visH;
-        var vw = item.Kind switch
-        {
-            AnnotationToolKind.TextBox => Math.Max(96.0, item.Bounds.Width * visW),
-            AnnotationToolKind.AddText => Math.Max(90.0, item.Bounds.Width * visW),
-            _ => Math.Max(4.0, item.Bounds.Width * visW)
-        };
-        var vh = item.Kind switch
-        {
-            AnnotationToolKind.TextBox => Math.Max(28.0, item.Bounds.Height * visH),
-            AnnotationToolKind.AddText => Math.Max(24.0, item.Bounds.Height * visH),
-            _ => Math.Max(4.0, item.Bounds.Height * visH)
-        };
+        var baseRect = ComputeVisualAnnotationRect(visW, visH, item);
+        var vx = baseRect.X;
+        var vy = baseRect.Y;
+        var vw = baseRect.Width;
+        var vh = baseRect.Height;
 
         if (item.Kind is AnnotationToolKind.Line or AnnotationToolKind.Arrow or AnnotationToolKind.Ink or AnnotationToolKind.Signature &&
             item.Strokes.Count > 0)
@@ -755,7 +1052,16 @@ public static class PdfAnnotationSaver
         uint colorArgb,
         AnnotationItem? sourceItem)
     {
-        var pdfRect = transform.VisualNormalizedRectToPdfRectangle(normRect, minVisualWidthPt: 20.0, minVisualHeightPt: 20.0);
+        // PDF 1.7 §12.5.3 / §12.5.6.4: Print (4) | NoZoom (8) | NoRotate (16) = 28
+        // Keeps both the sticky-note icon and its popup upright on /Rotate 90/180/270 landscape pages.
+        // With NoRotate set, PDF viewers anchor (rect.Left, rect.Top) at the visual top-left point and
+        // extend rightward/downward in upright visual space.
+        const int StickyNoteFlags = 4 | 8 | 16;
+        const double noteSizePt = 20.0;
+        var (noteAnchorX, noteAnchorY) = transform.VisualNormalizedToPdfUserSpace(normRect.X, normRect.Y);
+        var pdfRect = new PdfRectangle(
+            new XPoint(noteAnchorX, noteAnchorY - noteSizePt),
+            new XPoint(noteAnchorX + noteSizePt, noteAnchorY));
 
         var note = new PdfTextAnnotation
         {
@@ -765,12 +1071,41 @@ public static class PdfAnnotationSaver
             Color = ToXColor(colorArgb, 1.0),
             Rectangle = pdfRect
         };
+        note.Elements["/F"] = new PdfInteger(StickyNoteFlags);
         if (sourceItem is not null)
         {
             note.Elements[PdfEditableAnnotationService.WinPdfMetaKey] =
                 new PdfString(PdfEditableAnnotationService.SerializeMeta(sourceItem), PdfStringEncoding.Unicode);
         }
         page.Annotations.Add(note);
+
+        // Explicitly link an upright /Popup annotation with NoRotate | NoZoom so Chromium/Edge/Acrobat
+        // never render the comment popup text rotated 90° on landscape (/Rotate 90/270) pages
+        if (note.Reference is not null)
+        {
+            const double popupW = 180.0;
+            const double popupH = 84.0;
+            var visW = Math.Max(1.0, transform.VisualWidth);
+            var visH = Math.Max(1.0, transform.VisualHeight);
+            var iconX = normRect.X * visW;
+            var iconY = normRect.Y * visH;
+            var popupVisX = iconX + 24.0 + popupW <= visW ? iconX + 24.0 : Math.Max(8.0, iconX - popupW - 6.0);
+            var popupVisY = iconY + popupH <= visH ? iconY : Math.Max(8.0, visH - popupH - 8.0);
+            var (anchorX, anchorY) = transform.VisualNormalizedToPdfUserSpace(popupVisX / visW, popupVisY / visH);
+
+            var popup = new PdfDictionary(doc);
+            popup.Elements["/Type"] = new PdfName("/Annot");
+            popup.Elements["/Subtype"] = new PdfName("/Popup");
+            popup.Elements["/Rect"] = new PdfRectangle(
+                new XPoint(anchorX, anchorY - popupH),
+                new XPoint(anchorX + popupW, anchorY));
+            popup.Elements["/F"] = new PdfInteger(StickyNoteFlags);
+            popup.Elements["/Open"] = new PdfBoolean(false);
+            popup.Elements["/Parent"] = note.Reference;
+            AddAnnotationToPage(doc, page, popup);
+            if (popup.Reference is not null)
+                note.Elements["/Popup"] = popup.Reference;
+        }
     }
 
     private static void DrawFlattenedNoteBadge(
@@ -865,14 +1200,32 @@ public static class PdfAnnotationSaver
         AddAnnotationToPage(doc, page, annot);
     }
 
+    private static XRect ComputeVisualAnnotationRect(double pageW, double pageH, AnnotationItem item)
+    {
+        var minW = item.Kind switch
+        {
+            AnnotationToolKind.TextBox => 16.0,
+            AnnotationToolKind.AddText => 12.0,
+            _ => 4.0
+        };
+        var minH = item.Kind switch
+        {
+            AnnotationToolKind.TextBox => 14.0,
+            AnnotationToolKind.AddText => 12.0,
+            _ => 4.0
+        };
+
+        return new XRect(
+            item.Bounds.X * pageW,
+            item.Bounds.Y * pageH,
+            Math.Max(minW, item.Bounds.Width * pageW),
+            Math.Max(minH, item.Bounds.Height * pageH));
+    }
+
     private static void DrawAnnotationVector(XGraphics gfx, double pageW, double pageH, AnnotationItem item)
     {
         var color = ToXColor(item.ColorArgb, item.Opacity);
-        var rect = new XRect(
-            item.Bounds.X * pageW,
-            item.Bounds.Y * pageH,
-            Math.Max(2, item.Bounds.Width * pageW),
-            Math.Max(2, item.Bounds.Height * pageH));
+        var rect = ComputeVisualAnnotationRect(pageW, pageH, item);
 
         XGraphicsState? rotState = null;
         if (Math.Abs(item.RotationDegrees) > 0.05 && AnnotationRotationMath.IsRotatableKind(item.Kind))
@@ -1018,20 +1371,22 @@ public static class PdfAnnotationSaver
             case AnnotationToolKind.TextBox:
             {
                 if (string.IsNullOrWhiteSpace(item.Text)) break;
-                var drawRect = new XRect(rect.X, rect.Y, Math.Max(96, rect.Width), Math.Max(28, rect.Height));
+                var drawRect = rect;
                 var bgFill = XColor.FromArgb((int)Math.Clamp(item.Opacity * 230, 60, 240), 255, 253, 240);
                 gfx.DrawRoundedRectangle(new XPen(color, 1.0), new XSolidBrush(bgFill), drawRect, new XSize(3, 3));
-                var font = new XFont("Arial", Math.Clamp(item.FontSize, 8, 48), XFontStyleEx.Regular);
+                var font = new XFont("Arial", Math.Clamp(item.FontSize, 8, 64), XFontStyleEx.Regular);
+                var padX = Math.Min(4.5, drawRect.Width * 0.12);
+                var padY = Math.Min(3.0, drawRect.Height * 0.14);
                 var tf = new XTextFormatter(gfx);
                 tf.DrawString(item.Text, font, new XSolidBrush(color),
-                    new XRect(drawRect.X + 5, drawRect.Y + 4, Math.Max(20, drawRect.Width - 10), Math.Max(16, drawRect.Height - 8)));
+                    new XRect(drawRect.X + padX, drawRect.Y + padY, Math.Max(8, drawRect.Width - padX * 2.0), Math.Max(8, drawRect.Height - padY * 2.0)));
                 break;
             }
 
             case AnnotationToolKind.AddText:
             {
                 if (string.IsNullOrWhiteSpace(item.Text)) break;
-                var drawRect = new XRect(rect.X, rect.Y, Math.Max(90, rect.Width), Math.Max(24, rect.Height));
+                var drawRect = rect;
                 if (item.BackgroundCoverArgb is uint bgArgb)
                 {
                     gfx.DrawRectangle(new XSolidBrush(ToXColor(bgArgb, 1.0)), drawRect);

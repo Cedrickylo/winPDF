@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Windows.Storage.Pickers;
@@ -149,6 +150,11 @@ public sealed partial class DocumentTabView
     private async void OrganizePagesGrid_ReorderRequested(IReadOnlyList<int> newOrder)
     {
         if (_vm is null) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanAssemble, "Reordering pages is restricted by this PDF's security settings."))
+        {
+            OrganizePagesGrid.RefreshCards();
+            return;
+        }
         try
         {
             await _vm.ApplyDocumentTransformAsync((src, dst) =>
@@ -180,6 +186,8 @@ public sealed partial class DocumentTabView
     private async Task ExecuteRotatePagesAsync(IReadOnlyList<int> pages, int degrees)
     {
         if (_vm is null || pages.Count == 0) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanAssemble, "Rotating pages is restricted by this PDF's security settings."))
+            return;
         try
         {
             var restoreSel = OrganizePagesGrid.GetSelectedPageIndices();
@@ -200,6 +208,8 @@ public sealed partial class DocumentTabView
     private async Task ShiftSelectedPagesAsync(int delta)
     {
         if (_vm is null || _vm.PageCount < 2) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanAssemble, "Reordering pages is restricted by this PDF's security settings."))
+            return;
         var selected = OrganizePagesGrid.GetSelectedPageIndices();
         if (selected.Count == 0) return;
 
@@ -243,6 +253,8 @@ public sealed partial class DocumentTabView
     private async void OrganizeReverse_Click(object sender, RoutedEventArgs e)
     {
         if (_vm is null || _vm.PageCount < 2) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanAssemble, "Reordering pages is restricted by this PDF's security settings."))
+            return;
         try
         {
             await _vm.ApplyDocumentTransformAsync((src, dst) =>
@@ -265,6 +277,8 @@ public sealed partial class DocumentTabView
     private async Task ExecuteDuplicatePagesAsync(IReadOnlyList<int> pages)
     {
         if (_vm is null || pages.Count == 0) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanAssemble, "Duplicating pages is restricted by this PDF's security settings."))
+            return;
         try
         {
             await _vm.ApplyDocumentTransformAsync((src, dst) =>
@@ -293,6 +307,8 @@ public sealed partial class DocumentTabView
     private async Task ExecuteDeletePagesAsync(IReadOnlyList<int> pages)
     {
         if (_vm is null || XamlRoot is null || pages.Count == 0) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanAssemble, "Deleting pages is restricted by this PDF's security settings."))
+            return;
         if (pages.Count >= _vm.PageCount)
         {
             await ShowInfoDialogAsync("Cannot delete all pages", "A PDF must have at least one page remaining.");
@@ -327,6 +343,8 @@ public sealed partial class DocumentTabView
     private async void OrganizePagesGrid_InsertBlankAtRequested(int insertIndex)
     {
         if (_vm is null) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanAssemble, "Inserting pages is restricted by this PDF's security settings."))
+            return;
         try
         {
             await _vm.ApplyDocumentTransformAsync((src, dst) =>
@@ -342,6 +360,8 @@ public sealed partial class DocumentTabView
     private async void OrganizeInsertBlank_Click(object sender, RoutedEventArgs e)
     {
         if (_vm is null || XamlRoot is null) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanAssemble, "Inserting pages is restricted by this PDF's security settings."))
+            return;
 
         var selected = OrganizePagesGrid.GetSelectedPageIndices();
         var defaultAfterIdx = selected.Count > 0 ? selected[^1] + 1 : _vm.PageCount;
@@ -431,6 +451,8 @@ public sealed partial class DocumentTabView
     private async void OrganizeInsertPdf_Click(object sender, RoutedEventArgs e)
     {
         if (_vm is null || XamlRoot is null) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanAssemble, "Inserting pages is restricted by this PDF's security settings."))
+            return;
         var window = App.FindWindowForContent(this);
         if (window is null) return;
 
@@ -500,6 +522,8 @@ public sealed partial class DocumentTabView
     private async void OrganizeReplacePages_Click(object sender, RoutedEventArgs e)
     {
         if (_vm is null || XamlRoot is null) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanAssemble, "Replacing pages is restricted by this PDF's security settings."))
+            return;
         var window = App.FindWindowForContent(this);
         if (window is null) return;
 
@@ -534,6 +558,8 @@ public sealed partial class DocumentTabView
     private async Task ShowExtractDialogAsync(IReadOnlyList<int> initialPages)
     {
         if (_vm is null || XamlRoot is null) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanCopyOrExtract, "Extracting pages is restricted by this PDF's security settings."))
+            return;
         var window = App.FindWindowForContent(this);
         if (window is null) return;
 
@@ -628,6 +654,8 @@ public sealed partial class DocumentTabView
     private async void OrganizeSplit_Click(object sender, RoutedEventArgs e)
     {
         if (_vm is null || XamlRoot is null) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanCopyOrExtract, "Splitting or extracting pages is restricted by this PDF's security settings."))
+            return;
         var window = App.FindWindowForContent(this);
         if (window is null) return;
 
@@ -738,6 +766,8 @@ public sealed partial class DocumentTabView
     private async void OrganizeMerge_Click(object sender, RoutedEventArgs e)
     {
         if (_vm is null || XamlRoot is null) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanAssemble, "Merging or assembling pages is restricted by this PDF's security settings."))
+            return;
         var window = App.FindWindowForContent(this);
         if (window is null) return;
 
@@ -776,16 +806,19 @@ public sealed partial class DocumentTabView
                 row.Children.Add(textBlock);
 
                 var upBtn = new Button { Width = 26, Height = 26, Padding = new Thickness(0), IsEnabled = i > 0, Content = new FontIcon { Glyph = "\uE70E", FontSize = 10 } };
+                AutomationProperties.SetName(upBtn, $"Move {entry.Label} up");
                 upBtn.Click += (_, _) => { moveUpIdx = idx; activeDlg?.Hide(); };
                 Grid.SetColumn(upBtn, 1);
                 row.Children.Add(upBtn);
 
                 var downBtn = new Button { Width = 26, Height = 26, Padding = new Thickness(0), IsEnabled = i < queue.Count - 1, Content = new FontIcon { Glyph = "\uE70D", FontSize = 10 } };
+                AutomationProperties.SetName(downBtn, $"Move {entry.Label} down");
                 downBtn.Click += (_, _) => { moveDownIdx = idx; activeDlg?.Hide(); };
                 Grid.SetColumn(downBtn, 2);
                 row.Children.Add(downBtn);
 
                 var delBtn = new Button { Width = 26, Height = 26, Padding = new Thickness(0), IsEnabled = queue.Count > 1, Content = new FontIcon { Glyph = "\uE74D", FontSize = 10 } };
+                AutomationProperties.SetName(delBtn, $"Remove {entry.Label}");
                 delBtn.Click += (_, _) => { removeIdx = idx; activeDlg?.Hide(); };
                 Grid.SetColumn(delBtn, 3);
                 row.Children.Add(delBtn);
@@ -889,6 +922,8 @@ public sealed partial class DocumentTabView
     private async void OrganizeCrop_Click(object sender, RoutedEventArgs e)
     {
         if (_vm is null || XamlRoot is null) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanModify, "Cropping pages is restricted by this PDF's security settings."))
+            return;
         var selected = OrganizePagesGrid.GetSelectedPageIndices();
 
         var unitCombo = new ComboBox { Header = "Unit", HorizontalAlignment = HorizontalAlignment.Stretch, SelectedIndex = 0 };
@@ -968,6 +1003,8 @@ public sealed partial class DocumentTabView
     private async void OrganizeResize_Click(object sender, RoutedEventArgs e)
     {
         if (_vm is null || XamlRoot is null) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanModify, "Resizing pages is restricted by this PDF's security settings."))
+            return;
         var selected = OrganizePagesGrid.GetSelectedPageIndices();
 
         var sizeCombo = new ComboBox { Header = "Target paper size", HorizontalAlignment = HorizontalAlignment.Stretch, SelectedIndex = 0 };
@@ -1039,6 +1076,8 @@ public sealed partial class DocumentTabView
     private async void OrganizeCompress_Click(object sender, RoutedEventArgs e)
     {
         if (_vm is null || XamlRoot is null) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanModify, "Compressing or modifying this PDF is restricted by the document's security settings."))
+            return;
         var window = App.FindWindowForContent(this);
         if (window is null) return;
 

@@ -255,6 +255,8 @@ public sealed class SharedPdfWorkerHost : IDisposable
                         throw new PdfPasswordRequiredException(filePath);
                     if (resp.ErrorType == "FileNotFoundException")
                         throw new FileNotFoundException(resp.ErrorMessage ?? "PDF file not found.", filePath);
+                    if (resp.ErrorType == "InvalidDataException")
+                        throw new InvalidDataException(resp.ErrorMessage ?? "Invalid or corrupted PDF file.");
                     throw new InvalidOperationException(resp.ErrorMessage ?? "Worker failed to open PDF.");
                 }
 

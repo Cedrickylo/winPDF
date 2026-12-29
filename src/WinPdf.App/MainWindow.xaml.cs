@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -16,6 +17,7 @@ using WinPdf.App.Controls;
 using WinPdf.App.Services;
 using WinPdf.App.ViewModels;
 using WinPdf.App.Views;
+using WinPdf.Core.Annotations;
 using WinPdf.Core.Models;
 using WinPdf.Core.Rendering;
 using WinPdf.Core.Services;
@@ -918,11 +920,24 @@ public sealed partial class MainWindow : Window
 
         string? password = null;
         var incorrectAttempt = false;
+        var isCloudPlaceholder = PdfiumDocumentSession.IsCloudOnlyPlaceholder(filePath);
         while (true)
         {
             try
             {
-                var session = await PdfDocumentSessionFactory.OpenAsync(filePath, password);
+                IPdfDocumentSession session;
+                if (isCloudPlaceholder)
+                {
+                    var opened = await OpenCloudPlaceholderWithProgressAsync(filePath, password);
+                    if (opened is null) return; // User cancelled cloud hydration
+                    session = opened;
+                    isCloudPlaceholder = false;
+                }
+                else
+                {
+                    session = await PdfDocumentSessionFactory.OpenAsync(filePath, password);
+                }
+
                 if (!isInternalDraft)
                 {
                     RecentFilesStore.Record(filePath, session.PageCount);
@@ -944,10 +959,85 @@ public sealed partial class MainWindow : Window
                 if (password is null) return;
                 incorrectAttempt = true;
             }
+            catch (TimeoutException ex)
+            {
+                await ShowErrorDialogAsync("Cloud file download timed out", ex.Message);
+                return;
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
             catch (Exception ex)
             {
                 await ShowErrorDialogAsync("Could not open PDF", ex.Message);
                 return;
+            }
+        }
+    }
+
+    private async Task<IPdfDocumentSession?> OpenCloudPlaceholderWithProgressAsync(string filePath, string? password)
+    {
+        var fileName = Path.GetFileName(filePath);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var userCancelled = false;
+
+        var xamlRoot = await EnsureXamlRootAsync();
+        ContentDialog? progressDialog = null;
+        Task<ContentDialogResult>? dialogTask = null;
+
+        if (xamlRoot is not null)
+        {
+            var panel = new StackPanel { Spacing = 12, MinWidth = 320 };
+            panel.Children.Add(new ProgressRing { IsActive = true, Width = 32, Height = 32, HorizontalAlignment = HorizontalAlignment.Center });
+            panel.Children.Add(new TextBlock
+            {
+                Text = $"Downloading \"{fileName}\" from cloud storage (OneDrive)...",
+                TextWrapping = TextWrapping.Wrap,
+                TextAlignment = TextAlignment.Center,
+                FontSize = 13
+            });
+
+            progressDialog = new ContentDialog
+            {
+                Title = "Opening cloud file",
+                Content = panel,
+                CloseButtonText = "Cancel",
+                XamlRoot = xamlRoot,
+                RequestedTheme = SystemEffectsService.EffectiveTheme
+            };
+            AutomationProperties.SetName(progressDialog, "Opening cloud file");
+            progressDialog.CloseButtonClick += (_, _) =>
+            {
+                userCancelled = true;
+                try { cts.Cancel(); } catch { }
+            };
+            dialogTask = progressDialog.ShowAsync().AsTask();
+        }
+
+        try
+        {
+            var session = await PdfDocumentSessionFactory.OpenAsync(filePath, password, cts.Token);
+            return session;
+        }
+        catch (OperationCanceledException) when (!userCancelled)
+        {
+            throw new TimeoutException(
+                $"Timed out waiting for \"{fileName}\" to download from cloud storage (OneDrive). Check your internet connection or OneDrive sync status and try again.");
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
+        }
+        finally
+        {
+            if (progressDialog is not null)
+            {
+                try { progressDialog.Hide(); } catch { }
+                if (dialogTask is not null)
+                {
+                    try { await dialogTask; } catch { }
+                }
             }
         }
     }
@@ -966,6 +1056,7 @@ public sealed partial class MainWindow : Window
             Content = docView,
             Tag = docVm
         };
+        AutomationProperties.SetName(tab, docVm.DisplayTitle);
 
         WireTabEvents(tab, docView, docVm);
         MainTabView.TabItems.Add(tab);
@@ -986,6 +1077,7 @@ public sealed partial class MainWindow : Window
             if (e.PropertyName == nameof(DocumentTabViewModel.Header))
             {
                 tab.Header = docVm.Header;
+                AutomationProperties.SetName(tab, docVm.DisplayTitle);
                 ToolTipService.SetToolTip(tab, docVm.IsUnsavedDraft ? $"{docVm.DisplayTitle} (Unsaved draft)" : docVm.ActiveFilePath);
                 if (ReferenceEquals(MainTabView.SelectedItem, tab))
                     Title = $"{docVm.Header} — WinPDF";
@@ -1034,14 +1126,95 @@ public sealed partial class MainWindow : Window
         ApplyFullScreenState();
     }
 
+    private void FlushActiveFormEditsForDocument(DocumentTabViewModel docVm)
+    {
+        foreach (var tab in MainTabView.TabItems.OfType<TabViewItem>())
+        {
+            if (ReferenceEquals(tab.Tag, docVm) && tab.Content is DocumentTabView docView)
+            {
+                docView.FlushActiveFormFieldEdits();
+                break;
+            }
+        }
+    }
+
     // Save / Save As / Draft Deletion
     public async Task<bool> SaveDocumentAsync(DocumentTabViewModel docVm)
     {
+        FlushActiveFormEditsForDocument(docVm);
+
+        // Enforce PDF security permissions before modifying/saving
+        if (docVm.HasBakedDocumentEdits && !docVm.Permissions.CanModify)
+        {
+            await ShowErrorDialogAsync("Save restricted", "Modifying this PDF's content is restricted by the document's security permissions.");
+            return false;
+        }
+        if (docVm.HasUnsavedChanges && !docVm.Permissions.CanModify && !docVm.Permissions.CanAnnotateOrFillForms)
+        {
+            await ShowErrorDialogAsync("Save restricted", "Saving edits or annotations is restricted by this PDF's security permissions.");
+            return false;
+        }
+
         if (docVm.IsUnsavedDraft ||
             string.IsNullOrWhiteSpace(docVm.SavedFilePath) ||
             PdfCreatorService.IsInternalDraftPath(docVm.SavedFilePath))
         {
             return await SaveDocumentAsAsync(docVm);
+        }
+
+        // Guard signed PDFs, PDF/A, PDF 2.0, and Tagged PDF/UA before overwriting in place
+        if (docVm.HasUnsavedChanges && File.Exists(docVm.SavedFilePath))
+        {
+            var compliance = await Task.Run(() => PdfAnnotationSaver.InspectCompliance(docVm.SavedFilePath, docVm.DocumentPassword));
+            if (compliance.HasDigitalSignatures)
+            {
+                var xamlRoot = await EnsureXamlRootAsync();
+                if (xamlRoot is not null)
+                {
+                    var sigDlg = new ContentDialog
+                    {
+                        Title = "This PDF is digitally signed",
+                        Content = $"Saving changes directly to \"{docVm.DisplayTitle}\" will invalidate its existing digital signature(s).\n\nChoose \"Save a Copy\" to preserve the original signed file.",
+                        PrimaryButtonText = "Save a Copy",
+                        CloseButtonText = "Cancel",
+                        DefaultButton = ContentDialogButton.Primary,
+                        XamlRoot = xamlRoot,
+                        RequestedTheme = SystemEffectsService.EffectiveTheme
+                    };
+                    var res = await DialogAccessibilityHelper.ShowWithFocusManagementAsync(sigDlg);
+                    if (res == ContentDialogResult.Primary)
+                        return await SaveDocumentAsAsync(docVm);
+                    return false;
+                }
+            }
+            else if (compliance.IsPdfA || compliance.IsTaggedPdf || compliance.IsPdf20)
+            {
+                var xamlRoot = await EnsureXamlRootAsync();
+                if (xamlRoot is not null)
+                {
+                    var standards = new List<string>();
+                    if (compliance.IsPdfA) standards.Add($"{compliance.PdfAConformance} archival conformance");
+                    if (compliance.IsPdf20) standards.Add($"PDF {compliance.VersionDisplay} features");
+                    if (compliance.IsTaggedPdf) standards.Add("Tagged PDF/UA accessibility structure");
+
+                    var stdDlg = new ContentDialog
+                    {
+                        Title = "Special PDF format detected",
+                        Content = $"\"{docVm.DisplayTitle}\" contains {string.Join(", ", standards)}. Saving changes in place may alter these properties.\n\nSave a copy to keep the original file untouched?",
+                        PrimaryButtonText = "Save a Copy",
+                        SecondaryButtonText = "Save In Place",
+                        CloseButtonText = "Cancel",
+                        DefaultButton = ContentDialogButton.Primary,
+                        XamlRoot = xamlRoot,
+                        RequestedTheme = SystemEffectsService.EffectiveTheme
+                    };
+                    var res = await DialogAccessibilityHelper.ShowWithFocusManagementAsync(stdDlg);
+                    if (res == ContentDialogResult.Primary)
+                        return await SaveDocumentAsAsync(docVm);
+                    if (res != ContentDialogResult.Secondary)
+                        return false;
+                }
+            }
         }
 
         if (!_savingDocuments.Add(docVm))
@@ -1079,6 +1252,19 @@ public sealed partial class MainWindow : Window
 
     public async Task<bool> SaveDocumentAsAsync(DocumentTabViewModel docVm)
     {
+        FlushActiveFormEditsForDocument(docVm);
+
+        if (docVm.HasBakedDocumentEdits && !docVm.Permissions.CanModify)
+        {
+            await ShowErrorDialogAsync("Save restricted", "Modifying this PDF's content is restricted by the document's security permissions.");
+            return false;
+        }
+        if (docVm.HasUnsavedChanges && !docVm.Permissions.CanModify && !docVm.Permissions.CanAnnotateOrFillForms)
+        {
+            await ShowErrorDialogAsync("Save restricted", "Saving edits or annotations is restricted by this PDF's security permissions.");
+            return false;
+        }
+
         if (!_savingDocuments.Add(docVm))
             return false;
 
@@ -1113,6 +1299,14 @@ public sealed partial class MainWindow : Window
 
     public async Task<bool> FlattenDocumentAsAsync(DocumentTabViewModel docVm)
     {
+        FlushActiveFormEditsForDocument(docVm);
+
+        if (!docVm.Permissions.CanModify)
+        {
+            await ShowErrorDialogAsync("Flatten restricted", "Modifying or flattening this PDF is restricted by the document's security permissions.");
+            return false;
+        }
+
         var baseName = Path.GetFileNameWithoutExtension(docVm.DisplayTitle);
         var picker = new FileSavePicker
         {
@@ -1595,6 +1789,25 @@ public sealed partial class MainWindow : Window
         e.Handled = true;
     }
 
+    private static bool IsTextInputFocused(XamlRoot? xamlRoot)
+    {
+        if (xamlRoot is null) return false;
+        var focused = FocusManager.GetFocusedElement(xamlRoot);
+        if (focused is TextBox or PasswordBox or RichEditBox or AutoSuggestBox or NumberBox or ComboBox)
+            return true;
+        if (focused is DependencyObject dep)
+        {
+            var cur = dep;
+            while (cur is not null)
+            {
+                if (cur is TextBox or PasswordBox or RichEditBox or AutoSuggestBox or NumberBox or ComboBox)
+                    return true;
+                cur = VisualTreeHelper.GetParent(cur);
+            }
+        }
+        return false;
+    }
+
     private void RootLayout_KeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (_isSlideshowActive) return;
@@ -1613,8 +1826,10 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        var textInputFocused = IsTextInputFocused(RootLayout.XamlRoot);
+
         if (e.Key == VirtualKey.Delete &&
-            FocusManager.GetFocusedElement(RootLayout.XamlRoot) is not TextBox and not PasswordBox &&
+            !textInputFocused &&
             !_isHomeSelected && !_isSettingsOpen &&
             (MainTabView.SelectedItem as TabViewItem)?.Content is DocumentTabView delDoc &&
             delDoc.TryDeleteSelectedAnnotation())
@@ -1648,11 +1863,37 @@ public sealed partial class MainWindow : Window
 
         var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
             .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
-        if (!ctrl) return;
 
         var activeTab = MainTabView.SelectedItem as TabViewItem;
         var activeDocView = !_isHomeSelected && !_isSettingsOpen ? activeTab?.Content as DocumentTabView : null;
         var activeDocVm = !_isHomeSelected && !_isSettingsOpen ? activeTab?.Tag as DocumentTabViewModel : null;
+
+        if (!ctrl)
+        {
+            if (!textInputFocused && activeDocView is not null)
+            {
+                switch (e.Key)
+                {
+                    case VirtualKey.Home:
+                        activeDocView.NavigateFirstPage();
+                        e.Handled = true;
+                        return;
+                    case VirtualKey.End:
+                        activeDocView.NavigateLastPage();
+                        e.Handled = true;
+                        return;
+                    case VirtualKey.PageUp:
+                        activeDocView.NavigatePageUp();
+                        e.Handled = true;
+                        return;
+                    case VirtualKey.PageDown:
+                        activeDocView.NavigatePageDown();
+                        e.Handled = true;
+                        return;
+                }
+            }
+            return;
+        }
 
         switch (e.Key)
         {
@@ -1727,6 +1968,13 @@ public sealed partial class MainWindow : Window
             case VirtualKey.F:
                 activeDocView?.OpenAndFocusSearch();
                 e.Handled = true;
+                break;
+            case VirtualKey.G:
+                if (activeDocView is not null)
+                {
+                    activeDocView.FocusPageNumberBox();
+                    e.Handled = true;
+                }
                 break;
             case (VirtualKey)187:
             case VirtualKey.Add:
@@ -1882,13 +2130,14 @@ public sealed partial class MainWindow : Window
             }
         };
 
-        dialog.Opened += (_, _) => box.Focus(FocusState.Programmatic);
+        AutomationProperties.SetName(box, "Document password");
+        AutomationProperties.SetName(dialog, "Password required");
 
         await _dialogSemaphore.WaitAsync();
         ContentDialogResult result;
         try
         {
-            result = await dialog.ShowAsync();
+            result = await DialogAccessibilityHelper.ShowWithFocusManagementAsync(dialog, box);
         }
         finally
         {

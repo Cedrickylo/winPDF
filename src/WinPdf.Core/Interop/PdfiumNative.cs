@@ -13,6 +13,9 @@ public static partial class PdfiumNative
 
     public static readonly Lock SyncRoot = new();
     private static bool _initialized;
+    private static readonly List<string> _extraFontDirectories = [];
+    private static IntPtr _nativeFontPathArray;
+    private static readonly List<IntPtr> _nativeFontPathStrings = [];
 
     // Render flags
     public const int FPDF_ANNOT = 0x01;
@@ -73,14 +76,106 @@ public static partial class PdfiumNative
         return IntPtr.Zero;
     }
 
-    public static void EnsureInitialized()
+    /// <summary>
+    /// Registers additional font directories to pass to PDFium via <c>FPDF_InitLibraryWithConfig</c>
+    /// before initialization (in addition to Windows system and per-user font directories).
+    /// </summary>
+    public static void ConfigureFontDirectories(IEnumerable<string>? directories)
+    {
+        lock (SyncRoot)
+        {
+            _extraFontDirectories.Clear();
+            if (directories is null) return;
+            foreach (var dir in directories)
+            {
+                if (!string.IsNullOrWhiteSpace(dir))
+                    _extraFontDirectories.Add(dir.Trim());
+            }
+        }
+    }
+
+    public static IReadOnlyList<string> GetEffectiveFontDirectories()
+    {
+        var dirs = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void TryAdd(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return;
+            try
+            {
+                if (Directory.Exists(path) && seen.Add(path))
+                    dirs.Add(path);
+            }
+            catch
+            {
+            }
+        }
+
+        lock (SyncRoot)
+        {
+            foreach (var extra in _extraFontDirectories)
+                TryAdd(extra);
+        }
+
+        TryAdd(Environment.GetFolderPath(Environment.SpecialFolder.Fonts));
+        TryAdd(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Windows", "Fonts"));
+        return dirs;
+    }
+
+    public static string DescribeError(uint errorCode) => errorCode switch
+    {
+        FPDF_ERR_SUCCESS => "No error",
+        FPDF_ERR_FILE => "The file could not be found or read from disk.",
+        FPDF_ERR_FORMAT => "The file is corrupted, truncated, or not in a supported PDF format.",
+        FPDF_ERR_PASSWORD => "A password is required or the supplied password is incorrect.",
+        FPDF_ERR_SECURITY => "The document uses an unsupported encryption or security handler.",
+        FPDF_ERR_PAGE => "A page in the document could not be decoded or is damaged.",
+        _ => $"PDF engine decode failure (code {errorCode})."
+    };
+
+    public static unsafe void EnsureInitialized()
     {
         lock (SyncRoot)
         {
             if (_initialized) return;
-            FPDF_InitLibrary();
+
+            var fontDirs = GetEffectiveFontDirectories();
+            IntPtr fontArrayPtr = IntPtr.Zero;
+            if (fontDirs.Count > 0)
+            {
+                // Allocate a persistent null-terminated char** array of UTF-8 font directory paths.
+                // PDFium retains this pointer until FPDF_DestroyLibrary().
+                fontArrayPtr = Marshal.AllocCoTaskMem((fontDirs.Count + 1) * IntPtr.Size);
+                for (var i = 0; i < fontDirs.Count; i++)
+                {
+                    var strPtr = Marshal.StringToCoTaskMemUTF8(fontDirs[i]);
+                    _nativeFontPathStrings.Add(strPtr);
+                    Marshal.WriteIntPtr(fontArrayPtr, i * IntPtr.Size, strPtr);
+                }
+                Marshal.WriteIntPtr(fontArrayPtr, fontDirs.Count * IntPtr.Size, IntPtr.Zero);
+                _nativeFontPathArray = fontArrayPtr;
+            }
+
+            var config = new FPDF_LIBRARY_CONFIG
+            {
+                Version = 2,
+                UserFontPaths = fontArrayPtr,
+                Isolate = IntPtr.Zero,
+                V8EmbedderSlot = 0
+            };
+            FPDF_InitLibraryWithConfig(&config);
             _initialized = true;
         }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct FPDF_LIBRARY_CONFIG
+    {
+        public int Version;
+        public IntPtr UserFontPaths;
+        public IntPtr Isolate;
+        public uint V8EmbedderSlot;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -106,6 +201,10 @@ public static partial class PdfiumNative
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe partial void FPDF_InitLibraryWithConfig(FPDF_LIBRARY_CONFIG* config);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     public static partial void FPDF_DestroyLibrary();
 
     // Document lifecycle
@@ -124,6 +223,14 @@ public static partial class PdfiumNative
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     public static partial uint FPDF_GetLastError();
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial uint FPDF_GetDocPermissions(IntPtr document);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int FPDF_GetFileVersion(IntPtr document, out int fileVersion);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
@@ -284,6 +391,10 @@ public static partial class PdfiumNative
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     public static partial IntPtr FPDFBookmark_GetDest(IntPtr document, IntPtr bookmark);
+
+    [LibraryImport(LibraryName)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial IntPtr FPDFBookmark_GetAction(IntPtr bookmark);
 
     [LibraryImport(LibraryName)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

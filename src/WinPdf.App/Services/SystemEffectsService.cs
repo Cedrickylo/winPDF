@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Microsoft.UI;
 using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Xaml;
@@ -19,10 +20,25 @@ namespace WinPdf.App.Services;
 public static class SystemEffectsService
 {
     private static readonly UISettings _uiSettings = new();
+    private static readonly AccessibilitySettings _accessibilitySettings = new();
     private static readonly ConditionalWeakTable<MenuFlyout, MenuFlyoutBackdropWatcher> _menuWatchers = new();
     private static readonly ConditionalWeakTable<CommandBarFlyout, CommandBarFlyoutBackdropWatcher> _commandBarWatchers = new();
     private static readonly ConditionalWeakTable<ComboBox, ComboBoxBackdropHook> _comboHooks = new();
     private static bool _initialized;
+
+    private const uint SPI_GETHIGHCONTRAST = 0x0042;
+    private const uint HCF_HIGHCONTRASTON = 0x00000001;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct HIGHCONTRASTW
+    {
+        public uint cbSize;
+        public uint dwFlags;
+        public IntPtr lpszDefaultScheme;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SystemParametersInfoW(uint uiAction, uint uiParam, ref HIGHCONTRASTW pvParam, uint fWinIni);
 
     public static event Action? PreferencesChanged;
 
@@ -31,21 +47,56 @@ public static class SystemEffectsService
         if (_initialized) return;
         _initialized = true;
 
+        // UISettings.ColorValuesChanged also fires on Windows High Contrast transitions in unpackaged WinUI 3 apps.
         _uiSettings.ColorValuesChanged += (_, _) => RaiseChanged();
         _uiSettings.AdvancedEffectsEnabledChanged += (_, _) => RaiseChanged();
         _uiSettings.AnimationsEnabledChanged += (_, _) => RaiseChanged();
+        try
+        {
+            // AccessibilitySettings.HighContrastChanged requires a CoreWindow and throws 0x80070490 in unpackaged WinUI 3 desktop apps.
+            _accessibilitySettings.HighContrastChanged += (_, _) => RaiseChanged();
+        }
+        catch
+        {
+        }
         AppSettingsStore.SettingsChanged += RaiseChanged;
     }
 
     private static void RaiseChanged() => PreferencesChanged?.Invoke();
 
-    public static bool SystemTransparencyEnabled => _uiSettings.AdvancedEffectsEnabled;
+    public static bool IsHighContrast
+    {
+        get
+        {
+            try
+            {
+                return _accessibilitySettings.HighContrast;
+            }
+            catch
+            {
+                try
+                {
+                    var hc = new HIGHCONTRASTW { cbSize = (uint)Marshal.SizeOf<HIGHCONTRASTW>() };
+                    return SystemParametersInfoW(SPI_GETHIGHCONTRAST, hc.cbSize, ref hc, 0) &&
+                           (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    public static bool SystemTransparencyEnabled => _uiSettings.AdvancedEffectsEnabled && !IsHighContrast;
     public static bool SystemAnimationsEnabled => _uiSettings.AnimationsEnabled;
 
     public static ElementTheme EffectiveTheme
     {
         get
         {
+            if (IsHighContrast)
+                return ElementTheme.Default;
+
             return AppSettingsStore.Current.AppTheme switch
             {
                 AppThemePreference.Light => ElementTheme.Light,
@@ -63,6 +114,7 @@ public static class SystemEffectsService
     };
 
     public static bool EffectiveTransparencyEnabled =>
+        !IsHighContrast &&
         _uiSettings.AdvancedEffectsEnabled &&
         AppSettingsStore.Current.Backdrop != WindowBackdropPreference.None;
 
@@ -165,6 +217,14 @@ public static class SystemEffectsService
     {
         try
         {
+            if (IsHighContrast)
+            {
+                surface.RequestedTheme = ElementTheme.Default;
+                surface.ClearValue(Border.BackgroundProperty);
+                surface.ClearValue(Border.BorderBrushProperty);
+                return;
+            }
+
             var theme = EffectiveTheme;
             var isDark = theme == ElementTheme.Dark;
             surface.RequestedTheme = theme;
@@ -229,6 +289,12 @@ public static class SystemEffectsService
         try
         {
             if (Application.Current?.Resources is null) return;
+            if (IsHighContrast)
+            {
+                Application.Current.Resources.Remove(typeof(MenuFlyoutPresenter));
+                return;
+            }
+
             var theme = EffectiveTheme;
             var isDark = theme == ElementTheme.Dark;
             var backdrop = CreateSystemBackdrop();
@@ -245,6 +311,25 @@ public static class SystemEffectsService
         try
         {
             SyncGlobalMenuPresenterStyle();
+
+            if (IsHighContrast)
+            {
+                if (flyout is Flyout hf)
+                {
+                    hf.SystemBackdrop = null;
+                    hf.ClearValue(Flyout.FlyoutPresenterStyleProperty);
+                }
+                else if (flyout is CommandBarFlyout hcbf)
+                {
+                    hcbf.SystemBackdrop = null;
+                }
+                else if (flyout is MenuFlyout hmf)
+                {
+                    hmf.SystemBackdrop = null;
+                    hmf.ClearValue(MenuFlyout.MenuFlyoutPresenterStyleProperty);
+                }
+                return;
+            }
 
             var theme = EffectiveTheme;
             var isDark = theme == ElementTheme.Dark;
@@ -309,6 +394,28 @@ public static class SystemEffectsService
         if (xamlRoot is null) return;
         try
         {
+            if (IsHighContrast)
+            {
+                foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(xamlRoot))
+                {
+                    popup.SystemBackdrop = null;
+                    if (popup.Child is MenuFlyoutPresenter mfp)
+                    {
+                        mfp.SystemBackdrop = null;
+                        mfp.RequestedTheme = ElementTheme.Default;
+                        mfp.ClearValue(Control.BackgroundProperty);
+                        mfp.ClearValue(Control.BorderBrushProperty);
+                    }
+                    else if (popup.Child is FlyoutPresenter fp)
+                    {
+                        fp.RequestedTheme = ElementTheme.Default;
+                        fp.ClearValue(Control.BackgroundProperty);
+                        fp.ClearValue(Control.BorderBrushProperty);
+                    }
+                }
+                return;
+            }
+
             var theme = EffectiveTheme;
             var isDark = theme == ElementTheme.Dark;
             var borderBrush = CreatePopupBorderBrush(isDark);
@@ -384,6 +491,21 @@ public static class SystemEffectsService
         if (combo.XamlRoot is null) return;
         try
         {
+            if (IsHighContrast)
+            {
+                foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(combo.XamlRoot))
+                {
+                    popup.SystemBackdrop = null;
+                    if (popup.Child is FrameworkElement fe && FindNamedBorder(fe, "PopupBorder") is Border border)
+                    {
+                        fe.RequestedTheme = ElementTheme.Default;
+                        border.ClearValue(Border.BackgroundProperty);
+                        border.ClearValue(Border.BorderBrushProperty);
+                    }
+                }
+                return;
+            }
+
             var theme = EffectiveTheme;
             var isDark = theme == ElementTheme.Dark;
             var bg = CreateInAppFloatingSurfaceBrush(isDark);
@@ -435,6 +557,7 @@ public static class SystemEffectsService
 
     public static void ApplyToWindow(Window window, Panel rootElement)
     {
+        var highContrast = IsHighContrast;
         var theme = EffectiveTheme;
         if (rootElement.RequestedTheme != theme)
         {
@@ -442,6 +565,28 @@ public static class SystemEffectsService
         }
 
         SyncGlobalMenuPresenterStyle();
+
+        var titleBar = window.AppWindow.TitleBar;
+
+        if (highContrast)
+        {
+            if (window.SystemBackdrop is not null)
+                window.SystemBackdrop = null;
+
+            rootElement.ClearValue(Panel.BackgroundProperty);
+            ApplyToOpenMenuPopups(rootElement.XamlRoot);
+
+            if (titleBar is not null)
+            {
+                titleBar.ButtonForegroundColor = null;
+                titleBar.ButtonInactiveForegroundColor = null;
+                titleBar.ButtonHoverForegroundColor = null;
+                titleBar.ButtonHoverBackgroundColor = null;
+                titleBar.ButtonBackgroundColor = null;
+                titleBar.ButtonInactiveBackgroundColor = null;
+            }
+            return;
+        }
 
         var isDark = theme == ElementTheme.Dark;
 
@@ -467,7 +612,6 @@ public static class SystemEffectsService
 
         ApplyToOpenMenuPopups(rootElement.XamlRoot);
 
-        var titleBar = window.AppWindow.TitleBar;
         if (titleBar is not null)
         {
             titleBar.ButtonForegroundColor = isDark ? Colors.White : Color.FromArgb(255, 24, 24, 24);

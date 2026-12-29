@@ -1,4 +1,7 @@
+using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using WinPdf.Core.Annotations;
@@ -68,10 +71,131 @@ internal partial class RecoveryJsonContext : JsonSerializerContext;
 /// Snapshots are deleted ONLY when the user explicitly saves or discards a document; any unexpected exit
 /// (crash, kill, power loss, Windows shutdown) leaves snapshots intact for automatic recovery on next launch.
 /// </summary>
-public static class RecoveryStore
+public static partial class RecoveryStore
 {
     private const string ManifestFileName = "manifest.json";
     private const string BasePdfDefaultName = "base.pdf";
+    private const string DpapiEnvelopePrefix = "WINPDF_DPAPI_V1:";
+    private static readonly byte[] DpapiEntropy = Encoding.UTF8.GetBytes("WinPdf.RecoveryStore.v1");
+    private const uint CryptProtectUiForbidden = 0x1u;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DataBlob
+    {
+        public int CbData;
+        public IntPtr PbData;
+    }
+
+    [LibraryImport("crypt32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static unsafe partial bool CryptProtectData(
+        DataBlob* pDataIn,
+        IntPtr szDataDescr,
+        DataBlob* pOptionalEntropy,
+        IntPtr pvReserved,
+        IntPtr pPromptStruct,
+        uint dwFlags,
+        DataBlob* pDataOut);
+
+    [LibraryImport("crypt32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static unsafe partial bool CryptUnprotectData(
+        DataBlob* pDataIn,
+        IntPtr ppszDataDescr,
+        DataBlob* pOptionalEntropy,
+        IntPtr pvReserved,
+        IntPtr pPromptStruct,
+        uint dwFlags,
+        DataBlob* pDataOut);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    private static partial IntPtr LocalFree(IntPtr hMem);
+
+    /// <summary>
+    /// Encrypts recovery payload bytes with current-user Windows DPAPI (<c>DataProtectionScope.CurrentUser</c>).
+    /// </summary>
+    internal static unsafe byte[] ProtectCurrentUser(ReadOnlySpan<byte> plaintext)
+    {
+        if (plaintext.IsEmpty) return [];
+        fixed (byte* inPtr = plaintext)
+        fixed (byte* entPtr = DpapiEntropy)
+        {
+            var inBlob = new DataBlob { CbData = plaintext.Length, PbData = (IntPtr)inPtr };
+            var entBlob = new DataBlob { CbData = DpapiEntropy.Length, PbData = (IntPtr)entPtr };
+            DataBlob outBlob = default;
+
+            if (!CryptProtectData(&inBlob, IntPtr.Zero, &entBlob, IntPtr.Zero, IntPtr.Zero, CryptProtectUiForbidden, &outBlob))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "DPAPI CryptProtectData failed.");
+
+            try
+            {
+                var result = new byte[outBlob.CbData];
+                if (outBlob.CbData > 0)
+                    Marshal.Copy(outBlob.PbData, result, 0, outBlob.CbData);
+                return result;
+            }
+            finally
+            {
+                if (outBlob.PbData != IntPtr.Zero)
+                    LocalFree(outBlob.PbData);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Decrypts current-user Windows DPAPI recovery payload bytes.
+    /// </summary>
+    internal static unsafe byte[] UnprotectCurrentUser(ReadOnlySpan<byte> ciphertext)
+    {
+        if (ciphertext.IsEmpty) return [];
+        fixed (byte* inPtr = ciphertext)
+        fixed (byte* entPtr = DpapiEntropy)
+        {
+            var inBlob = new DataBlob { CbData = ciphertext.Length, PbData = (IntPtr)inPtr };
+            var entBlob = new DataBlob { CbData = DpapiEntropy.Length, PbData = (IntPtr)entPtr };
+            DataBlob outBlob = default;
+
+            if (!CryptUnprotectData(&inBlob, IntPtr.Zero, &entBlob, IntPtr.Zero, IntPtr.Zero, CryptProtectUiForbidden, &outBlob))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "DPAPI CryptUnprotectData failed.");
+
+            try
+            {
+                var result = new byte[outBlob.CbData];
+                if (outBlob.CbData > 0)
+                    Marshal.Copy(outBlob.PbData, result, 0, outBlob.CbData);
+                return result;
+            }
+            finally
+            {
+                if (outBlob.PbData != IntPtr.Zero)
+                    LocalFree(outBlob.PbData);
+            }
+        }
+    }
+
+    private static string EncodeManifestForDisk(RecoveryManifest manifest)
+    {
+        var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(manifest, RecoveryJsonContext.Default.RecoveryManifest);
+        var protectedBytes = ProtectCurrentUser(jsonBytes);
+        return DpapiEnvelopePrefix + Convert.ToBase64String(protectedBytes);
+    }
+
+    private static RecoveryManifest? DecodeManifestFromDisk(string rawText)
+    {
+        if (string.IsNullOrWhiteSpace(rawText))
+            return null;
+
+        if (rawText.StartsWith(DpapiEnvelopePrefix, StringComparison.Ordinal))
+        {
+            var b64 = rawText[DpapiEnvelopePrefix.Length..].Trim();
+            var protectedBytes = Convert.FromBase64String(b64);
+            var jsonBytes = UnprotectCurrentUser(protectedBytes);
+            return JsonSerializer.Deserialize(jsonBytes, RecoveryJsonContext.Default.RecoveryManifest);
+        }
+
+        // Graceful backward-compatible fallback for legacy unencrypted JSON manifests
+        return JsonSerializer.Deserialize(rawText, RecoveryJsonContext.Default.RecoveryManifest);
+    }
 
     public static string RecoveryRootDirectory =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WinPdf", "Recovery");
@@ -129,8 +253,8 @@ public static class RecoveryStore
         var manifestTmp = Path.Combine(entryDir, $".manifest_{Guid.NewGuid():N}.tmp");
         try
         {
-            var json = JsonSerializer.Serialize(manifest, RecoveryJsonContext.Default.RecoveryManifest);
-            File.WriteAllText(manifestTmp, json);
+            var protectedEnvelope = EncodeManifestForDisk(manifest);
+            File.WriteAllText(manifestTmp, protectedEnvelope, Encoding.UTF8);
             File.Move(manifestTmp, manifestPath, overwrite: true);
         }
         catch
@@ -176,8 +300,8 @@ public static class RecoveryStore
                     continue;
                 }
 
-                var json = File.ReadAllText(manifestPath);
-                var manifest = JsonSerializer.Deserialize(json, RecoveryJsonContext.Default.RecoveryManifest);
+                var rawText = File.ReadAllText(manifestPath, Encoding.UTF8);
+                var manifest = DecodeManifestFromDisk(rawText);
                 if (manifest is null || string.IsNullOrWhiteSpace(manifest.RecoveryId))
                     continue;
 

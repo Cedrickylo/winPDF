@@ -127,6 +127,12 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
     public AnnotationStore AnnotationsStore { get; } = new();
     public string? DocumentPassword { get; private set; }
     public bool IsPasswordProtected => !string.IsNullOrEmpty(DocumentPassword) || Session.IsPasswordProtected;
+    public PdfDocumentPermissions Permissions => Session.Permissions;
+    public bool CanPrint => Session.Permissions.CanPrint;
+    public bool CanModify => Session.Permissions.CanModify;
+    public bool CanCopyOrExtract => Session.Permissions.CanCopyOrExtract;
+    public bool CanAnnotateOrFillForms => Session.Permissions.CanAnnotateOrFillForms;
+    public bool CanAssemble => Session.Permissions.CanAssemble;
 
     public ObservableCollection<PageThumbnailItem> Thumbnails { get; } = [];
     public ObservableCollection<PdfBookmarkNode> Bookmarks { get; } = [];

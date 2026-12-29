@@ -15,7 +15,7 @@ if (Test-Path $FullPublishDir) {
     Remove-Item -Recurse -Force $FullPublishDir
 }
 
-Write-Host "==> Publishing WinPDF ($Configuration, $Runtime, framework-dependent)..." -ForegroundColor Cyan
+Write-Host "==> Publishing WinPDF ($Configuration, $Runtime, framework-dependent — uses shared Windows runtimes)..." -ForegroundColor Cyan
 dotnet publish $AppProj `
     -c $Configuration `
     -r $Runtime `

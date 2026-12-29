@@ -3,6 +3,7 @@ using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -464,6 +465,8 @@ public sealed partial class PdfViewportControl : UserControl
     public event Action<int, UIElement, Point, Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode, Rect>? TextSelectionContextMenuRequested;
     public event Action? TextSelectionContextMenuDismissRequested;
     public event Action<AnnotationItem, UIElement, Point>? AnnotationContextMenuRequested;
+    public event Action? CopyRestricted;
+    public event Action? SuspectTextEncodingCopied;
 
     public void Attach(DocumentTabViewModel viewModel)
     {
@@ -902,6 +905,38 @@ public sealed partial class PdfViewportControl : UserControl
             : unscaledH * 0.5;
 
         ApplyAnchoredZoom(targetZoom, contentX, contentY, vw * 0.5, vh * 0.5, isVertical);
+    }
+
+    public void ScrollViewportByPage(int direction)
+    {
+        if (direction == 0 || _viewModel is null) return;
+        if (_viewModel.LayoutMode == PageLayoutMode.Reflow)
+        {
+            var delta = direction > 0 ? 1 : -1;
+            if (delta > 0) _viewModel.NextPage();
+            else _viewModel.PreviousPage();
+            return;
+        }
+
+        var isVertical = _viewModel.IsVerticalScrolling;
+        if (isVertical)
+        {
+            var step = Math.Max(120.0, ViewportScroll.ViewportHeight * 0.90);
+            var target = Math.Clamp(
+                ViewportScroll.VerticalOffset + (direction > 0 ? step : -step),
+                0.0,
+                Math.Max(0.0, ViewportScroll.ScrollableHeight));
+            ViewportScroll.ChangeView(null, target, null, disableAnimation: false);
+        }
+        else
+        {
+            var step = Math.Max(120.0, ViewportScroll.ViewportWidth * 0.90);
+            var target = Math.Clamp(
+                ViewportScroll.HorizontalOffset + (direction > 0 ? step : -step),
+                0.0,
+                Math.Max(0.0, ViewportScroll.ScrollableWidth));
+            ViewportScroll.ChangeView(target, null, null, disableAnimation: false);
+        }
     }
 
     public void ScrollToPage(int pageIndex)
@@ -1446,12 +1481,12 @@ public sealed partial class PdfViewportControl : UserControl
         double topY)
     {
         var info = _viewModel!.Session.Pages[pageIndex];
-        var logicalW = rotOdd ? info.HeightPoints : info.WidthPoints;
-        var logicalH = rotOdd ? info.WidthPoints : info.HeightPoints;
-        var ratio = logicalH / Math.Max(1.0, logicalW);
+        var logicalW = Math.Max(1.0, rotOdd ? info.HeightPoints : info.WidthPoints);
+        var logicalH = Math.Max(1.0, rotOdd ? info.WidthPoints : info.HeightPoints);
+        var ratio = logicalH / logicalW;
 
-        var width = baseWidth;
-        var height = Math.Round(baseWidth * ratio);
+        var width = Math.Max(1.0, baseWidth);
+        var height = Math.Max(1.0, Math.Round(width * ratio));
 
         var img = new Image
         {
@@ -3924,9 +3959,15 @@ public sealed partial class PdfViewportControl : UserControl
         if (!vm.HideAnnotations)
         {
             var showEditorGuides = vm.ActiveMode is AppWorkspaceMode.Annotate or AppWorkspaceMode.Edit;
+            var pageInfo = (uint)slot.PageIndex < (uint)vm.Session.Pages.Count ? vm.Session.Pages[slot.PageIndex] : null;
+            var visualPageWidthPt = pageInfo is null
+                ? 612.0
+                : ((vm.RotationSteps & 1) == 1 ? pageInfo.HeightPoints : pageInfo.WidthPoints);
+            var ptToDip = slot.LogicalWidth / Math.Max(1.0, visualPageWidthPt);
+
             foreach (var item in vm.AnnotationsStore.GetForPage(slot.PageIndex))
             {
-                RenderAnnotationToCanvas(slot, item, vm.RotationSteps, showEditorGuides);
+                RenderAnnotationToCanvas(slot, item, vm.RotationSteps, showEditorGuides, ptToDip);
             }
 
             // Hover tooltips & visible paperclip badges for existing embedded PDF sticky notes and file attachments
@@ -3979,6 +4020,7 @@ public sealed partial class PdfViewportControl : UserControl
         }
 
         // 2. Interactive PDF AcroForm fields (Text, CheckBox, RadioButton, ComboBox, ListBox)
+        var canFillForms = vm.Permissions.CanAnnotateOrFillForms;
         var highlightFields = vm.HighlightFormFields;
         var fieldFill = highlightFields
             ? new SolidColorBrush(Color.FromArgb(195, 226, 240, 255))
@@ -3997,6 +4039,7 @@ public sealed partial class PdfViewportControl : UserControl
             var h = Math.Max(18, r.Height * slot.LogicalHeight);
             var x = r.X * slot.LogicalWidth;
             var y = r.Y * slot.LogicalHeight;
+            var fieldEditable = !field.IsReadOnly && canFillForms;
 
             if (field.Kind == PdfFormFieldKind.CheckBox)
             {
@@ -4004,12 +4047,13 @@ public sealed partial class PdfViewportControl : UserControl
                 {
                     Tag = field,
                     IsChecked = field.BoolValue,
-                    IsEnabled = !field.IsReadOnly,
+                    IsEnabled = fieldEditable,
                     MinWidth = 0,
                     MinHeight = 0,
                     Padding = new Thickness(0),
                     Background = highlightFields ? new SolidColorBrush(Color.FromArgb(110, 226, 240, 255)) : new SolidColorBrush(Colors.Transparent)
                 };
+                AutomationProperties.SetName(cb, field.DisplayLabel);
                 ToolTipService.SetToolTip(cb, field.DisplayLabel);
                 cb.Checked += (_, _) => { field.BoolValue = true; vm.MarkEdited(); };
                 cb.Unchecked += (_, _) => { field.BoolValue = false; vm.MarkEdited(); };
@@ -4024,12 +4068,13 @@ public sealed partial class PdfViewportControl : UserControl
                     Tag = field,
                     GroupName = $"winpdf_radio_{vm.RecoveryId}_{field.EffectiveFieldName}",
                     IsChecked = field.BoolValue,
-                    IsEnabled = !field.IsReadOnly,
+                    IsEnabled = fieldEditable,
                     MinWidth = 0,
                     MinHeight = 0,
                     Padding = new Thickness(0),
                     Background = highlightFields ? new SolidColorBrush(Color.FromArgb(110, 226, 240, 255)) : new SolidColorBrush(Colors.Transparent)
                 };
+                AutomationProperties.SetName(rb, field.DisplayLabel);
                 ToolTipService.SetToolTip(rb, field.DisplayLabel);
                 rb.Checked += (_, _) =>
                 {
@@ -4055,7 +4100,7 @@ public sealed partial class PdfViewportControl : UserControl
                     Width = w,
                     Height = h,
                     FontSize = 11,
-                    IsEnabled = !field.IsReadOnly,
+                    IsEnabled = fieldEditable,
                     ItemsSource = field.Options,
                     SelectedItem = field.Options.FirstOrDefault(o => string.Equals(o, field.TextValue, StringComparison.Ordinal)),
                     Background = fieldFill,
@@ -4063,6 +4108,7 @@ public sealed partial class PdfViewportControl : UserControl
                     BorderBrush = fieldBorder,
                     BorderThickness = new Thickness(1)
                 };
+                AutomationProperties.SetName(lb, field.DisplayLabel);
                 ToolTipService.SetToolTip(lb, field.DisplayLabel);
                 lb.SelectionChanged += (_, _) =>
                 {
@@ -4085,7 +4131,7 @@ public sealed partial class PdfViewportControl : UserControl
                     Height = Math.Max(26, h),
                     MinHeight = 24,
                     FontSize = 11,
-                    IsEnabled = !field.IsReadOnly,
+                    IsEnabled = fieldEditable,
                     ItemsSource = field.Options,
                     SelectedItem = field.Options.FirstOrDefault(o => string.Equals(o, field.TextValue, StringComparison.Ordinal)),
                     Background = fieldFill,
@@ -4093,6 +4139,7 @@ public sealed partial class PdfViewportControl : UserControl
                     BorderBrush = fieldBorder,
                     BorderThickness = new Thickness(1)
                 };
+                AutomationProperties.SetName(combo, field.DisplayLabel);
                 ToolTipService.SetToolTip(combo, field.DisplayLabel);
                 combo.SelectionChanged += (_, _) =>
                 {
@@ -4118,7 +4165,7 @@ public sealed partial class PdfViewportControl : UserControl
                     Padding = new Thickness(4, 2, 4, 2),
                     FontSize = Math.Clamp(h * 0.55, 10, 14),
                     Text = field.TextValue,
-                    IsReadOnly = field.IsReadOnly,
+                    IsReadOnly = !fieldEditable,
                     AcceptsReturn = field.IsMultiline,
                     TextWrapping = field.IsMultiline ? TextWrapping.Wrap : TextWrapping.NoWrap,
                     Background = fieldFill,
@@ -4126,6 +4173,7 @@ public sealed partial class PdfViewportControl : UserControl
                     BorderBrush = fieldBorder,
                     BorderThickness = new Thickness(1)
                 };
+                AutomationProperties.SetName(tb, field.DisplayLabel);
                 ToolTipService.SetToolTip(tb, field.DisplayLabel);
                 tb.TextChanged += (_, _) =>
                 {
@@ -4142,6 +4190,85 @@ public sealed partial class PdfViewportControl : UserControl
         }
     }
 
+    /// <summary>
+    /// Explicitly flushes any currently focused or live AcroForm input control (<see cref="TextBox"/>,
+    /// <see cref="ComboBox"/>, <see cref="ListBox"/>, <see cref="CheckBox"/>, <see cref="RadioButton"/>)
+    /// back into its backing <see cref="PdfInteractiveFormField"/> model before saving.
+    /// </summary>
+    public void FlushActiveFormFieldEdits()
+    {
+        var vm = _viewModel;
+        if (vm is null) return;
+
+        void SyncControl(FrameworkElement fe)
+        {
+            if (fe.Tag is not PdfInteractiveFormField field || field.IsReadOnly)
+                return;
+
+            switch (fe)
+            {
+                case TextBox tb:
+                    if (!string.Equals(field.TextValue, tb.Text, StringComparison.Ordinal))
+                    {
+                        field.TextValue = tb.Text;
+                        vm.MarkEdited();
+                    }
+                    break;
+                case ComboBox combo:
+                    var comboVal = combo.SelectedItem as string ?? (combo.IsEditable ? combo.Text : null);
+                    if (comboVal is not null && !string.Equals(field.TextValue, comboVal, StringComparison.Ordinal))
+                    {
+                        field.TextValue = comboVal;
+                        vm.MarkEdited();
+                    }
+                    break;
+                case ListBox lb:
+                    if (lb.SelectedItem is string lbVal && !string.Equals(field.TextValue, lbVal, StringComparison.Ordinal))
+                    {
+                        field.TextValue = lbVal;
+                        vm.MarkEdited();
+                    }
+                    break;
+                case CheckBox cb:
+                    var isChecked = cb.IsChecked == true;
+                    if (field.BoolValue != isChecked)
+                    {
+                        field.BoolValue = isChecked;
+                        vm.MarkEdited();
+                    }
+                    break;
+                case RadioButton rb:
+                    if (rb.IsChecked == true && !field.BoolValue)
+                    {
+                        foreach (var sibling in vm.FormFields)
+                        {
+                            if (sibling.Kind == PdfFormFieldKind.RadioButton &&
+                                string.Equals(sibling.EffectiveFieldName, field.EffectiveFieldName, StringComparison.Ordinal))
+                            {
+                                sibling.BoolValue = ReferenceEquals(sibling, field);
+                            }
+                        }
+                        vm.MarkEdited();
+                    }
+                    break;
+            }
+        }
+
+        if (XamlRoot is not null && FocusManager.GetFocusedElement(XamlRoot) is FrameworkElement focused)
+        {
+            SyncControl(focused);
+        }
+
+        foreach (var slot in _slots)
+        {
+            foreach (var child in slot.Interactive.Children)
+            {
+                if (child is FrameworkElement fe && fe.Tag is PdfInteractiveFormField)
+                    SyncControl(fe);
+            }
+        }
+    }
+
     private static bool IsInsideInteractiveFormControl(DependencyObject? source, DependencyObject stopAt)
     {
         var cur = source;
@@ -4154,10 +4281,10 @@ public sealed partial class PdfViewportControl : UserControl
         return false;
     }
 
-    private static void RenderAnnotationToCanvas(PageSlot slot, AnnotationItem item, int rotationSteps, bool showEditorGuides)
+    private static void RenderAnnotationToCanvas(PageSlot slot, AnnotationItem item, int rotationSteps, bool showEditorGuides, double ptToDip)
     {
         var startChildCount = slot.Interactive.Children.Count;
-        RenderAnnotationToCanvasCore(slot, item, rotationSteps, showEditorGuides);
+        RenderAnnotationToCanvasCore(slot, item, rotationSteps, showEditorGuides, ptToDip);
 
         if (Math.Abs(item.RotationDegrees) > 0.05 && AnnotationRotationMath.IsRotatableKind(item.Kind))
         {
@@ -4183,7 +4310,7 @@ public sealed partial class PdfViewportControl : UserControl
         }
     }
 
-    private static void RenderAnnotationToCanvasCore(PageSlot slot, AnnotationItem item, int rotationSteps, bool showEditorGuides)
+    private static void RenderAnnotationToCanvasCore(PageSlot slot, AnnotationItem item, int rotationSteps, bool showEditorGuides, double ptToDip)
     {
         var r = TransformRect(item.Bounds, rotationSteps);
         var x = r.X * slot.LogicalWidth;
@@ -4379,10 +4506,13 @@ public sealed partial class PdfViewportControl : UserControl
             case AnnotationToolKind.TextBox:
             {
                 var maxW = Math.Max(40, slot.LogicalWidth - x - 12);
+                var padX = 4.5 * ptToDip;
+                var padY = 3.0 * ptToDip;
                 var tb = new TextBlock
                 {
                     Text = item.Text,
-                    FontSize = Math.Clamp(item.FontSize * 1.2, 10, 48),
+                    FontFamily = new FontFamily("Arial"),
+                    FontSize = Math.Clamp(item.FontSize, 8.0, 64.0) * ptToDip,
                     Foreground = new SolidColorBrush(color),
                     TextWrapping = TextWrapping.Wrap,
                     MaxWidth = maxW
@@ -4391,13 +4521,13 @@ public sealed partial class PdfViewportControl : UserControl
                 {
                     Background = new SolidColorBrush(Color.FromArgb(225, 255, 253, 240)),
                     BorderBrush = new SolidColorBrush(color),
-                    BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(3),
-                    Padding = new Thickness(6, 4, 6, 4),
+                    BorderThickness = new Thickness(Math.Max(0.75, 1.0 * ptToDip)),
+                    CornerRadius = new CornerRadius(3.0 * ptToDip),
+                    Padding = new Thickness(padX, padY, padX, padY),
                     IsHitTestVisible = false,
                     Child = tb
                 };
-                box.Measure(new Size(maxW + 14, double.PositiveInfinity));
+                box.Measure(new Size(maxW + padX * 2.0 + 4.0, double.PositiveInfinity));
                 SyncMeasuredTextBounds(slot, item, box.DesiredSize, rotationSteps);
                 Canvas.SetLeft(box, x);
                 Canvas.SetTop(box, y);
@@ -4411,7 +4541,8 @@ public sealed partial class PdfViewportControl : UserControl
                 var tb = new TextBlock
                 {
                     Text = item.Text,
-                    FontSize = Math.Clamp(item.FontSize * 1.25, 10, 56),
+                    FontFamily = new FontFamily("Arial"),
+                    FontSize = Math.Clamp(item.FontSize, 8.0, 64.0) * ptToDip,
                     Foreground = new SolidColorBrush(color),
                     TextWrapping = TextWrapping.Wrap,
                     MaxWidth = maxW,
@@ -4532,7 +4663,8 @@ public sealed partial class PdfViewportControl : UserControl
                     var tb = new TextBlock
                     {
                         Text = item.LinkDisplayText,
-                        FontSize = Math.Clamp(item.FontSize * 1.25, 10, 48),
+                        FontFamily = new FontFamily("Arial"),
+                        FontSize = Math.Clamp(item.FontSize, 8.0, 64.0) * ptToDip,
                         Foreground = new SolidColorBrush(linkColor),
                         TextDecorations = Windows.UI.Text.TextDecorations.Underline,
                         TextWrapping = TextWrapping.Wrap,
@@ -5185,6 +5317,8 @@ public sealed partial class PdfViewportControl : UserControl
             DrawHighlightsForSlot(_slots[i], vm, version);
     }
 
+    private bool _selectedTextHasSuspectEncoding;
+
     public void ClearTextSelection()
     {
         ResetTextSelectionDragState();
@@ -5194,6 +5328,7 @@ public sealed partial class PdfViewportControl : UserControl
         _textSelectPageIndex = -1;
         _textSelectLineRects = [];
         _selectedText = string.Empty;
+        _selectedTextHasSuspectEncoding = false;
         if (prevPage >= 0 && prevPage < _slots.Count)
             _slots[prevPage].TextSelection.Children.Clear();
     }
@@ -5201,11 +5336,18 @@ public sealed partial class PdfViewportControl : UserControl
     public bool CopySelectedText()
     {
         if (!HasTextSelection) return false;
+        if (_viewModel is not null && !_viewModel.Permissions.CanCopyOrExtract)
+        {
+            CopyRestricted?.Invoke();
+            return false;
+        }
         try
         {
             var dp = new Windows.ApplicationModel.DataTransfer.DataPackage();
             dp.SetText(_selectedText);
             Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+            if (_selectedTextHasSuspectEncoding)
+                SuspectTextEncodingCopied?.Invoke();
             return true;
         }
         catch
@@ -5633,6 +5775,7 @@ public sealed partial class PdfViewportControl : UserControl
         _textSelectEndNorm = endNorm;
         _textSelectLineRects = [.. result.LineRects];
         _selectedText = result.SelectedText;
+        _selectedTextHasSuspectEncoding = result.HasSuspectTextEncoding;
         RedrawTextSelection();
     }
 

@@ -82,6 +82,8 @@ public sealed partial class DocumentTabView
     private async void ConvertToWord_Click(object sender, RoutedEventArgs e)
     {
         if (_vm is null || XamlRoot is null || _convertBusy) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanCopyOrExtract, "Exporting content from this PDF is restricted by its security settings."))
+            return;
         var window = App.FindWindowForContent(this);
         if (window is null) return;
 
@@ -146,6 +148,8 @@ public sealed partial class DocumentTabView
     private async void ConvertToExcel_Click(object sender, RoutedEventArgs e)
     {
         if (_vm is null || XamlRoot is null || _convertBusy) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanCopyOrExtract, "Exporting content from this PDF is restricted by its security settings."))
+            return;
         var window = App.FindWindowForContent(this);
         if (window is null) return;
 
@@ -210,6 +214,8 @@ public sealed partial class DocumentTabView
     private async void ConvertToPowerPoint_Click(object sender, RoutedEventArgs e)
     {
         if (_vm is null || XamlRoot is null || _convertBusy) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanCopyOrExtract, "Exporting content from this PDF is restricted by its security settings."))
+            return;
         var window = App.FindWindowForContent(this);
         if (window is null) return;
 
@@ -282,6 +288,8 @@ public sealed partial class DocumentTabView
     private async Task ConvertToImagesWithPresetAsync(PdfImageExportFormat defaultFormat)
     {
         if (_vm is null || XamlRoot is null || _convertBusy) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanCopyOrExtract, "Exporting pages as images is restricted by this PDF's security settings."))
+            return;
         var window = App.FindWindowForContent(this);
         if (window is null) return;
 
@@ -414,6 +422,8 @@ public sealed partial class DocumentTabView
         string doneTitle)
     {
         if (_vm is null || XamlRoot is null || _convertBusy) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanCopyOrExtract, "Exporting text from this PDF is restricted by its security settings."))
+            return;
         var window = App.FindWindowForContent(this);
         if (window is null) return;
 
@@ -479,6 +489,8 @@ public sealed partial class DocumentTabView
     private async void ConvertToText_Click(object sender, RoutedEventArgs e)
     {
         if (_vm is null || XamlRoot is null || _convertBusy) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanCopyOrExtract, "Exporting text from this PDF is restricted by its security settings."))
+            return;
         var window = App.FindWindowForContent(this);
         if (window is null) return;
 
@@ -559,6 +571,8 @@ public sealed partial class DocumentTabView
     private async void ConvertOcrExtract_Click(object sender, RoutedEventArgs e)
     {
         if (_vm is null || XamlRoot is null || _convertBusy) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanCopyOrExtract, "Extracting text from this PDF is restricted by its security settings."))
+            return;
         var window = App.FindWindowForContent(this);
         if (window is null) return;
 
@@ -693,6 +707,8 @@ public sealed partial class DocumentTabView
     private async void ConvertMakeSearchable_Click(object sender, RoutedEventArgs e)
     {
         if (_vm is null || XamlRoot is null || _convertBusy) return;
+        if (!await CheckPermissionAsync(_vm.Permissions.CanModify, "Modifying this PDF with an OCR layer is restricted by its security settings."))
+            return;
 
         var scopeCombo = new ComboBox { Header = "Pages to make searchable", HorizontalAlignment = HorizontalAlignment.Stretch, SelectedIndex = 0 };
         scopeCombo.Items.Add($"All pages (1–{_vm.PageCount})");

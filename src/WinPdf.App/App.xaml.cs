@@ -49,12 +49,28 @@ public partial class App : Application
 
     private void App_UnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
     {
+        TryLogCrash("App_UnhandledException", e.Exception, e.Message);
         FlushAllRecoverySnapshots();
     }
 
     private static void CurrentDomain_UnhandledException(object sender, System.UnhandledExceptionEventArgs e)
     {
+        TryLogCrash("CurrentDomain_UnhandledException", e.ExceptionObject as Exception, e.ExceptionObject?.ToString());
         FlushAllRecoverySnapshots();
+    }
+
+    private static void TryLogCrash(string source, Exception? ex, string? message)
+    {
+        try
+        {
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WinPdf");
+            Directory.CreateDirectory(dir);
+            var text = $"[{DateTimeOffset.Now:O}] {source}\nMessage: {message}\nException: {ex}\n";
+            File.WriteAllText(Path.Combine(dir, "last_crash.txt"), text);
+        }
+        catch
+        {
+        }
     }
 
     private static void CurrentDomain_ProcessExit(object? sender, EventArgs e)

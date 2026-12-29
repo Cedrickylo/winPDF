@@ -12,6 +12,9 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
+AppComments=Lightweight native PDF reader and editor for Windows 10 (build 19041+) and Windows 11 (x64). Uses shared .NET 11 Desktop Runtime and Windows App Runtime 2.x.
+VersionInfoDescription={#MyAppName} Setup (Windows 10 19041+ / Windows 11, x64)
+MinVersion=10.0.19041
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 PrivilegesRequired=lowest
@@ -34,6 +37,9 @@ ChangesAssociations=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Messages]
+WelcomeLabel2=This will install [name/ver] on your computer.%n%nSystem requirements: Windows 10 (version 2004 / build 19041 or later) or Windows 11, 64-bit (x64).%n%nWinPDF uses shared Microsoft runtimes (.NET 11 Desktop Runtime x64 and Windows App Runtime 2.x x64) to keep disk usage minimal with no duplicate runtime storage.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -176,6 +182,44 @@ begin
     'x64');
 end;
 
+function FindLocalRedistInstaller(const FilePattern: String): String;
+var
+  FindRec: TFindRec;
+  SearchDirs: array[0..1] of String;
+  I: Integer;
+begin
+  Result := '';
+  SearchDirs[0] := ExpandConstant('{src}\prereqs');
+  SearchDirs[1] := ExpandConstant('{src}');
+  for I := 0 to 1 do
+  begin
+    if FindFirst(SearchDirs[I] + '\' + FilePattern, FindRec) then
+    begin
+      try
+        Result := SearchDirs[I] + '\' + FindRec.Name;
+        Exit;
+      finally
+        FindClose(FindRec);
+      end;
+    end;
+  end;
+end;
+
+function TryInstallLocalRedist(const FilePattern: String; const SilentArgs: String; const DisplayName: String): Boolean;
+var
+  InstallerPath: String;
+  ResultCode: Integer;
+begin
+  Result := False;
+  InstallerPath := FindLocalRedistInstaller(FilePattern);
+  if InstallerPath = '' then Exit;
+
+  WizardForm.StatusLabel.Caption := 'Installing ' + DisplayName + ' (offline)...';
+  WizardForm.FilenameLabel.Caption := ExtractFileName(InstallerPath);
+  Result := Exec(InstallerPath, SilentArgs, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and
+    ((ResultCode = 0) or (ResultCode = 3010));
+end;
+
 function HasWinget(): Boolean;
 var
   ResultCode: Integer;
@@ -219,6 +263,18 @@ begin
   NeedDotNet11 := not HasDotNet11DesktopRuntime();
   NeedWinAppRt := not HasWindowsAppRuntime();
 
+  // Prefer offline redistributable installers placed in prereqs\ or beside Setup if present
+  if NeedDotNet11 then
+  begin
+    if TryInstallLocalRedist('windowsdesktop-runtime-11*-win-x64.exe', '/install /quiet /norestart', '.NET 11 Desktop Runtime (x64)') then
+      NeedDotNet11 := not HasDotNet11DesktopRuntime();
+  end;
+  if NeedWinAppRt then
+  begin
+    if TryInstallLocalRedist('WindowsAppRuntimeInstall*x64*.exe', '--quiet', 'Windows App Runtime 2.x (x64)') then
+      NeedWinAppRt := not HasWindowsAppRuntime();
+  end;
+
   if NeedDotNet11 or NeedWinAppRt then
   begin
     if HasWinget() then
@@ -235,13 +291,13 @@ begin
 
     if NeedDotNet11 or NeedWinAppRt then
     begin
-      FallbackMsg := 'Automatic installation could not finish for the following runtime(s):' + #13#10 + #13#10;
+      FallbackMsg := 'Automatic installation could not finish for the following shared runtime(s):' + #13#10 + #13#10;
       if NeedDotNet11 then
         FallbackMsg := FallbackMsg + '  - .NET 11 Desktop Runtime (x64)' + #13#10;
       if NeedWinAppRt then
         FallbackMsg := FallbackMsg + '  - Microsoft Windows App Runtime 2.x (x64)' + #13#10;
       FallbackMsg := FallbackMsg + #13#10 +
-        'Would you like to open the official Microsoft download page(s) to install them manually?' + #13#10 + #13#10 +
+        'For offline PCs, place the Microsoft x64 runtime installers in a "prereqs" folder next to Setup, or open the official download page(s) now?' + #13#10 + #13#10 +
         '(Click No to continue installing WinPDF anyway.)';
 
       if MsgBox(FallbackMsg, mbConfirmation, MB_YESNO) = IDYES then
@@ -262,6 +318,8 @@ var
   ErrorCode: Integer;
   HasWinAppRt: Boolean;
   HasDotNet11: Boolean;
+  HasLocalDotNet: Boolean;
+  HasLocalWinApp: Boolean;
   Msg: String;
 begin
   Result := True;
@@ -270,16 +328,25 @@ begin
 
   if (not HasWinAppRt) or (not HasDotNet11) then
   begin
-    if HasWinget() then
+    HasLocalDotNet := (HasDotNet11) or (FindLocalRedistInstaller('windowsdesktop-runtime-11*-win-x64.exe') <> '');
+    HasLocalWinApp := (HasWinAppRt) or (FindLocalRedistInstaller('WindowsAppRuntimeInstall*x64*.exe') <> '');
+
+    if HasLocalDotNet and HasLocalWinApp then
+    begin
+      Msg := 'WinPDF uses shared Microsoft runtimes to keep disk usage small with no duplicate storage.' + #13#10 + #13#10 +
+        'Setup detected offline runtime installer(s) next to Setup and will install the missing shared runtime(s) automatically. Continue?';
+      Result := MsgBox(Msg, mbConfirmation, MB_YESNO) = IDYES;
+    end
+    else if HasWinget() then
     begin
       Msg := 'WinPDF uses shared Microsoft runtimes to stay small (~70 MB on disk) with no duplicate storage.' + #13#10 + #13#10 +
-        'The following runtime(s) are not yet installed:' + #13#10;
+        'The following shared runtime(s) are not yet installed:' + #13#10;
       if not HasDotNet11 then
         Msg := Msg + '  - .NET 11 Desktop Runtime (x64)' + #13#10;
       if not HasWinAppRt then
         Msg := Msg + '  - Microsoft Windows App Runtime 2.x (x64)' + #13#10;
       Msg := Msg + #13#10 +
-        'Setup will automatically install them for you during installation (internet required). Continue?';
+        'Setup will automatically install them for you during installation (internet required, or place offline redistributables in a "prereqs" folder next to Setup). Continue?';
       Result := MsgBox(Msg, mbConfirmation, MB_YESNO) = IDYES;
     end
     else

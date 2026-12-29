@@ -127,6 +127,7 @@ internal static class Program
                                 Info = newSession.Info,
                                 Pages = [.. newSession.Pages],
                                 IsPasswordProtected = newSession.IsPasswordProtected,
+                                RawPermissions = newSession.Permissions.RawFlags,
                                 HoldsFileHandle = newSession.HoldsFileHandle
                             }
                         };
@@ -164,7 +165,8 @@ internal static class Program
                                 req.HideAnnotations,
                                 req.ComputeLuminanceGrid,
                                 req.MaxWidthPx,
-                                req.MaxMegapixels)).ConfigureAwait(false);
+                                req.MaxMegapixels,
+                                req.Grayscale)).ConfigureAwait(false);
 
                             return new WorkerResponse
                             {
@@ -196,7 +198,8 @@ internal static class Program
                             req.HideAnnotations,
                             req.ComputeLuminanceGrid,
                             req.MaxWidthPx,
-                            req.MaxMegapixels).ConfigureAwait(false);
+                            req.MaxMegapixels,
+                            req.Grayscale).ConfigureAwait(false);
 
                         EnsureSharedMemory(bmp.ByteLength);
                         var seg = bmp.GetBufferSegment();
@@ -356,6 +359,10 @@ internal static class Program
             catch (PdfPasswordRequiredException ex)
             {
                 return Fail("PdfPasswordRequiredException", ex.Message);
+            }
+            catch (InvalidDataException ex)
+            {
+                return Fail("InvalidDataException", ex.Message);
             }
             catch (FileNotFoundException ex)
             {

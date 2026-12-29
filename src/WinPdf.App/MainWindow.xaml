@@ -43,6 +43,7 @@
                         x:Name="HomeTabButton"
                         Style="{StaticResource PinnedTabToggleStyle}"
                         IsChecked="True"
+                        AutomationProperties.Name="Home tab"
                         ToolTipService.ToolTip="Home"
                         Click="HomeTabButton_Click">
                         <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
@@ -72,6 +73,7 @@
                         CornerRadius="4"
                         VerticalAlignment="Center"
                         Style="{StaticResource SubtleButtonStyle}"
+                        AutomationProperties.Name="New tab options"
                         ToolTipService.ToolTip="New tab options">
                         <FontIcon Glyph="&#xE710;" FontSize="12" />
                         <Button.Flyout>
@@ -120,6 +122,7 @@
                         Style="{StaticResource SubtleIconToggleButtonStyle}"
                         Margin="4,4,142,4"
                         VerticalAlignment="Center"
+                        AutomationProperties.Name="Settings"
                         ToolTipService.ToolTip="Settings (Ctrl+,)"
                         Click="SettingsToggle_Click">
                         <FontIcon Glyph="&#xE713;" FontSize="14" />
@@ -183,13 +186,13 @@
                 <Vector3Transition x:Name="FsOverlaySlideTrans" Duration="0:0:0.20" />
             </Border.TranslationTransition>
             <StackPanel Orientation="Horizontal" Spacing="0" VerticalAlignment="Stretch">
-                <Button Style="{StaticResource CaptionUtilityButtonStyle}" CornerRadius="0,0,0,6" ToolTipService.ToolTip="Minimize" Click="FsMinimize_Click">
+                <Button Style="{StaticResource CaptionUtilityButtonStyle}" CornerRadius="0,0,0,6" AutomationProperties.Name="Minimize window" ToolTipService.ToolTip="Minimize" Click="FsMinimize_Click">
                     <FontIcon Glyph="&#xE921;" FontSize="10" />
                 </Button>
-                <Button Style="{StaticResource CaptionUtilityButtonStyle}" ToolTipService.ToolTip="Exit full screen (F11)" Click="FsExitFullScreen_Click">
+                <Button Style="{StaticResource CaptionUtilityButtonStyle}" AutomationProperties.Name="Exit full screen" ToolTipService.ToolTip="Exit full screen (F11)" Click="FsExitFullScreen_Click">
                     <FontIcon Glyph="&#xE73F;" FontSize="11" />
                 </Button>
-                <Button Style="{StaticResource CaptionCloseButtonStyle}" ToolTipService.ToolTip="Close" Click="FsCloseWindow_Click">
+                <Button Style="{StaticResource CaptionCloseButtonStyle}" AutomationProperties.Name="Close window" ToolTipService.ToolTip="Close" Click="FsCloseWindow_Click">
                     <FontIcon Glyph="&#xE8BB;" FontSize="10" />
                 </Button>
             </StackPanel>

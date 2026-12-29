@@ -20,6 +20,7 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
         IntPtr docHandle,
         PdfDocumentInfo info,
         IReadOnlyList<PdfPageInfo> pages,
+        PdfDocumentPermissions permissions,
         GCHandle pinnedMemHandle = default,
         bool isPasswordProtected = false)
     {
@@ -27,6 +28,7 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
         _pinnedMemHandle = pinnedMemHandle;
         Info = info;
         Pages = pages;
+        Permissions = permissions;
         IsPasswordProtected = isPasswordProtected;
     }
 
@@ -34,9 +36,15 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
     public IReadOnlyList<PdfPageInfo> Pages { get; }
     public int PageCount => Pages.Count;
     public bool IsPasswordProtected { get; }
+    public PdfDocumentPermissions Permissions { get; }
     public bool HoldsFileHandle => !_pinnedMemHandle.IsAllocated;
     public bool IsIsolated => false;
     public int? WorkerProcessId => null;
+
+    public const int MaxBookmarkDepth = 64;
+    private const FileAttributes CloudRecallOnOpen = (FileAttributes)0x00040000;
+    private const FileAttributes CloudRecallOnDataAccess = (FileAttributes)0x00400000;
+    private static ReadOnlySpan<byte> PdfMagicHeader => "%PDF-"u8;
 
     public event Action<string>? Crashed
     {
@@ -49,9 +57,73 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
 
     private const long MaxMemoryLoadBytes = 4L * 1024 * 1024;
 
-    public static Task<PdfiumDocumentSession> OpenAsync(string filePath, string? password = null, CancellationToken ct = default)
+    /// <summary>
+    /// Detects OneDrive / cloud-only placeholder files that require network hydration before reading.
+    /// </summary>
+    public static bool IsCloudOnlyPlaceholder(string filePath)
     {
-        return Task.Run(() => Open(filePath, password), ct);
+        if (string.IsNullOrWhiteSpace(filePath)) return false;
+        try
+        {
+            var attrs = File.GetAttributes(filePath);
+            return (attrs & (FileAttributes.Offline | CloudRecallOnDataAccess | CloudRecallOnOpen)) != 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Validates that a PDF buffer/file is non-empty and contains the <c>%PDF-</c> magic header within
+    /// the first 1024 bytes (ISO 32000-1 §7.5.2).
+    /// </summary>
+    public static void ValidatePdfHeaderBytes(ReadOnlySpan<byte> headerBytes, long totalFileLength, string fileName)
+    {
+        if (totalFileLength <= 0 || headerBytes.Length == 0)
+            throw new InvalidDataException($"The file '{fileName}' is empty (0 bytes) and cannot be opened as a PDF.");
+
+        var searchLen = Math.Min(headerBytes.Length, 1024);
+        if (headerBytes[..searchLen].IndexOf(PdfMagicHeader) < 0)
+            throw new InvalidDataException($"The file '{fileName}' is not a valid PDF document (missing '%PDF-' header).");
+    }
+
+    /// <summary>
+    /// Clamps PDFium page dimensions to >= 1 pt, falling back to US Letter (612 × 792 pt)
+    /// whenever a dimension is zero, negative, NaN, or Infinity.
+    /// </summary>
+    public static (float Width, float Height) SanitizePageDimensions(float width, float height)
+    {
+        var validW = float.IsFinite(width) && width > 0f;
+        var validH = float.IsFinite(height) && height > 0f;
+        if (!validW && !validH) return (612f, 792f);
+        var w = validW ? MathF.Max(1f, width) : 612f;
+        var h = validH ? MathF.Max(1f, height) : 792f;
+        return (w, h);
+    }
+
+    public static async Task<PdfiumDocumentSession> OpenAsync(string filePath, string? password = null, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+        if (!File.Exists(filePath))
+            throw new FileNotFoundException("PDF file not found.", filePath);
+
+        if (IsCloudOnlyPlaceholder(filePath))
+        {
+            // Hydrate at least the header asynchronously with cancellation support so OneDrive stalls don't block uninterruptibly.
+            await using var hydrateStream = new FileStream(
+                filePath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete,
+                bufferSize: 4096,
+                FileOptions.Asynchronous);
+            var probe = new byte[1024];
+            var read = await hydrateStream.ReadAsync(probe.AsMemory(0, probe.Length), ct).ConfigureAwait(false);
+            ValidatePdfHeaderBytes(probe.AsSpan(0, read), hydrateStream.Length, Path.GetFileName(filePath));
+        }
+
+        return await Task.Run(() => Open(filePath, password), ct).ConfigureAwait(false);
     }
 
     public static unsafe PdfiumDocumentSession Open(string filePath, string? password = null)
@@ -60,16 +132,29 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
         if (!File.Exists(filePath))
             throw new FileNotFoundException("PDF file not found.", filePath);
 
-        PdfiumNative.EnsureInitialized();
-
         var fileInfo = new FileInfo(filePath);
+        if (fileInfo.Length <= 0)
+            throw new InvalidDataException($"The file '{fileInfo.Name}' is empty (0 bytes) and cannot be opened as a PDF.");
+
         byte[]? memBytes = null;
         if (fileInfo.Length <= MaxMemoryLoadBytes)
         {
             using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (fs.Length <= 0)
+                throw new InvalidDataException($"The file '{fileInfo.Name}' is empty (0 bytes) and cannot be opened as a PDF.");
             memBytes = new byte[fs.Length];
             fs.ReadExactly(memBytes);
+            ValidatePdfHeaderBytes(memBytes, memBytes.Length, fileInfo.Name);
         }
+        else
+        {
+            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var header = new byte[(int)Math.Min(1024L, fs.Length)];
+            var read = fs.Read(header, 0, header.Length);
+            ValidatePdfHeaderBytes(header.AsSpan(0, read), fs.Length, fileInfo.Name);
+        }
+
+        PdfiumNative.EnsureInitialized();
 
         lock (PdfiumNative.SyncRoot)
         {
@@ -87,7 +172,7 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
                     memHandle = default;
                     if (memErr == PdfiumNative.FPDF_ERR_PASSWORD)
                         throw new PdfPasswordRequiredException(filePath);
-                    throw new InvalidOperationException($"Failed to open PDF '{Path.GetFileName(filePath)}' (PDFium error {memErr}).");
+                    throw CreateLoadException(fileInfo.Name, memErr);
                 }
             }
             else
@@ -103,6 +188,7 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
                     if (err == PdfiumNative.FPDF_ERR_FILE)
                     {
                         var bytes = File.ReadAllBytes(filePath);
+                        ValidatePdfHeaderBytes(bytes, bytes.Length, fileInfo.Name);
                         memHandle = GCHandle.Alloc(bytes, GCHandleType.Pinned);
                         doc = PdfiumNative.FPDF_LoadMemDocument((byte*)memHandle.AddrOfPinnedObject(), bytes.Length, password);
                         if (doc == IntPtr.Zero)
@@ -112,12 +198,12 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
                             memHandle = default;
                             if (memErr == PdfiumNative.FPDF_ERR_PASSWORD)
                                 throw new PdfPasswordRequiredException(filePath);
-                            throw new InvalidOperationException($"Failed to open PDF '{Path.GetFileName(filePath)}' (PDFium error {memErr}).");
+                            throw CreateLoadException(fileInfo.Name, memErr);
                         }
                     }
                     else
                     {
-                        throw new InvalidOperationException($"Failed to open PDF '{Path.GetFileName(filePath)}' (PDFium error {err}).");
+                        throw CreateLoadException(fileInfo.Name, err);
                     }
                 }
             }
@@ -125,18 +211,26 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
             try
             {
                 var pageCount = PdfiumNative.FPDF_GetPageCount(doc);
+                if (pageCount <= 0)
+                    throw new InvalidDataException($"The PDF file '{fileInfo.Name}' contains no readable pages or is corrupted.");
+
                 var pages = new List<PdfPageInfo>(pageCount);
                 for (var i = 0; i < pageCount; i++)
                 {
                     if (PdfiumNative.FPDF_GetPageSizeByIndexF(doc, i, out var size) != 0)
                     {
-                        pages.Add(new PdfPageInfo(i, size.Width, size.Height));
+                        var (w, h) = SanitizePageDimensions(size.Width, size.Height);
+                        pages.Add(new PdfPageInfo(i, w, h));
                     }
                     else
                     {
                         pages.Add(new PdfPageInfo(i, 612f, 792f));
                     }
                 }
+
+                var rawPermissions = PdfiumNative.FPDF_GetDocPermissions(doc);
+                var permissions = new PdfDocumentPermissions(rawPermissions);
+                var fileVersion = PdfiumNative.FPDF_GetFileVersion(doc, out var ver) != 0 ? ver : 0;
 
                 var title = ReadMetaText(doc, "Title");
                 var author = ReadMetaText(doc, "Author");
@@ -156,9 +250,10 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
                     string.IsNullOrWhiteSpace(keywords) ? null : keywords,
                     string.IsNullOrWhiteSpace(creator) ? null : creator,
                     string.IsNullOrWhiteSpace(producer) ? null : producer,
-                    fileInfo.Exists ? new DateTimeOffset(fileInfo.LastWriteTimeUtc, TimeSpan.Zero) : null);
+                    fileInfo.Exists ? new DateTimeOffset(fileInfo.LastWriteTimeUtc, TimeSpan.Zero) : null,
+                    fileVersion);
 
-                return new PdfiumDocumentSession(doc, docInfo, pages, memHandle, isPasswordProtected: !string.IsNullOrEmpty(password));
+                return new PdfiumDocumentSession(doc, docInfo, pages, permissions, memHandle, isPasswordProtected: !string.IsNullOrEmpty(password));
             }
             catch
             {
@@ -168,6 +263,13 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
             }
         }
     }
+
+    private static Exception CreateLoadException(string fileName, uint pdfiumError) => pdfiumError switch
+    {
+        PdfiumNative.FPDF_ERR_FORMAT or PdfiumNative.FPDF_ERR_PAGE =>
+            new InvalidDataException($"Could not open '{fileName}': {PdfiumNative.DescribeError(pdfiumError)}"),
+        _ => new InvalidOperationException($"Could not open '{fileName}': {PdfiumNative.DescribeError(pdfiumError)}")
+    };
 
     public Task<RenderedPageBitmap> RenderPageAsync(
         int pageIndex,
@@ -180,9 +282,10 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
         bool hideAnnotations = false,
         bool computeLuminanceGrid = true,
         int maxWidthPx = 3200,
-        double maxMegapixels = 12.0)
+        double maxMegapixels = 12.0,
+        bool grayscale = false)
     {
-        return Task.Run(() => RenderPage(pageIndex, targetWidthPx, theme, rotationSteps, ct, customPalette, cropMargins, hideAnnotations, computeLuminanceGrid, maxWidthPx, maxMegapixels), ct);
+        return Task.Run(() => RenderPage(pageIndex, targetWidthPx, theme, rotationSteps, ct, customPalette, cropMargins, hideAnnotations, computeLuminanceGrid, maxWidthPx, maxMegapixels, grayscale), ct);
     }
 
     public unsafe RenderedPageBitmap RenderPage(
@@ -196,7 +299,8 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
         bool hideAnnotations = false,
         bool computeLuminanceGrid = true,
         int maxWidthPx = 3200,
-        double maxMegapixels = 12.0)
+        double maxMegapixels = 12.0,
+        bool grayscale = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if ((uint)pageIndex >= (uint)Pages.Count)
@@ -233,7 +337,10 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
 
                 var page = PdfiumNative.FPDF_LoadPage(_docHandle, pageIndex);
                 if (page == IntPtr.Zero)
-                    throw new InvalidOperationException($"Failed to load PDF page {pageIndex + 1}.");
+                {
+                    var err = PdfiumNative.FPDF_GetLastError();
+                    throw new InvalidOperationException($"Failed to decode PDF page {pageIndex + 1}: {PdfiumNative.DescribeError(err)}");
+                }
 
                 try
                 {
@@ -255,6 +362,8 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
                             var renderFlags = hideAnnotations
                                 ? PdfiumNative.FPDF_LCD_TEXT
                                 : (PdfiumNative.FPDF_ANNOT | PdfiumNative.FPDF_LCD_TEXT);
+                            if (grayscale)
+                                renderFlags |= PdfiumNative.FPDF_GRAYSCALE;
                             PdfiumNative.FPDF_RenderPageBitmap(
                                 bmp,
                                 page,
@@ -408,7 +517,10 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
 
                 var page = PdfiumNative.FPDF_LoadPage(_docHandle, pageIndex);
                 if (page == IntPtr.Zero)
-                    throw new InvalidOperationException($"Failed to load PDF page {pageIndex + 1}.");
+                {
+                    var err = PdfiumNative.FPDF_GetLastError();
+                    throw new InvalidOperationException($"Failed to decode PDF page {pageIndex + 1}: {PdfiumNative.DescribeError(err)}");
+                }
 
                 try
                 {
@@ -508,7 +620,8 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
         bool hideAnnotations = false,
         bool computeLuminanceGrid = true,
         int maxWidthPx = 3200,
-        double maxMegapixels = 12.0)
+        double maxMegapixels = 12.0,
+        bool grayscale = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if ((uint)pageIndex >= (uint)Pages.Count)
@@ -546,7 +659,10 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
 
                 var page = PdfiumNative.FPDF_LoadPage(_docHandle, pageIndex);
                 if (page == IntPtr.Zero)
-                    throw new InvalidOperationException($"Failed to load PDF page {pageIndex + 1}.");
+                {
+                    var err = PdfiumNative.FPDF_GetLastError();
+                    throw new InvalidOperationException($"Failed to decode PDF page {pageIndex + 1}: {PdfiumNative.DescribeError(err)}");
+                }
 
                 try
                 {
@@ -566,6 +682,8 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
                         var renderFlags = hideAnnotations
                             ? PdfiumNative.FPDF_LCD_TEXT
                             : (PdfiumNative.FPDF_ANNOT | PdfiumNative.FPDF_LCD_TEXT);
+                        if (grayscale)
+                            renderFlags |= PdfiumNative.FPDF_GRAYSCALE;
                         PdfiumNative.FPDF_RenderPageBitmap(
                             bmp,
                             page,
@@ -684,7 +802,10 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
 
                 var page = PdfiumNative.FPDF_LoadPage(_docHandle, pageIndex);
                 if (page == IntPtr.Zero)
-                    throw new InvalidOperationException($"Failed to load PDF page {pageIndex + 1}.");
+                {
+                    var err = PdfiumNative.FPDF_GetLastError();
+                    throw new InvalidOperationException($"Failed to decode PDF page {pageIndex + 1}: {PdfiumNative.DescribeError(err)}");
+                }
 
                 try
                 {
@@ -943,7 +1064,8 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
                         }
                     }
 
-                    return new PdfTextSelectionResult(lineRects, textBuilder.ToString().Trim());
+                    var sanitized = PdfTextSanitizer.Sanitize(textBuilder.ToString(), preserveLineBreaks, out var suspectEncoding);
+                    return new PdfTextSelectionResult(lineRects, sanitized.Trim(), suspectEncoding);
                 }
                 finally
                 {
@@ -1062,7 +1184,7 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
                     var lineRects = new List<PdfNormalizedRect>();
                     var sb = new System.Text.StringBuilder();
                     CollectTextRange(page, textPage, start, end - start + 1, lineRects, sb);
-                    var text = sb.ToString().Trim();
+                    var text = PdfTextSanitizer.Sanitize(sb.ToString(), preserveLineBreaks: false, out _).Trim();
                     if (lineRects.Count == 0 || string.IsNullOrWhiteSpace(text))
                         return null;
 
@@ -1159,32 +1281,9 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
                 {
                     if (textBuilder.Length > 0)
                         textBuilder.Append(preserveLineBreaks ? Environment.NewLine : ' ');
-                    for (var k = 0; k < written - 1; k++)
-                    {
-                        var c = (char)buf[k];
-                        if (preserveLineBreaks)
-                        {
-                            if (c == '\r')
-                            {
-                                if (k + 1 < written - 1 && (char)buf[k + 1] == '\n')
-                                    k++;
-                                textBuilder.Append(Environment.NewLine);
-                            }
-                            else if (c == '\n')
-                            {
-                                textBuilder.Append(Environment.NewLine);
-                            }
-                            else
-                            {
-                                textBuilder.Append(c);
-                            }
-                        }
-                        else
-                        {
-                            if (c == '\r' || c == '\n') textBuilder.Append(' ');
-                            else textBuilder.Append(c);
-                        }
-                    }
+                    var rawChunk = MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<ushort, char>(ref buf[0]), written - 1).ToString();
+                    var sanitizedChunk = PdfTextSanitizer.Sanitize(rawChunk, preserveLineBreaks, out _);
+                    textBuilder.Append(sanitizedChunk);
                 }
             }
         }
@@ -1270,7 +1369,8 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
             lock (PdfiumNative.SyncRoot)
             {
                 ObjectDisposedException.ThrowIf(_disposed || _docHandle == IntPtr.Zero, this);
-                return ReadBookmarkSiblings(_docHandle, IntPtr.Zero, ct);
+                var visited = new HashSet<IntPtr>();
+                return ReadBookmarkSiblings(_docHandle, IntPtr.Zero, Pages.Count, visited, depth: 0, ct);
             }
         }, ct);
     }
@@ -1427,15 +1527,16 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
             if (string.IsNullOrWhiteSpace(query))
                 return [];
 
+            var normalizedQuery = PdfTextSanitizer.NormalizeSearchQuery(query);
             var results = new List<SearchMatch>();
             uint flags = 0;
             if (matchCase) flags |= PdfiumNative.FPDF_MATCHCASE;
             if (matchWholeWord) flags |= PdfiumNative.FPDF_MATCHWHOLEWORD;
 
-            var utf16 = new ushort[query.Length + 1];
-            for (var i = 0; i < query.Length; i++)
-                utf16[i] = query[i];
-            utf16[query.Length] = 0;
+            var utf16 = new ushort[normalizedQuery.Length + 1];
+            for (var i = 0; i < normalizedQuery.Length; i++)
+                utf16[i] = normalizedQuery[i];
+            utf16[normalizedQuery.Length] = 0;
 
             for (var pageIndex = 0; pageIndex < Pages.Count; pageIndex++)
             {
@@ -1538,7 +1639,8 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
         {
             var written = PdfiumNative.FPDFText_GetText(textPage, startIndex, count, p);
             if (written <= 1) return string.Empty;
-            return MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<ushort, char>(ref buf[0]), written - 1).ToString();
+            var raw = MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<ushort, char>(ref buf[0]), written - 1).ToString();
+            return PdfTextSanitizer.Sanitize(raw, preserveLineBreaks: true, out _);
         }
     }
 
@@ -1556,41 +1658,112 @@ public sealed class PdfiumDocumentSession : IPdfDocumentSession
         return System.Text.Encoding.Unicode.GetString(buf, 0, (int)bytesNeeded - 2);
     }
 
-    private static unsafe IReadOnlyList<PdfBookmarkNode> ReadBookmarkSiblings(IntPtr doc, IntPtr parent, CancellationToken ct)
+    /// <summary>
+    /// Traverses a bookmark tree with cycle detection, depth capping, and page-index bounds validation.
+    /// Exposed internally so unit tests can verify circular and deeply nested outline trees deterministically.
+    /// </summary>
+    public static IReadOnlyList<PdfBookmarkNode> TraverseBookmarks(
+        IntPtr parent,
+        int pageCount,
+        Func<IntPtr, IntPtr> getFirstChild,
+        Func<IntPtr, IntPtr> getNextSibling,
+        Func<IntPtr, string> getTitle,
+        Func<IntPtr, int?> resolvePageIndex,
+        HashSet<IntPtr> visited,
+        int depth,
+        CancellationToken ct = default,
+        int maxDepth = MaxBookmarkDepth)
     {
+        if (depth >= maxDepth)
+            return [];
+
         var list = new List<PdfBookmarkNode>();
-        var current = PdfiumNative.FPDFBookmark_GetFirstChild(doc, parent);
+        var current = getFirstChild(parent);
         while (current != IntPtr.Zero)
         {
             ct.ThrowIfCancellationRequested();
 
-            var bytes = PdfiumNative.FPDFBookmark_GetTitle(current, null, 0);
-            string title = "(Untitled)";
-            if (bytes > 2)
-            {
-                var buf = new byte[bytes];
-                fixed (byte* ptr = buf)
-                {
-                    PdfiumNative.FPDFBookmark_GetTitle(current, ptr, bytes);
-                }
-                title = System.Text.Encoding.Unicode.GetString(buf, 0, (int)bytes - 2).Trim();
-            }
+            if (!visited.Add(current))
+                break;
 
-            int? targetPage = null;
-            var dest = PdfiumNative.FPDFBookmark_GetDest(doc, current);
-            if (dest != IntPtr.Zero)
-            {
-                var idx = PdfiumNative.FPDFDest_GetDestPageIndex(doc, dest);
-                if (idx >= 0) targetPage = idx;
-            }
+            var title = getTitle(current);
+            var rawIdx = resolvePageIndex(current);
+            int? targetPage = rawIdx is int idx && idx >= 0 && idx < pageCount ? idx : null;
 
-            var children = ReadBookmarkSiblings(doc, current, ct);
+            var children = TraverseBookmarks(
+                current,
+                pageCount,
+                getFirstChild,
+                getNextSibling,
+                getTitle,
+                resolvePageIndex,
+                visited,
+                depth + 1,
+                ct,
+                maxDepth);
             list.Add(new PdfBookmarkNode(title, targetPage, children));
 
-            current = PdfiumNative.FPDFBookmark_GetNextSibling(doc, current);
+            current = getNextSibling(current);
         }
 
         return list;
+    }
+
+    private static unsafe IReadOnlyList<PdfBookmarkNode> ReadBookmarkSiblings(
+        IntPtr doc,
+        IntPtr parent,
+        int pageCount,
+        HashSet<IntPtr> visited,
+        int depth,
+        CancellationToken ct)
+    {
+        return TraverseBookmarks(
+            parent,
+            pageCount,
+            p => PdfiumNative.FPDFBookmark_GetFirstChild(doc, p),
+            n => PdfiumNative.FPDFBookmark_GetNextSibling(doc, n),
+            ReadBookmarkTitle,
+            n => ResolveBookmarkPageIndex(doc, n, pageCount),
+            visited,
+            depth,
+            ct,
+            MaxBookmarkDepth);
+    }
+
+    private static unsafe string ReadBookmarkTitle(IntPtr bookmark)
+    {
+        var bytes = PdfiumNative.FPDFBookmark_GetTitle(bookmark, null, 0);
+        if (bytes <= 2) return "(Untitled)";
+
+        var buf = new byte[bytes];
+        fixed (byte* ptr = buf)
+        {
+            PdfiumNative.FPDFBookmark_GetTitle(bookmark, ptr, bytes);
+        }
+        var title = System.Text.Encoding.Unicode.GetString(buf, 0, (int)bytes - 2).Trim();
+        return string.IsNullOrEmpty(title) ? "(Untitled)" : title;
+    }
+
+    private static int? ResolveBookmarkPageIndex(IntPtr doc, IntPtr bookmark, int pageCount)
+    {
+        var dest = PdfiumNative.FPDFBookmark_GetDest(doc, bookmark);
+        if (dest == IntPtr.Zero)
+        {
+            var action = PdfiumNative.FPDFBookmark_GetAction(bookmark);
+            if (action != IntPtr.Zero && PdfiumNative.FPDFAction_GetType(action) == PdfiumNative.PDFACTION_GOTO)
+            {
+                dest = PdfiumNative.FPDFAction_GetDest(doc, action);
+            }
+        }
+
+        if (dest != IntPtr.Zero)
+        {
+            var idx = PdfiumNative.FPDFDest_GetDestPageIndex(doc, dest);
+            if (idx >= 0 && idx < pageCount)
+                return idx;
+        }
+
+        return null;
     }
 
     private static void ApplyReadingTheme(Span<byte> bgra, ReadingTheme theme, ReadingColorPalette custom)

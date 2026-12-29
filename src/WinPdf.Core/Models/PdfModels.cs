@@ -21,6 +21,47 @@ public readonly record struct ReadingColorPalette(uint BackgroundArgb, uint Fore
     public static ReadingColorPalette DefaultCustom => new(0xFF1B2632, 0xFFE3ECF5);
 }
 
+public readonly record struct PdfDocumentPermissions(uint RawFlags)
+{
+    public const uint FlagPrint = 0x0004u;
+    public const uint FlagModify = 0x0008u;
+    public const uint FlagCopyOrExtract = 0x0010u;
+    public const uint FlagAnnotateAndFillForms = 0x0020u;
+    public const uint FlagFillForms = 0x0100u;
+    public const uint FlagAssemble = 0x0400u;
+    public const uint FlagHighQualityPrint = 0x0800u;
+
+    public static PdfDocumentPermissions All => new(0xFFFFFFFFu);
+
+    /// <summary>Bit 3 (0x0004) or high-res Bit 12 (0x0800): printing is permitted.</summary>
+    public bool CanPrint => (RawFlags & (FlagPrint | FlagHighQualityPrint)) != 0;
+
+    /// <summary>Bit 4 (0x0008): modifying document contents is permitted.</summary>
+    public bool CanModify => (RawFlags & FlagModify) != 0;
+
+    /// <summary>Bit 5 (0x0010): copying or extracting text/graphics is permitted.</summary>
+    public bool CanCopyOrExtract => (RawFlags & FlagCopyOrExtract) != 0;
+
+    /// <summary>Bit 6 (0x0020) or Bit 9 (0x0100): adding annotations or filling interactive forms is permitted.</summary>
+    public bool CanAnnotateOrFillForms => (RawFlags & (FlagAnnotateAndFillForms | FlagFillForms)) != 0;
+
+    /// <summary>Bit 11 (0x0400) or Bit 4 (0x0008): inserting, rotating, reordering, or deleting pages is permitted.</summary>
+    public bool CanAssemble => (RawFlags & (FlagAssemble | FlagModify)) != 0;
+
+    public bool HasAnyRestriction => !(CanPrint && CanModify && CanCopyOrExtract && CanAnnotateOrFillForms && CanAssemble);
+}
+
+public sealed record PdfDocumentComplianceInfo(
+    int FileVersion,
+    bool HasDigitalSignatures,
+    bool IsTaggedPdf,
+    string? PdfAConformance)
+{
+    public bool IsPdf20 => FileVersion >= 20;
+    public bool IsPdfA => !string.IsNullOrWhiteSpace(PdfAConformance);
+    public string VersionDisplay => FileVersion > 0 ? $"{FileVersion / 10}.{FileVersion % 10}" : "Unknown";
+}
+
 public sealed record PdfDocumentInfo(
     string FilePath,
     string FileName,
@@ -32,7 +73,8 @@ public sealed record PdfDocumentInfo(
     string? Keywords = null,
     string? Creator = null,
     string? Producer = null,
-    DateTimeOffset? LastModifiedUtc = null);
+    DateTimeOffset? LastModifiedUtc = null,
+    int FileVersion = 0);
 
 public sealed record PdfPageInfo(
     int PageIndex,
@@ -69,7 +111,8 @@ public sealed record SearchMatch(
 
 public sealed record PdfTextSelectionResult(
     IReadOnlyList<PdfNormalizedRect> LineRects,
-    string SelectedText);
+    string SelectedText,
+    bool HasSuspectTextEncoding = false);
 
 public sealed record PdfLinkHit(
     string? Url,

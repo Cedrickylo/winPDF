@@ -25,6 +25,7 @@ public sealed class RemotePdfDocumentSession : IPdfDocumentSession
         Info = openResult.Info;
         Pages = openResult.Pages;
         IsPasswordProtected = openResult.IsPasswordProtected;
+        Permissions = new PdfDocumentPermissions(openResult.RawPermissions);
         HoldsFileHandle = openResult.HoldsFileHandle;
     }
 
@@ -32,6 +33,7 @@ public sealed class RemotePdfDocumentSession : IPdfDocumentSession
     public IReadOnlyList<PdfPageInfo> Pages { get; }
     public int PageCount => Pages.Count;
     public bool IsPasswordProtected { get; }
+    public PdfDocumentPermissions Permissions { get; }
     public bool HoldsFileHandle { get; }
     public bool IsIsolated => true;
     public int? WorkerProcessId => _channel.WorkerProcessId;
@@ -92,7 +94,8 @@ public sealed class RemotePdfDocumentSession : IPdfDocumentSession
         bool hideAnnotations = false,
         bool computeLuminanceGrid = true,
         int maxWidthPx = 3200,
-        double maxMegapixels = 12.0)
+        double maxMegapixels = 12.0,
+        bool grayscale = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var req = new WorkerRequest
@@ -106,6 +109,7 @@ public sealed class RemotePdfDocumentSession : IPdfDocumentSession
             CustomPalette = customPalette,
             CropMargins = cropMargins,
             HideAnnotations = hideAnnotations,
+            Grayscale = grayscale,
             ComputeLuminanceGrid = computeLuminanceGrid,
             MaxWidthPx = maxWidthPx,
             MaxMegapixels = maxMegapixels
@@ -143,9 +147,10 @@ public sealed class RemotePdfDocumentSession : IPdfDocumentSession
         bool hideAnnotations = false,
         bool computeLuminanceGrid = true,
         int maxWidthPx = 3200,
-        double maxMegapixels = 12.0)
+        double maxMegapixels = 12.0,
+        bool grayscale = false)
     {
-        return RenderPageAsync(pageIndex, targetWidthPx, theme, rotationSteps, ct, customPalette, cropMargins, hideAnnotations, computeLuminanceGrid, maxWidthPx, maxMegapixels)
+        return RenderPageAsync(pageIndex, targetWidthPx, theme, rotationSteps, ct, customPalette, cropMargins, hideAnnotations, computeLuminanceGrid, maxWidthPx, maxMegapixels, grayscale)
             .GetAwaiter().GetResult();
     }
 

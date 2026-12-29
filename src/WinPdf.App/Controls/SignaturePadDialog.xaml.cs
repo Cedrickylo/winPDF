@@ -35,6 +35,11 @@ public sealed partial class SignaturePadDialog : ContentDialog
         {
             SignatureCanvas.RemoveFromVisualTree();
         };
+        Opened += (_, _) =>
+        {
+            if (_isSavedTab) SavedListView.Focus(FocusState.Programmatic);
+            else SignatureNameBox.Focus(FocusState.Programmatic);
+        };
     }
 
     public SavedSignatureEntry? ResultSignature { get; private set; }

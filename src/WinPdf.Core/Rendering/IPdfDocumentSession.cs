@@ -12,6 +12,7 @@ public interface IPdfDocumentSession : IDisposable
     IReadOnlyList<PdfPageInfo> Pages { get; }
     int PageCount { get; }
     bool IsPasswordProtected { get; }
+    PdfDocumentPermissions Permissions { get; }
     bool HoldsFileHandle { get; }
     bool IsIsolated { get; }
     int? WorkerProcessId { get; }
@@ -43,7 +44,8 @@ public interface IPdfDocumentSession : IDisposable
         bool hideAnnotations = false,
         bool computeLuminanceGrid = true,
         int maxWidthPx = 3200,
-        double maxMegapixels = 12.0);
+        double maxMegapixels = 12.0,
+        bool grayscale = false);
 
     RenderedPageBitmap RenderPage(
         int pageIndex,
@@ -56,7 +58,8 @@ public interface IPdfDocumentSession : IDisposable
         bool hideAnnotations = false,
         bool computeLuminanceGrid = true,
         int maxWidthPx = 3200,
-        double maxMegapixels = 12.0);
+        double maxMegapixels = 12.0,
+        bool grayscale = false);
 
     /// <summary>
     /// Renders only a normalized sub-rectangle of a page at the given virtual full-page width,

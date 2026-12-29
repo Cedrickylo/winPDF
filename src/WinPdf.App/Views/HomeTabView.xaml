@@ -37,7 +37,7 @@
                             <TextBlock Text="Open PDF files directly in WinPDF from File Explorer" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                         </StackPanel>
                         <Button Grid.Column="2" Content="Set as default" Style="{StaticResource AccentButtonStyle}" VerticalAlignment="Center" Click="SetDefaultPdfBanner_Click" />
-                        <Button Grid.Column="3" Style="{StaticResource SubtleButtonStyle}" Padding="8" VerticalAlignment="Center" ToolTipService.ToolTip="Dismiss" Click="DismissDefaultPdfBanner_Click">
+                        <Button Grid.Column="3" Style="{StaticResource SubtleButtonStyle}" Padding="8" VerticalAlignment="Center" AutomationProperties.Name="Dismiss default PDF viewer banner" ToolTipService.ToolTip="Dismiss" Click="DismissDefaultPdfBanner_Click">
                             <FontIcon Glyph="&#xE711;" FontSize="12" />
                         </Button>
                     </Grid>
@@ -258,6 +258,7 @@
                                                 CornerRadius="4"
                                                 Style="{StaticResource SubtleButtonStyle}"
                                                 Tag="{x:Bind RecoveryId}"
+                                                AutomationProperties.Name="Discard recovered file"
                                                 ToolTipService.ToolTip="Discard recovered file"
                                                 Click="DiscardSingleRecoveryItem_Click">
                                                 <FontIcon Glyph="&#xE74D;" FontSize="11" />
@@ -465,6 +466,7 @@
                                 <ToggleButton
                                     x:Name="ListViewToggle"
                                     Width="28" Height="28" Padding="0" CornerRadius="4"
+                                    AutomationProperties.Name="List view"
                                     ToolTipService.ToolTip="List view"
                                     Click="ListViewToggle_Click">
                                     <FontIcon Glyph="&#xE8FD;" FontSize="12" />
@@ -472,6 +474,7 @@
                                 <ToggleButton
                                     x:Name="GridViewToggle"
                                     Width="28" Height="28" Padding="0" CornerRadius="4"
+                                    AutomationProperties.Name="Grid view"
                                     ToolTipService.ToolTip="Grid view"
                                     Click="GridViewToggle_Click">
                                     <FontIcon Glyph="&#xF0E2;" FontSize="12" />
@@ -548,6 +551,7 @@
                                                     CornerRadius="4"
                                                     Style="{StaticResource SubtleButtonStyle}"
                                                     Tag="{x:Bind FilePath}"
+                                                    AutomationProperties.Name="Remove from history"
                                                     ToolTipService.ToolTip="Remove from history"
                                                     Click="RemoveRecentItem_Click">
                                                     <FontIcon Glyph="&#xE711;" FontSize="10" />
@@ -595,6 +599,7 @@
                                                             CornerRadius="4"
                                                             Style="{StaticResource SubtleButtonStyle}"
                                                             Tag="{x:Bind FilePath}"
+                                                            AutomationProperties.Name="Remove from history"
                                                             ToolTipService.ToolTip="Remove from history"
                                                             Click="RemoveRecentItem_Click">
                                                             <FontIcon Glyph="&#xE711;" FontSize="9" />

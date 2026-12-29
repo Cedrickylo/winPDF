@@ -6,6 +6,7 @@
     xmlns:canvas="using:Microsoft.Graphics.Canvas.UI.Xaml"
     xmlns:services="using:WinPdf.Core.Services"
     Title="Signature"
+    AutomationProperties.Name="Signature dialog"
     PrimaryButtonText="Use signature"
     CloseButtonText="Cancel"
     DefaultButton="Primary"
@@ -37,14 +38,14 @@
             <Grid>
                 <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                     <TextBlock Text="Ink" FontSize="12" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <Button x:Name="InkBlackBtn" Width="22" Height="22" Padding="0" CornerRadius="11" Background="#141416" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}" BorderThickness="2" Tag="FF141416" Click="InkColor_Click" />
-                    <Button x:Name="InkNavyBtn" Width="22" Height="22" Padding="0" CornerRadius="11" Background="#0B3D91" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" Tag="FF0B3D91" Click="InkColor_Click" />
-                    <Button x:Name="InkRedBtn" Width="22" Height="22" Padding="0" CornerRadius="11" Background="#A61C1C" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" Tag="FFA61C1C" Click="InkColor_Click" />
+                    <Button x:Name="InkBlackBtn" Width="22" Height="22" Padding="0" CornerRadius="11" Background="#141416" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}" BorderThickness="2" Tag="FF141416" AutomationProperties.Name="Black ink color" ToolTipService.ToolTip="Black ink" Click="InkColor_Click" />
+                    <Button x:Name="InkNavyBtn" Width="22" Height="22" Padding="0" CornerRadius="11" Background="#0B3D91" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" Tag="FF0B3D91" AutomationProperties.Name="Navy ink color" ToolTipService.ToolTip="Navy ink" Click="InkColor_Click" />
+                    <Button x:Name="InkRedBtn" Width="22" Height="22" Padding="0" CornerRadius="11" Background="#A61C1C" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" Tag="FFA61C1C" AutomationProperties.Name="Red ink color" ToolTipService.ToolTip="Red ink" Click="InkColor_Click" />
                 </StackPanel>
 
                 <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
                     <TextBlock Text="Width" FontSize="12" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <Slider x:Name="StrokeSlider" Width="96" Minimum="1.5" Maximum="6.0" StepFrequency="0.5" Value="2.5" VerticalAlignment="Center" ValueChanged="StrokeSlider_ValueChanged" />
+                    <Slider x:Name="StrokeSlider" Width="96" Minimum="1.5" Maximum="6.0" StepFrequency="0.5" Value="2.5" VerticalAlignment="Center" AutomationProperties.Name="Signature stroke width" ValueChanged="StrokeSlider_ValueChanged" />
                     <Button Content="Clear" FontSize="12" Padding="10,4" Click="ClearPad_Click" />
                 </StackPanel>
             </Grid>
@@ -84,7 +85,7 @@
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <CheckBox x:Name="SaveForReuseCheck" Content="Save for reuse" IsChecked="True" FontSize="12" VerticalAlignment="Center" />
-                <TextBox x:Name="SignatureNameBox" Grid.Column="1" PlaceholderText="Signature name (optional)" FontSize="12" Height="30" MinHeight="30" />
+                <TextBox x:Name="SignatureNameBox" Grid.Column="1" PlaceholderText="Signature name (optional)" AutomationProperties.Name="Signature name" FontSize="12" Height="30" MinHeight="30" />
             </Grid>
         </StackPanel>
 
@@ -102,7 +103,7 @@
                                 <TextBlock Text="{x:Bind Name}" FontSize="13" FontWeight="SemiBold" />
                                 <TextBlock Text="Saved ink signature" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </StackPanel>
-                            <Button Grid.Column="1" Width="28" Height="28" Padding="0" Style="{StaticResource SubtleButtonStyle}" Tag="{x:Bind Id}" ToolTipService.ToolTip="Delete signature" Click="DeleteSavedSignature_Click">
+                            <Button Grid.Column="1" Width="28" Height="28" Padding="0" Style="{StaticResource SubtleButtonStyle}" Tag="{x:Bind Id}" AutomationProperties.Name="Delete saved signature" ToolTipService.ToolTip="Delete signature" Click="DeleteSavedSignature_Click">
                                 <FontIcon Glyph="&#xE74D;" FontSize="12" />
                             </Button>
                         </Grid>

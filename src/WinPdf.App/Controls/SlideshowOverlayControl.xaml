@@ -54,6 +54,7 @@
                         Style="{StaticResource CaptionUtilityButtonStyle}"
                         Height="44"
                         Foreground="White"
+                        AutomationProperties.Name="Exit slideshow"
                         ToolTipService.ToolTip="Exit slideshow (Esc)"
                         Click="ExitButton_Click">
                         <FontIcon Glyph="&#xE73F;" FontSize="12" />
@@ -63,6 +64,7 @@
                         Style="{StaticResource CaptionCloseButtonStyle}"
                         Height="44"
                         Foreground="White"
+                        AutomationProperties.Name="Close window"
                         ToolTipService.ToolTip="Close window"
                         Click="CloseWindowButton_Click">
                         <FontIcon Glyph="&#xE8BB;" FontSize="11" />
@@ -92,6 +94,7 @@
                     x:Name="PrevSlideBtn"
                     Width="34" Height="32" Padding="0" CornerRadius="16"
                     Background="Transparent" BorderThickness="0"
+                    AutomationProperties.Name="Previous slide"
                     ToolTipService.ToolTip="Previous slide (Left)"
                     Click="PrevSlide_Click">
                     <FontIcon Glyph="&#xE76B;" FontSize="13" Foreground="White" />
@@ -111,6 +114,7 @@
                     x:Name="NextSlideBtn"
                     Width="34" Height="32" Padding="0" CornerRadius="16"
                     Background="Transparent" BorderThickness="0"
+                    AutomationProperties.Name="Next slide"
                     ToolTipService.ToolTip="Next slide (Right / Space)"
                     Click="NextSlide_Click">
                     <FontIcon Glyph="&#xE76C;" FontSize="13" Foreground="White" />
