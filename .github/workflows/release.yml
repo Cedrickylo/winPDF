@@ -126,15 +126,15 @@ jobs:
               throw "Inno Setup 6 (ISCC.exe) could not be found after installation."
           }
 
-      - name: Restore & run unit tests
-        shell: pwsh
-        run: |
-          dotnet test tests/WinPdf.Tests/WinPdf.Tests.csproj -c Release -p:Platform=x64 --verbosity normal
-
       - name: Build WinPDF Windows Installer (x64)
         shell: pwsh
         run: |
           .\installer\build-installer.ps1 -Configuration Release -Runtime win-x64 -Version "${{ steps.meta.outputs.version }}"
+
+      - name: Run unit tests (including published worker isolation tests)
+        shell: pwsh
+        run: |
+          dotnet test tests/WinPdf.Tests/WinPdf.Tests.csproj -c Release -p:Platform=x64 --verbosity minimal
 
       - name: Generate SHA-256 checksum & release notes
         id: pkg
