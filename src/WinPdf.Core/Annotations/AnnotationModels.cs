@@ -198,3 +198,113 @@ public static class AnnotationRotationMath
         return (cx - rotW * 0.5, cy - rotH * 0.5, rotW, rotH);
     }
 }
+
+/// <summary>
+/// Shared numeric limits for annotation styling sliders, custom typed inputs, interactive drag-resize,
+/// and PDF saving/reloading so all layers agree on valid ranges.
+/// </summary>
+public static class AnnotationLimits
+{
+    public const double MinFontSize = 6.0;
+    public const double SliderMinFontSize = 8.0;
+    public const double SliderMaxFontSize = 144.0;
+    public const double MaxFontSize = 200.0;
+
+    public const double MinStrokeWidth = 0.5;
+    public const double SliderMinStrokeWidth = 1.0;
+    public const double SliderMaxStrokeWidth = 14.0;
+    public const double MaxStrokeWidth = 40.0;
+
+    public const double MinOpacityPercent = 1.0;
+    public const double SliderMinOpacityPercent = 10.0;
+    public const double MaxOpacityPercent = 100.0;
+
+    public const double MinEraserBrushSize = 4.0;
+    public const double SliderMinEraserBrushSize = 6.0;
+    public const double SliderMaxEraserBrushSize = 48.0;
+    public const double MaxEraserBrushSize = 120.0;
+
+    public const double MinSignatureWidthPercent = 5.0;
+    public const double SliderMinSignatureWidthPercent = 10.0;
+    public const double SliderMaxSignatureWidthPercent = 45.0;
+    public const double MaxSignatureWidthPercent = 90.0;
+}
+
+/// <summary>
+/// Pure anchor-preserving corner resize math for text annotations (TextBox, AddText, text Links)
+/// so dragging past minimum/maximum font size or page edge limits never drifts the element.
+/// </summary>
+public static class AnnotationResizeMath
+{
+    /// <summary>
+    /// Computes the uniform proportional scale factor when dragging corner <paramref name="corner"/>
+    /// (0=NW, 1=NE, 2=SW, 3=SE) of <paramref name="orig"/> to <paramref name="cur"/> in page coordinates.
+    /// Projects pointer displacement onto the box diagonal from the opposite anchor corner so resizing
+    /// is smooth in all directions and monotonically clamps when dragged past the anchor.
+    /// </summary>
+    public static double ComputeAnchoredTextScale(
+        PdfNormalizedRect orig,
+        int corner,
+        NormalizedPoint cur,
+        double rotationDegrees = 0.0)
+    {
+        var cx = orig.X + orig.Width * 0.5;
+        var cy = orig.Y + orig.Height * 0.5;
+        var (curX, curY) = Math.Abs(rotationDegrees) > 0.05
+            ? AnnotationRotationMath.RotatePoint(cur.X, cur.Y, cx, cy, -rotationDegrees)
+            : (cur.X, cur.Y);
+
+        var anchorX = (corner is 0 or 2) ? (orig.X + orig.Width) : orig.X;
+        var anchorY = (corner is 0 or 1) ? (orig.Y + orig.Height) : orig.Y;
+
+        var spanX = (corner is 0 or 2) ? (anchorX - curX) : (curX - anchorX);
+        var spanY = (corner is 0 or 1) ? (anchorY - curY) : (curY - anchorY);
+
+        var scaleX = spanX / Math.Max(0.0001, orig.Width);
+        var scaleY = spanY / Math.Max(0.0001, orig.Height);
+        return (scaleX + scaleY) * 0.5;
+    }
+
+    /// <summary>
+    /// Positions a resized rectangle of size (<paramref name="newWidth"/>, <paramref name="newHeight"/>)
+    /// so that the corner opposite to <paramref name="corner"/> (0=NW, 1=NE, 2=SW, 3=SE) remains strictly
+    /// pinned at its original page-space location, including when the element is rotated.
+    /// </summary>
+    public static PdfNormalizedRect ComputeAnchoredRect(
+        PdfNormalizedRect orig,
+        int corner,
+        double newWidth,
+        double newHeight,
+        double rotationDegrees = 0.0)
+    {
+        var origCx = orig.X + orig.Width * 0.5;
+        var origCy = orig.Y + orig.Height * 0.5;
+
+        var anchorLocalX = (corner is 0 or 2) ? (orig.X + orig.Width) : orig.X;
+        var anchorLocalY = (corner is 0 or 1) ? (orig.Y + orig.Height) : orig.Y;
+
+        var (anchorPageX, anchorPageY) = Math.Abs(rotationDegrees) > 0.05
+            ? AnnotationRotationMath.RotatePoint(anchorLocalX, anchorLocalY, origCx, origCy, rotationDegrees)
+            : (anchorLocalX, anchorLocalY);
+
+        var dxLocal = (corner is 0 or 2) ? newWidth * 0.5 : -newWidth * 0.5;
+        var dyLocal = (corner is 0 or 1) ? newHeight * 0.5 : -newHeight * 0.5;
+
+        var (offX, offY) = Math.Abs(rotationDegrees) > 0.05
+            ? AnnotationRotationMath.RotatePoint(dxLocal, dyLocal, 0.0, 0.0, rotationDegrees)
+            : (dxLocal, dyLocal);
+
+        var newCx = anchorPageX - offX;
+        var newCy = anchorPageY - offY;
+        return new PdfNormalizedRect(newCx - newWidth * 0.5, newCy - newHeight * 0.5, newWidth, newHeight);
+    }
+
+    /// <summary>
+    /// Returns true if the (possibly rotated) rectangle fits inside the page bounds with the given margin.
+    /// </summary>
+    public static bool FitsWithinPage(PdfNormalizedRect rect, double rotationDegrees = 0.0, double margin = 0.004)
+    {
+        var (x, y, w, h) = AnnotationRotationMath.ComputeRotatedAabb(rect.X, rect.Y, rect.Width, rect.Height, rotationDegrees);
+        return x >= margin && y >= margin && (x + w) <= (1.0 - margin) && (y + h) <= (1.0 - margin);
+    }
+}

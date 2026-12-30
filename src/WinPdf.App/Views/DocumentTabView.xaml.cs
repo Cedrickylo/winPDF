@@ -888,7 +888,10 @@ public sealed partial class DocumentTabView : UserControl
             case nameof(DocumentTabViewModel.ActiveEraserMode):
             case nameof(DocumentTabViewModel.ActiveEraserBrushSize):
             case nameof(DocumentTabViewModel.ActiveAnnotationColorArgb):
+            case nameof(DocumentTabViewModel.ActiveStrokeWidth):
+            case nameof(DocumentTabViewModel.ActiveAnnotationOpacity):
             case nameof(DocumentTabViewModel.ActiveFontSize):
+            case nameof(DocumentTabViewModel.SignatureWidthFraction):
             case nameof(DocumentTabViewModel.SelectedAnnotation):
             case nameof(DocumentTabViewModel.CanUndo):
             case nameof(DocumentTabViewModel.CanRedo):
@@ -1672,17 +1675,28 @@ public sealed partial class DocumentTabView : UserControl
                 EraserStrokeModeBtn.IsChecked = !isBrush;
                 EraserBrushModeBtn.IsChecked = isBrush;
                 EraserBrushSizePanel.Visibility = isBrush ? Visibility.Visible : Visibility.Collapsed;
-                EraserBrushSizeSlider.Value = Math.Clamp(_vm.ActiveEraserBrushSize, 6, 48);
-                EraserBrushSizeLabel.Text = $"{Math.Round(EraserBrushSizeSlider.Value)} px";
+                EraserBrushSizeSlider.Value = Math.Clamp(_vm.ActiveEraserBrushSize, AnnotationLimits.SliderMinEraserBrushSize, AnnotationLimits.SliderMaxEraserBrushSize);
+                EraserBrushSizeInput.Value = Math.Clamp(Math.Round(_vm.ActiveEraserBrushSize), AnnotationLimits.MinEraserBrushSize, AnnotationLimits.MaxEraserBrushSize);
             }
 
-            // Sync sliders to current VM / selected element
-            AnnotStrokeSlider.Value = Math.Clamp(_vm.ActiveStrokeWidth, 1, 14);
-            StrokeWidthLabel.Text = $"{AnnotStrokeSlider.Value:0.0} pt";
-            AnnotOpacitySlider.Value = Math.Clamp(Math.Round(_vm.ActiveAnnotationOpacity * 100), 25, 100);
-            OpacityLabel.Text = $"{Math.Round(AnnotOpacitySlider.Value)}%";
-            AnnotFontSizeSlider.Value = Math.Clamp(Math.Round(_vm.ActiveFontSize), 8, 48);
-            FontSizeLabel.Text = $"{Math.Round(AnnotFontSizeSlider.Value)} pt";
+            // Sync sliders & inline numeric inputs to current VM / selected element
+            var strokeVal = Math.Clamp(_vm.ActiveStrokeWidth, AnnotationLimits.MinStrokeWidth, AnnotationLimits.MaxStrokeWidth);
+            AnnotStrokeSlider.Value = Math.Clamp(strokeVal, AnnotationLimits.SliderMinStrokeWidth, AnnotationLimits.SliderMaxStrokeWidth);
+            StrokeWidthInput.Value = strokeVal;
+
+            var opacityPct = Math.Clamp(Math.Round(_vm.ActiveAnnotationOpacity * 100.0), AnnotationLimits.MinOpacityPercent, AnnotationLimits.MaxOpacityPercent);
+            AnnotOpacitySlider.Value = Math.Clamp(opacityPct, AnnotationLimits.SliderMinOpacityPercent, AnnotationLimits.MaxOpacityPercent);
+            OpacityInput.Value = opacityPct;
+
+            var fontVal = Math.Clamp(Math.Round(_vm.ActiveFontSize), AnnotationLimits.MinFontSize, AnnotationLimits.MaxFontSize);
+            AnnotFontSizeSlider.Value = Math.Clamp(fontVal, AnnotationLimits.SliderMinFontSize, AnnotationLimits.SliderMaxFontSize);
+            FontSizeInput.Value = fontVal;
+
+            var sigPct = sel?.Kind == AnnotationToolKind.Signature
+                ? Math.Clamp(Math.Round(sel.Bounds.Width * 100.0), AnnotationLimits.MinSignatureWidthPercent, AnnotationLimits.MaxSignatureWidthPercent)
+                : Math.Clamp(Math.Round(_vm.SignatureWidthFraction * 100.0), AnnotationLimits.MinSignatureWidthPercent, AnnotationLimits.MaxSignatureWidthPercent);
+            SigWidthSlider.Value = Math.Clamp(sigPct, AnnotationLimits.SliderMinSignatureWidthPercent, AnnotationLimits.SliderMaxSignatureWidthPercent);
+            SigSizeInput.Value = sigPct;
 
             // Selected Element Inline Editor
             if (sel is not null)
@@ -2049,7 +2063,7 @@ public sealed partial class DocumentTabView : UserControl
 
         if (sel.Kind is AnnotationToolKind.AddText or AnnotationToolKind.TextBox)
         {
-            sel.FontSize = Math.Clamp(sel.FontSize * factor, 8, 56);
+            sel.FontSize = Math.Clamp(sel.FontSize * factor, AnnotationLimits.SliderMinFontSize, AnnotationLimits.MaxFontSize);
             _vm.ActiveFontSize = sel.FontSize;
         }
 
@@ -2841,16 +2855,21 @@ public sealed partial class DocumentTabView : UserControl
         foreach (var swatch in new[] { SwatchYellow, SwatchOrange, SwatchGreen, SwatchTeal, SwatchCyan, SwatchBlue, SwatchIndigo, SwatchPurple, SwatchPink, SwatchRed, SwatchBrown, SwatchSlate, SwatchGray, SwatchBlack })
             swatch.IsEnabled = canStyleTools;
         AnnotStrokeSlider.IsEnabled = canStyleTools;
+        StrokeWidthInput.IsEnabled = canStyleTools;
         StrokeOptionsPanel.Opacity = canStyleTools ? 1.0 : 0.42;
         AnnotOpacitySlider.IsEnabled = canStyleTools;
+        OpacityInput.IsEnabled = canStyleTools;
         OpacityOptionsPanel.Opacity = canStyleTools ? 1.0 : 0.42;
         AnnotFontSizeSlider.IsEnabled = canStyleTools;
+        FontSizeInput.IsEnabled = canStyleTools;
         FontSizeOptionsPanel.Opacity = canStyleTools ? 1.0 : 0.42;
         EraserStrokeModeBtn.IsEnabled = perms.CanAnnotateOrFillForms;
         EraserBrushModeBtn.IsEnabled = perms.CanAnnotateOrFillForms;
         EraserBrushSizeSlider.IsEnabled = perms.CanAnnotateOrFillForms;
+        EraserBrushSizeInput.IsEnabled = perms.CanAnnotateOrFillForms;
         EraserOptionsPanel.Opacity = perms.CanAnnotateOrFillForms ? 1.0 : 0.42;
         SigWidthSlider.IsEnabled = perms.CanAnnotateOrFillForms;
+        SigSizeInput.IsEnabled = perms.CanAnnotateOrFillForms;
         SignatureOptionsPanel.Opacity = perms.CanAnnotateOrFillForms ? 1.0 : 0.42;
 
         // Organize tools (sub-toolbar, overflow, and Document Inspector)
@@ -3141,23 +3160,77 @@ public sealed partial class DocumentTabView : UserControl
 
     private void AnnotStrokeSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
-        if (StrokeWidthLabel is not null) StrokeWidthLabel.Text = $"{e.NewValue:0.0} pt";
-        if (_syncingControls || _vm is null) return;
+        if (_syncingControls) return;
+        if (StrokeWidthInput is not null) StrokeWidthInput.Value = e.NewValue;
+        if (_vm is null) return;
         _vm.UpdateSelectedAnnotationStrokeWidth(e.NewValue);
+    }
+
+    private void StrokeWidthInput_ValueCommitted(double val)
+    {
+        if (_vm is null) return;
+        var clamped = Math.Clamp(Math.Round(val, 1), AnnotationLimits.MinStrokeWidth, AnnotationLimits.MaxStrokeWidth);
+        _syncingControls = true;
+        try
+        {
+            AnnotStrokeSlider.Value = Math.Clamp(clamped, AnnotStrokeSlider.Minimum, AnnotStrokeSlider.Maximum);
+            StrokeWidthInput.Value = clamped;
+        }
+        finally
+        {
+            _syncingControls = false;
+        }
+        _vm.UpdateSelectedAnnotationStrokeWidth(clamped);
     }
 
     private void AnnotOpacitySlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
-        if (OpacityLabel is not null) OpacityLabel.Text = $"{Math.Round(e.NewValue)}%";
-        if (_syncingControls || _vm is null) return;
+        if (_syncingControls) return;
+        if (OpacityInput is not null) OpacityInput.Value = Math.Round(e.NewValue);
+        if (_vm is null) return;
         _vm.UpdateSelectedAnnotationOpacity(e.NewValue / 100.0);
+    }
+
+    private void OpacityInput_ValueCommitted(double val)
+    {
+        if (_vm is null) return;
+        var clamped = Math.Clamp(Math.Round(val), AnnotationLimits.MinOpacityPercent, AnnotationLimits.MaxOpacityPercent);
+        _syncingControls = true;
+        try
+        {
+            AnnotOpacitySlider.Value = Math.Clamp(clamped, AnnotOpacitySlider.Minimum, AnnotOpacitySlider.Maximum);
+            OpacityInput.Value = clamped;
+        }
+        finally
+        {
+            _syncingControls = false;
+        }
+        _vm.UpdateSelectedAnnotationOpacity(clamped / 100.0);
     }
 
     private void AnnotFontSizeSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
-        if (FontSizeLabel is not null) FontSizeLabel.Text = $"{Math.Round(e.NewValue)} pt";
-        if (_syncingControls || _vm is null) return;
+        if (_syncingControls) return;
+        if (FontSizeInput is not null) FontSizeInput.Value = Math.Round(e.NewValue);
+        if (_vm is null) return;
         _vm.UpdateSelectedAnnotationFontSize(e.NewValue);
+    }
+
+    private void FontSizeInput_ValueCommitted(double val)
+    {
+        if (_vm is null) return;
+        var clamped = Math.Clamp(Math.Round(val), AnnotationLimits.MinFontSize, AnnotationLimits.MaxFontSize);
+        _syncingControls = true;
+        try
+        {
+            AnnotFontSizeSlider.Value = Math.Clamp(clamped, AnnotFontSizeSlider.Minimum, AnnotFontSizeSlider.Maximum);
+            FontSizeInput.Value = clamped;
+        }
+        finally
+        {
+            _syncingControls = false;
+        }
+        _vm.UpdateSelectedAnnotationFontSize(clamped);
     }
 
     private void EraserModeBtn_Click(object sender, RoutedEventArgs e)
@@ -3169,15 +3242,52 @@ public sealed partial class DocumentTabView : UserControl
 
     private void EraserBrushSizeSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
-        if (EraserBrushSizeLabel is not null) EraserBrushSizeLabel.Text = $"{Math.Round(e.NewValue)} px";
-        if (_syncingControls || _vm is null) return;
+        if (_syncingControls) return;
+        if (EraserBrushSizeInput is not null) EraserBrushSizeInput.Value = Math.Round(e.NewValue);
+        if (_vm is null) return;
         _vm.ActiveEraserBrushSize = e.NewValue;
+    }
+
+    private void EraserBrushSizeInput_ValueCommitted(double val)
+    {
+        if (_vm is null) return;
+        var clamped = Math.Clamp(Math.Round(val), AnnotationLimits.MinEraserBrushSize, AnnotationLimits.MaxEraserBrushSize);
+        _syncingControls = true;
+        try
+        {
+            EraserBrushSizeSlider.Value = Math.Clamp(clamped, EraserBrushSizeSlider.Minimum, EraserBrushSizeSlider.Maximum);
+            EraserBrushSizeInput.Value = clamped;
+        }
+        finally
+        {
+            _syncingControls = false;
+        }
+        _vm.ActiveEraserBrushSize = clamped;
     }
 
     private void SigWidthSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
-        if (SigSizeLabel is not null) SigSizeLabel.Text = $"{Math.Round(e.NewValue)}%";
-        if (_vm is not null) _vm.SignatureWidthFraction = e.NewValue / 100.0;
+        if (_syncingControls) return;
+        if (SigSizeInput is not null) SigSizeInput.Value = Math.Round(e.NewValue);
+        if (_vm is null) return;
+        _vm.UpdateSelectedSignatureWidthFraction(e.NewValue / 100.0);
+    }
+
+    private void SigSizeInput_ValueCommitted(double val)
+    {
+        if (_vm is null) return;
+        var clamped = Math.Clamp(Math.Round(val), AnnotationLimits.MinSignatureWidthPercent, AnnotationLimits.MaxSignatureWidthPercent);
+        _syncingControls = true;
+        try
+        {
+            SigWidthSlider.Value = Math.Clamp(clamped, SigWidthSlider.Minimum, SigWidthSlider.Maximum);
+            SigSizeInput.Value = clamped;
+        }
+        finally
+        {
+            _syncingControls = false;
+        }
+        _vm.UpdateSelectedSignatureWidthFraction(clamped / 100.0);
     }
 
     private void UndoAnnot_Click(object sender, RoutedEventArgs e) => Undo();
@@ -3450,7 +3560,7 @@ public sealed partial class DocumentTabView : UserControl
                 Kind = AnnotationToolKind.AddText,
                 Bounds = bounds,
                 ColorArgb = _vm.ActiveAnnotationColorArgb == 0xFFFFD400 ? 0xFF141416 : _vm.ActiveAnnotationColorArgb,
-                FontSize = Math.Clamp(estimatedFontSize, 8.0, 48.0),
+                FontSize = Math.Clamp(estimatedFontSize, AnnotationLimits.MinFontSize, AnnotationLimits.MaxFontSize),
                 Opacity = 1.0,
                 BackgroundCoverArgb = 0xFFFFFFFF,
                 Text = input.Text.Trim()

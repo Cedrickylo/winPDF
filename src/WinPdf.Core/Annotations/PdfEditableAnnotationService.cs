@@ -577,14 +577,15 @@ public static partial class PdfEditableAnnotationService
         var bs = ResolveDict(bsItem);
         if (bs is null || !bs.Elements.ContainsKey("/W")) return fallback;
         var w = ReadReal(bs.Elements["/W"]);
-        return w >= 0 ? Math.Clamp(w, 0.5, 16.0) : fallback;
+        return w >= 0 ? Math.Clamp(w, AnnotationLimits.MinStrokeWidth, AnnotationLimits.MaxStrokeWidth) : fallback;
     }
 
     private static double ParseFontSizeFromDa(string da, double fallback)
     {
         if (string.IsNullOrWhiteSpace(da)) return fallback;
         var m = DaFontSizeRegex().Match(da);
-        if (m.Success && double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var sz) && sz >= 6 && sz <= 72)
+        if (m.Success && double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var sz) &&
+            sz >= AnnotationLimits.MinFontSize && sz <= AnnotationLimits.MaxFontSize)
             return sz;
         return fallback;
     }

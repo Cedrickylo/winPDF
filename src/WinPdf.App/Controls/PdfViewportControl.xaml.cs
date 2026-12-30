@@ -2416,29 +2416,33 @@ public sealed partial class PdfViewportControl : UserControl
             else
             {
                 _manipulatedMoved = true;
-                var newRect = ComputeResizedRect(_origBounds, _resizeCorner, norm, _origRotationDegrees);
-                _manipulatingItem.Bounds = newRect;
+                var isTextResizable = _manipulatingItem.Kind is AnnotationToolKind.AddText or AnnotationToolKind.TextBox
+                    || (_manipulatingItem.Kind == AnnotationToolKind.Link && !string.IsNullOrWhiteSpace(_manipulatingItem.LinkDisplayText));
 
-                if (_origStrokes is not null && _manipulatingItem.Strokes.Count == _origStrokes.Count &&
-                    _origBounds.Width > 0.0001 && _origBounds.Height > 0.0001)
+                if (isTextResizable && _origBounds.Height > 0.005)
                 {
-                    for (var s = 0; s < _origStrokes.Count; s++)
+                    ResizeTextAnnotationAnchored(slot, vm, _manipulatingItem, _origBounds, _origFontSize, _origRotationDegrees, _resizeCorner, norm);
+                }
+                else
+                {
+                    var newRect = ComputeResizedRect(_origBounds, _resizeCorner, norm, _origRotationDegrees);
+                    _manipulatingItem.Bounds = newRect;
+
+                    if (_origStrokes is not null && _manipulatingItem.Strokes.Count == _origStrokes.Count &&
+                        _origBounds.Width > 0.0001 && _origBounds.Height > 0.0001)
                     {
-                        var src = _origStrokes[s];
-                        var dst = _manipulatingItem.Strokes[s];
-                        for (var p = 0; p < src.Count; p++)
+                        for (var s = 0; s < _origStrokes.Count; s++)
                         {
-                            var u = (src[p].X - _origBounds.X) / _origBounds.Width;
-                            var v = (src[p].Y - _origBounds.Y) / _origBounds.Height;
-                            dst[p] = new NormalizedPoint(newRect.X + u * newRect.Width, newRect.Y + v * newRect.Height, src[p].Pressure);
+                            var src = _origStrokes[s];
+                            var dst = _manipulatingItem.Strokes[s];
+                            for (var p = 0; p < src.Count; p++)
+                            {
+                                var u = (src[p].X - _origBounds.X) / _origBounds.Width;
+                                var v = (src[p].Y - _origBounds.Y) / _origBounds.Height;
+                                dst[p] = new NormalizedPoint(newRect.X + u * newRect.Width, newRect.Y + v * newRect.Height, src[p].Pressure);
+                            }
                         }
                     }
-                }
-
-                if (_manipulatingItem.Kind is AnnotationToolKind.AddText or AnnotationToolKind.TextBox && _origBounds.Height > 0.005)
-                {
-                    var scaleY = newRect.Height / _origBounds.Height;
-                    _manipulatingItem.FontSize = Math.Clamp(_origFontSize * scaleY, 8.0, 56.0);
                 }
             }
 
@@ -2982,7 +2986,7 @@ public sealed partial class PdfViewportControl : UserControl
             return;
         }
 
-        var size = Math.Clamp(vm.ActiveEraserBrushSize, 6.0, 48.0);
+        var size = Math.Clamp(vm.ActiveEraserBrushSize, AnnotationLimits.MinEraserBrushSize, AnnotationLimits.MaxEraserBrushSize);
         var ellipse = new Ellipse
         {
             Width = size,
@@ -3004,7 +3008,7 @@ public sealed partial class PdfViewportControl : UserControl
         if (vm is null) return;
 
         var isBrushMode = vm.ActiveEraserMode == EraserMode.Brush;
-        var brushDiameterPx = Math.Clamp(vm.ActiveEraserBrushSize, 6.0, 48.0);
+        var brushDiameterPx = Math.Clamp(vm.ActiveEraserBrushSize, AnnotationLimits.MinEraserBrushSize, AnnotationLimits.MaxEraserBrushSize);
         var radiusNormX = isBrushMode
             ? (brushDiameterPx * 0.5) / Math.Max(1.0, slot.LogicalWidth)
             : (isTouch ? 0.022 : 0.014);
@@ -3464,6 +3468,148 @@ public sealed partial class PdfViewportControl : UserControl
         }
 
         return new PdfNormalizedRect(left, top, Math.Max(minW, right - left), Math.Max(minH, bottom - top));
+    }
+
+    private static void ResizeTextAnnotationAnchored(
+        PageSlot slot,
+        DocumentTabViewModel vm,
+        AnnotationItem item,
+        PdfNormalizedRect origBounds,
+        double origFontSize,
+        double origRotationDegrees,
+        int corner,
+        NormalizedPoint norm)
+    {
+        var scale = AnnotationResizeMath.ComputeAnchoredTextScale(origBounds, corner, norm, origRotationDegrees);
+        var minFs = Math.Min(AnnotationLimits.SliderMinFontSize, origFontSize);
+        var maxFs = Math.Max(AnnotationLimits.SliderMaxFontSize, origFontSize);
+        var desiredFontSize = Math.Clamp(origFontSize * scale, minFs, maxFs);
+
+        var pageInfo = (uint)slot.PageIndex < (uint)vm.Session.Pages.Count ? vm.Session.Pages[slot.PageIndex] : null;
+        var normRot = ((vm.RotationSteps % 4) + 4) % 4;
+        var visualPageWidthPt = pageInfo is null
+            ? 612.0
+            : (normRot is 1 or 3 ? pageInfo.HeightPoints : pageInfo.WidthPoints);
+        var ptToDip = slot.LogicalWidth / Math.Max(1.0, visualPageWidthPt);
+
+        double maxMeasureW;
+        if (normRot == 0)
+        {
+            var availNormW = (corner is 0 or 2)
+                ? Math.Max(0.06, (origBounds.X + origBounds.Width) - 0.004)
+                : Math.Max(0.06, 0.996 - origBounds.X);
+            maxMeasureW = Math.Max(40.0, availNormW * slot.LogicalWidth - 4.0);
+        }
+        else
+        {
+            maxMeasureW = Math.Max(40.0, slot.LogicalWidth * 0.94);
+        }
+
+        // Allow shrinking even if the original box started closer to the page border than the default 0.004 margin.
+        var (origMinX, origMinY, origAabbW, origAabbH) = AnnotationRotationMath.ComputeRotatedAabb(
+            origBounds.X, origBounds.Y, origBounds.Width, origBounds.Height, origRotationDegrees);
+        var minXLimit = Math.Min(0.004, origMinX);
+        var minYLimit = Math.Min(0.004, origMinY);
+        var maxXLimit = Math.Max(0.996, origMinX + origAabbW);
+        var maxYLimit = Math.Max(0.996, origMinY + origAabbH);
+
+        bool TryComputeForFont(double candidateFs, out PdfNormalizedRect rect)
+        {
+            var (mw, mh) = MeasureTextAnnotationNormalizedSize(slot, item, candidateFs, maxMeasureW, ptToDip, vm.RotationSteps);
+            rect = AnnotationResizeMath.ComputeAnchoredRect(origBounds, corner, mw, mh, origRotationDegrees);
+            var (rx, ry, rw, rh) = AnnotationRotationMath.ComputeRotatedAabb(rect.X, rect.Y, rect.Width, rect.Height, origRotationDegrees);
+            return rx >= minXLimit && ry >= minYLimit && (rx + rw) <= maxXLimit && (ry + rh) <= maxYLimit;
+        }
+
+        if (TryComputeForFont(desiredFontSize, out var fittedRect))
+        {
+            item.FontSize = desiredFontSize;
+            item.Bounds = fittedRect;
+            return;
+        }
+
+        // Binary-search the largest font size that fits within page boundaries while keeping the opposite corner strictly anchored.
+        var lo = minFs;
+        var hi = desiredFontSize;
+        var bestFs = lo;
+        TryComputeForFont(lo, out var bestRect);
+        if (desiredFontSize > lo)
+        {
+            for (var iter = 0; iter < 9; iter++)
+            {
+                var mid = (lo + hi) * 0.5;
+                if (TryComputeForFont(mid, out var midRect))
+                {
+                    bestFs = mid;
+                    bestRect = midRect;
+                    lo = mid;
+                }
+                else
+                {
+                    hi = mid;
+                }
+            }
+        }
+
+        item.FontSize = bestFs;
+        item.Bounds = bestRect;
+    }
+
+    private static (double NormWidth, double NormHeight) MeasureTextAnnotationNormalizedSize(
+        PageSlot slot,
+        AnnotationItem item,
+        double fontSize,
+        double maxWidthDip,
+        double ptToDip,
+        int rotationSteps)
+    {
+        var clampedFs = Math.Clamp(fontSize, AnnotationLimits.MinFontSize, AnnotationLimits.MaxFontSize);
+        Size desired;
+        if (item.Kind == AnnotationToolKind.TextBox)
+        {
+            var padX = 4.5 * ptToDip;
+            var padY = 3.0 * ptToDip;
+            var tb = new TextBlock
+            {
+                Text = item.Text,
+                FontFamily = new FontFamily("Arial"),
+                FontSize = clampedFs * ptToDip,
+                TextWrapping = TextWrapping.Wrap,
+                MaxWidth = maxWidthDip
+            };
+            var box = new Border
+            {
+                BorderThickness = new Thickness(Math.Max(0.75, 1.0 * ptToDip)),
+                Padding = new Thickness(padX, padY, padX, padY),
+                Child = tb
+            };
+            box.Measure(new Size(maxWidthDip + padX * 2.0 + 4.0, double.PositiveInfinity));
+            desired = box.DesiredSize;
+        }
+        else
+        {
+            var text = item.Kind == AnnotationToolKind.Link ? (item.LinkDisplayText ?? string.Empty) : item.Text;
+            var tb = new TextBlock
+            {
+                Text = text,
+                FontFamily = new FontFamily("Arial"),
+                FontSize = clampedFs * ptToDip,
+                TextWrapping = TextWrapping.Wrap,
+                MaxWidth = maxWidthDip
+            };
+            tb.Measure(new Size(maxWidthDip, double.PositiveInfinity));
+            desired = tb.DesiredSize;
+        }
+
+        if (desired.Width <= 1 || desired.Height <= 1 || slot.LogicalWidth <= 10 || slot.LogicalHeight <= 10)
+            return (item.Bounds.Width, item.Bounds.Height);
+
+        var normRot = ((rotationSteps % 4) + 4) % 4;
+        var nw = Math.Clamp((desired.Width + 4.0) / slot.LogicalWidth, 0.015, 0.96);
+        var nh = Math.Clamp((desired.Height + 2.0) / slot.LogicalHeight, 0.014, 0.92);
+        if (normRot is 1 or 3)
+            (nw, nh) = (nh, nw);
+        return (nw, nh);
     }
 
     private void ClearAllSlots()
@@ -5197,14 +5343,14 @@ public sealed partial class PdfViewportControl : UserControl
 
             case AnnotationToolKind.TextBox:
             {
-                var maxW = Math.Max(40, slot.LogicalWidth - x - 12);
+                var maxW = Math.Max(40, slot.LogicalWidth - x - 4);
                 var padX = 4.5 * ptToDip;
                 var padY = 3.0 * ptToDip;
                 var tb = new TextBlock
                 {
                     Text = item.Text,
                     FontFamily = new FontFamily("Arial"),
-                    FontSize = Math.Clamp(item.FontSize, 8.0, 64.0) * ptToDip,
+                    FontSize = Math.Clamp(item.FontSize, AnnotationLimits.MinFontSize, AnnotationLimits.MaxFontSize) * ptToDip,
                     Foreground = new SolidColorBrush(color),
                     TextWrapping = TextWrapping.Wrap,
                     MaxWidth = maxW
@@ -5229,12 +5375,12 @@ public sealed partial class PdfViewportControl : UserControl
 
             case AnnotationToolKind.AddText:
             {
-                var maxW = Math.Max(40, slot.LogicalWidth - x - 12);
+                var maxW = Math.Max(40, slot.LogicalWidth - x - 4);
                 var tb = new TextBlock
                 {
                     Text = item.Text,
                     FontFamily = new FontFamily("Arial"),
-                    FontSize = Math.Clamp(item.FontSize, 8.0, 64.0) * ptToDip,
+                    FontSize = Math.Clamp(item.FontSize, AnnotationLimits.MinFontSize, AnnotationLimits.MaxFontSize) * ptToDip,
                     Foreground = new SolidColorBrush(color),
                     TextWrapping = TextWrapping.Wrap,
                     MaxWidth = maxW,
@@ -5350,13 +5496,13 @@ public sealed partial class PdfViewportControl : UserControl
 
                 if (!string.IsNullOrWhiteSpace(item.LinkDisplayText))
                 {
-                    var maxW = Math.Max(40, slot.LogicalWidth - x - 12);
+                    var maxW = Math.Max(40, slot.LogicalWidth - x - 4);
                     var linkColor = item.ColorArgb == 0xFFFFD400 ? Color.FromArgb(255, 0, 102, 204) : color;
                     var tb = new TextBlock
                     {
                         Text = item.LinkDisplayText,
                         FontFamily = new FontFamily("Arial"),
-                        FontSize = Math.Clamp(item.FontSize, 8.0, 64.0) * ptToDip,
+                        FontSize = Math.Clamp(item.FontSize, AnnotationLimits.MinFontSize, AnnotationLimits.MaxFontSize) * ptToDip,
                         Foreground = new SolidColorBrush(linkColor),
                         TextDecorations = Windows.UI.Text.TextDecorations.Underline,
                         TextWrapping = TextWrapping.Wrap,

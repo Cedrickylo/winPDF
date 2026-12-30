@@ -201,7 +201,7 @@ public static class ContextMenuBuilder
         if (item.Kind is AnnotationToolKind.AddText or AnnotationToolKind.TextBox or AnnotationToolKind.Link)
         {
             var (fontBtn, fontMenu) = MakeSubMenu("Font size", "\uE8D2", canMutateItem);
-            foreach (var sz in new[] { 10.0, 12.0, 14.0, 18.0, 24.0, 32.0 })
+            foreach (var sz in new[] { 10.0, 12.0, 14.0, 18.0, 24.0, 32.0, 48.0, 72.0, 96.0 })
             {
                 fontMenu.Items.Add(MakeMenuItem($"{sz:0} pt", null, () => { flyout.Hide(); actions.SetSelectedFontSize(sz); }, isEnabled: canMutateItem));
             }

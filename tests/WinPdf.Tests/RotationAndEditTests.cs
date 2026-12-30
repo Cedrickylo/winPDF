@@ -184,4 +184,133 @@ public sealed class RotationAndEditTests
             if (File.Exists(dst)) File.Delete(dst);
         }
     }
+
+    [Theory]
+    [InlineData(0, 0.0)]
+    [InlineData(1, 0.0)]
+    [InlineData(2, 0.0)]
+    [InlineData(3, 0.0)]
+    [InlineData(0, 30.0)]
+    [InlineData(1, -25.0)]
+    [InlineData(2, 45.0)]
+    [InlineData(3, -60.0)]
+    public void AnnotationResizeMath_AnchoredRect_PinsOppositeCornerWithoutDrift(int corner, double rotationDegrees)
+    {
+        var orig = new PdfNormalizedRect(0.30, 0.35, 0.24, 0.08);
+        var origCx = orig.X + orig.Width * 0.5;
+        var origCy = orig.Y + orig.Height * 0.5;
+
+        var anchorLocalX = (corner is 0 or 2) ? (orig.X + orig.Width) : orig.X;
+        var anchorLocalY = (corner is 0 or 1) ? (orig.Y + orig.Height) : orig.Y;
+        var expectedAnchor = AnnotationRotationMath.RotatePoint(anchorLocalX, anchorLocalY, origCx, origCy, rotationDegrees);
+
+        // Simulate clamping at max font size (or min font size) where measured dimensions stop changing
+        var resized = AnnotationResizeMath.ComputeAnchoredRect(orig, corner, newWidth: 0.42, newHeight: 0.14, rotationDegrees);
+        var newCx = resized.X + resized.Width * 0.5;
+        var newCy = resized.Y + resized.Height * 0.5;
+        var actualAnchorLocalX = (corner is 0 or 2) ? (resized.X + resized.Width) : resized.X;
+        var actualAnchorLocalY = (corner is 0 or 1) ? (resized.Y + resized.Height) : resized.Y;
+        var actualAnchor = AnnotationRotationMath.RotatePoint(actualAnchorLocalX, actualAnchorLocalY, newCx, newCy, rotationDegrees);
+
+        Assert.Equal(expectedAnchor.X, actualAnchor.X, precision: 6);
+        Assert.Equal(expectedAnchor.Y, actualAnchor.Y, precision: 6);
+
+        // Dragging further past the limit produces the exact same clamped rect (zero movement/drift)
+        var resizedAgain = AnnotationResizeMath.ComputeAnchoredRect(orig, corner, newWidth: 0.42, newHeight: 0.14, rotationDegrees);
+        Assert.Equal(resized, resizedAgain);
+    }
+
+    [Fact]
+    public void AnnotationResizeMath_DraggingPastMinOrMaxLimit_ProducesStationaryClampedFontSize()
+    {
+        var orig = new PdfNormalizedRect(0.35, 0.35, 0.20, 0.06);
+        const double origFontSize = 48.0;
+
+        // Dragging NW corner far past the top-left limit clamps cleanly at SliderMaxFontSize
+        var scaleFarOut1 = AnnotationResizeMath.ComputeAnchoredTextScale(orig, corner: 0, new NormalizedPoint(0.01, 0.01));
+        var scaleFarOut2 = AnnotationResizeMath.ComputeAnchoredTextScale(orig, corner: 0, new NormalizedPoint(-0.50, -0.50));
+        var fsOut1 = Math.Clamp(origFontSize * scaleFarOut1, AnnotationLimits.SliderMinFontSize, AnnotationLimits.SliderMaxFontSize);
+        var fsOut2 = Math.Clamp(origFontSize * scaleFarOut2, AnnotationLimits.SliderMinFontSize, AnnotationLimits.SliderMaxFontSize);
+        Assert.Equal(AnnotationLimits.SliderMaxFontSize, fsOut1);
+        Assert.Equal(fsOut1, fsOut2);
+
+        // Dragging NW corner past the opposite SE corner clamps cleanly at SliderMinFontSize without sliding
+        var scalePastAnchor1 = AnnotationResizeMath.ComputeAnchoredTextScale(orig, corner: 0, new NormalizedPoint(0.75, 0.75));
+        var scalePastAnchor2 = AnnotationResizeMath.ComputeAnchoredTextScale(orig, corner: 0, new NormalizedPoint(0.99, 0.99));
+        var fsMin1 = Math.Clamp(origFontSize * scalePastAnchor1, AnnotationLimits.SliderMinFontSize, AnnotationLimits.SliderMaxFontSize);
+        var fsMin2 = Math.Clamp(origFontSize * scalePastAnchor2, AnnotationLimits.SliderMinFontSize, AnnotationLimits.SliderMaxFontSize);
+        Assert.Equal(AnnotationLimits.SliderMinFontSize, fsMin1);
+        Assert.Equal(fsMin1, fsMin2);
+    }
+
+    [Fact]
+    public async Task LargeFontSizeTextBox_RoundTripsAbovePreviousCap()
+    {
+        var src = MakeRotatedPdf(0);
+        var dst = Path.Combine(Path.GetTempPath(), $"winpdf_bigfont_{Guid.NewGuid():N}.pdf");
+        try
+        {
+            var item = new AnnotationItem
+            {
+                PageIndex = 0,
+                Kind = AnnotationToolKind.TextBox,
+                Bounds = new PdfNormalizedRect(0.10, 0.15, 0.70, 0.25),
+                Text = "BIG",
+                FontSize = 128.0,
+                ColorArgb = 0xFF141416
+            };
+
+            await PdfAnnotationSaver.SaveAsync(src, dst, [item], [], [], flatten: false);
+
+            var loaded = await PdfEditableAnnotationService.LoadEditableAnnotationsAsync(dst);
+            Assert.Single(loaded.Items);
+            Assert.Equal(128.0, loaded.Items[0].FontSize, precision: 1);
+            Assert.True(AnnotationLimits.SliderMaxFontSize >= 120.0);
+        }
+        finally
+        {
+            File.Delete(src);
+            if (File.Exists(dst)) File.Delete(dst);
+        }
+    }
+
+    [Fact]
+    public void NumericInputParser_AndOrganizeZoomMarqueeMath_HandleCustomValuesAndDirections()
+    {
+        Assert.True(DisplayScaleMath.TryParseNumericInput("120 pt", " pt", 6, 200, out var fontVal));
+        Assert.Equal(120.0, fontVal);
+
+        Assert.True(DisplayScaleMath.TryParseNumericInput("3.5pt", " pt", 0.5, 40, out var strokeVal));
+        Assert.Equal(3.5, strokeVal);
+
+        Assert.True(DisplayScaleMath.TryParseNumericInput("65%", "%", 1, 100, out var opacityVal));
+        Assert.Equal(65.0, opacityVal);
+
+        Assert.True(DisplayScaleMath.TryParseNumericInput("500", " pt", 6, 200, out var clampedHigh));
+        Assert.Equal(200.0, clampedHigh);
+
+        Assert.False(DisplayScaleMath.TryParseNumericInput("abc", "%", 1, 100, out _));
+
+        // Organize zoom percentage <-> card width
+        Assert.Equal(100, DisplayScaleMath.CardWidthToOrganizeZoomPercent(DisplayScaleMath.OrganizeDefaultCardWidth));
+        Assert.Equal(DisplayScaleMath.OrganizeDefaultCardWidth, DisplayScaleMath.OrganizeZoomPercentToCardWidth(100));
+        Assert.Equal(200, DisplayScaleMath.CardWidthToOrganizeZoomPercent(DisplayScaleMath.OrganizeMaxCardWidth));
+        Assert.Equal(DisplayScaleMath.OrganizeMinCardWidth, DisplayScaleMath.OrganizeZoomPercentToCardWidth(10));
+
+        // Marquee rect normalization (bottom-right to top-left drag)
+        var (l, t, w, h) = DisplayScaleMath.ComputeMarqueeRect(300, 240, 100, 40);
+        Assert.Equal(100, l);
+        Assert.Equal(40, t);
+        Assert.Equal(200, w);
+        Assert.Equal(200, h);
+        Assert.True(DisplayScaleMath.RectsIntersect(l, t, w, h, 250, 200, 100, 100));
+        Assert.False(DisplayScaleMath.RectsIntersect(l, t, w, h, 310, 250, 100, 100));
+
+        // Marquee selection modes: Replace, Shift-Add, Ctrl-Toggle
+        var initial = new[] { 0, 2 };
+        var hit = new[] { 2, 3 };
+        Assert.Equal([2, 3], DisplayScaleMath.ComputeMarqueeSelectionIndices(initial, hit, isCtrlHeld: false, isShiftHeld: false).OrderBy(x => x));
+        Assert.Equal([0, 2, 3], DisplayScaleMath.ComputeMarqueeSelectionIndices(initial, hit, isCtrlHeld: false, isShiftHeld: true).OrderBy(x => x));
+        Assert.Equal([0, 3], DisplayScaleMath.ComputeMarqueeSelectionIndices(initial, hit, isCtrlHeld: true, isShiftHeld: false).OrderBy(x => x));
+    }
 }

@@ -588,7 +588,7 @@ public static class PdfAnnotationSaver
             var clean = text.Replace("\r\n", "\n").Trim();
             if (string.IsNullOrEmpty(clean)) continue;
             var lines = clean.Split('\n');
-            var fs = Math.Clamp(fontSize, 8.0, 64.0);
+            var fs = Math.Clamp(fontSize, AnnotationLimits.MinFontSize, AnnotationLimits.MaxFontSize);
             var lineStepNorm = (fs * 1.3) / Math.Max(1.0, transform.VisualHeight);
 
             for (var lineIdx = 0; lineIdx < lines.Length; lineIdx++)
@@ -848,7 +848,7 @@ public static class PdfAnnotationSaver
             var b = (item.ColorArgb & 0xFF) / 255.0;
             annot.Elements["/DA"] = new PdfString(
                 string.Format(CultureInfo.InvariantCulture, "/Helv {0:F1} Tf {1:F3} {2:F3} {3:F3} rg",
-                    Math.Clamp(item.FontSize, 8, 64), r, g, b));
+                    Math.Clamp(item.FontSize, AnnotationLimits.MinFontSize, AnnotationLimits.MaxFontSize), r, g, b));
         }
         else if (item.Kind is AnnotationToolKind.Line or AnnotationToolKind.Arrow && item.Strokes.Count > 0 && item.Strokes[0].Count >= 2)
         {
@@ -1374,7 +1374,7 @@ public static class PdfAnnotationSaver
                 var drawRect = rect;
                 var bgFill = XColor.FromArgb((int)Math.Clamp(item.Opacity * 230, 60, 240), 255, 253, 240);
                 gfx.DrawRoundedRectangle(new XPen(color, 1.0), new XSolidBrush(bgFill), drawRect, new XSize(3, 3));
-                var font = new XFont("Arial", Math.Clamp(item.FontSize, 8, 64), XFontStyleEx.Regular);
+                var font = new XFont("Arial", Math.Clamp(item.FontSize, AnnotationLimits.MinFontSize, AnnotationLimits.MaxFontSize), XFontStyleEx.Regular);
                 var padX = Math.Min(4.5, drawRect.Width * 0.12);
                 var padY = Math.Min(3.0, drawRect.Height * 0.14);
                 var tf = new XTextFormatter(gfx);
@@ -1391,7 +1391,7 @@ public static class PdfAnnotationSaver
                 {
                     gfx.DrawRectangle(new XSolidBrush(ToXColor(bgArgb, 1.0)), drawRect);
                 }
-                var font = new XFont("Arial", Math.Clamp(item.FontSize, 8, 64), XFontStyleEx.Regular);
+                var font = new XFont("Arial", Math.Clamp(item.FontSize, AnnotationLimits.MinFontSize, AnnotationLimits.MaxFontSize), XFontStyleEx.Regular);
                 var tf = new XTextFormatter(gfx);
                 tf.DrawString(item.Text, font, new XSolidBrush(color), drawRect);
                 break;
@@ -1470,7 +1470,7 @@ public static class PdfAnnotationSaver
             item.Bounds.Y * pageH,
             Math.Max(90, item.Bounds.Width * pageW),
             Math.Max(20, item.Bounds.Height * pageH));
-        var font = new XFont("Arial", Math.Clamp(item.FontSize, 8, 48), XFontStyleEx.Underline);
+        var font = new XFont("Arial", Math.Clamp(item.FontSize, AnnotationLimits.MinFontSize, AnnotationLimits.MaxFontSize), XFontStyleEx.Underline);
         var color = ToXColor(item.ColorArgb == 0xFFFFD400 ? 0xFF0066CC : item.ColorArgb, item.Opacity);
         var tf = new XTextFormatter(gfx);
         tf.DrawString(item.LinkDisplayText, font, new XSolidBrush(color), rect);

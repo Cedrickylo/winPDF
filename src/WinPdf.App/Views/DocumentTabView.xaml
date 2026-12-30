@@ -1546,8 +1546,18 @@
                                     <!-- Stroke Width -->
                                     <StackPanel x:Name="StrokeOptionsPanel" Spacing="2">
                                         <Grid>
-                                            <TextBlock Text="Stroke width" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                            <TextBlock x:Name="StrokeWidthLabel" Text="2.5 pt" FontSize="11" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                            <TextBlock Text="Stroke width" FontSize="12" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            <controls:InlineNumericValue
+                                                x:Name="StrokeWidthInput"
+                                                HorizontalAlignment="Right"
+                                                Unit=" pt"
+                                                DecimalPlaces="1"
+                                                MinValue="0.5"
+                                                MaxValue="40"
+                                                Value="2.5"
+                                                AccessibleName="Stroke width"
+                                                ToolTipText="Click or tap to type a custom stroke width (0.5–40 pt)"
+                                                ValueCommitted="StrokeWidthInput_ValueCommitted" />
                                         </Grid>
                                         <Slider x:Name="AnnotStrokeSlider" Minimum="1" Maximum="14" StepFrequency="0.5" Value="2.5" ValueChanged="AnnotStrokeSlider_ValueChanged" />
                                     </StackPanel>
@@ -1555,10 +1565,20 @@
                                     <!-- Opacity -->
                                     <StackPanel x:Name="OpacityOptionsPanel" Spacing="2">
                                         <Grid>
-                                            <TextBlock Text="Opacity" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                            <TextBlock x:Name="OpacityLabel" Text="100%" FontSize="11" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                            <TextBlock Text="Opacity" FontSize="12" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            <controls:InlineNumericValue
+                                                x:Name="OpacityInput"
+                                                HorizontalAlignment="Right"
+                                                Unit="%"
+                                                DecimalPlaces="0"
+                                                MinValue="1"
+                                                MaxValue="100"
+                                                Value="100"
+                                                AccessibleName="Opacity"
+                                                ToolTipText="Click or tap to type a custom opacity (1%–100%)"
+                                                ValueCommitted="OpacityInput_ValueCommitted" />
                                         </Grid>
-                                        <Slider x:Name="AnnotOpacitySlider" Minimum="25" Maximum="100" StepFrequency="5" Value="100" ValueChanged="AnnotOpacitySlider_ValueChanged" />
+                                        <Slider x:Name="AnnotOpacitySlider" Minimum="10" Maximum="100" StepFrequency="5" Value="100" ValueChanged="AnnotOpacitySlider_ValueChanged" />
                                     </StackPanel>
 
                                     <!-- Eraser Options (Stroke vs Brush area) -->
@@ -1574,8 +1594,18 @@
                                         </Grid>
                                         <StackPanel x:Name="EraserBrushSizePanel" Visibility="Collapsed" Spacing="2">
                                             <Grid>
-                                                <TextBlock Text="Brush size" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                                <TextBlock x:Name="EraserBrushSizeLabel" Text="18 px" FontSize="11" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                                <TextBlock Text="Brush size" FontSize="12" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                <controls:InlineNumericValue
+                                                    x:Name="EraserBrushSizeInput"
+                                                    HorizontalAlignment="Right"
+                                                    Unit=" px"
+                                                    DecimalPlaces="0"
+                                                    MinValue="4"
+                                                    MaxValue="120"
+                                                    Value="18"
+                                                    AccessibleName="Eraser brush size"
+                                                    ToolTipText="Click or tap to type a custom brush size (4–120 px)"
+                                                    ValueCommitted="EraserBrushSizeInput_ValueCommitted" />
                                             </Grid>
                                             <Slider x:Name="EraserBrushSizeSlider" Minimum="6" Maximum="48" StepFrequency="2" Value="18" AutomationProperties.Name="Eraser brush size" ValueChanged="EraserBrushSizeSlider_ValueChanged" />
                                         </StackPanel>
@@ -1584,17 +1614,37 @@
                                     <!-- Text Size -->
                                     <StackPanel x:Name="FontSizeOptionsPanel" Spacing="2">
                                         <Grid>
-                                            <TextBlock Text="Text size" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                            <TextBlock x:Name="FontSizeLabel" Text="13 pt" FontSize="11" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                            <TextBlock Text="Text size" FontSize="12" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            <controls:InlineNumericValue
+                                                x:Name="FontSizeInput"
+                                                HorizontalAlignment="Right"
+                                                Unit=" pt"
+                                                DecimalPlaces="0"
+                                                MinValue="6"
+                                                MaxValue="200"
+                                                Value="13"
+                                                AccessibleName="Annotation text size"
+                                                ToolTipText="Click or tap to type a custom text size (6–200 pt)"
+                                                ValueCommitted="FontSizeInput_ValueCommitted" />
                                         </Grid>
-                                        <Slider x:Name="AnnotFontSizeSlider" Minimum="8" Maximum="48" StepFrequency="1" Value="13" AutomationProperties.Name="Annotation text size" ValueChanged="AnnotFontSizeSlider_ValueChanged" />
+                                        <Slider x:Name="AnnotFontSizeSlider" Minimum="8" Maximum="144" StepFrequency="1" Value="13" AutomationProperties.Name="Annotation text size" ValueChanged="AnnotFontSizeSlider_ValueChanged" />
                                     </StackPanel>
 
                                     <!-- Signature Controls -->
                                     <StackPanel x:Name="SignatureOptionsPanel" Visibility="Collapsed" Spacing="6">
                                         <Grid>
-                                            <TextBlock Text="Signature size" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                            <TextBlock x:Name="SigSizeLabel" Text="24%" FontSize="11" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                            <TextBlock Text="Signature size" FontSize="12" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            <controls:InlineNumericValue
+                                                x:Name="SigSizeInput"
+                                                HorizontalAlignment="Right"
+                                                Unit="%"
+                                                DecimalPlaces="0"
+                                                MinValue="5"
+                                                MaxValue="90"
+                                                Value="24"
+                                                AccessibleName="Signature size"
+                                                ToolTipText="Click or tap to type a custom signature size (5%–90%)"
+                                                ValueCommitted="SigSizeInput_ValueCommitted" />
                                         </Grid>
                                         <Slider x:Name="SigWidthSlider" Minimum="10" Maximum="45" StepFrequency="1" Value="24" AutomationProperties.Name="Signature size" ValueChanged="SigWidthSlider_ValueChanged" />
                                         <Button x:Name="InspectorDrawSigBtn" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="10,6" Click="OpenSignaturePad_Click">

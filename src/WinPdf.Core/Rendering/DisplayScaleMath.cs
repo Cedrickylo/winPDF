@@ -126,6 +126,139 @@ public static class DisplayScaleMath
         return (clampedX, clampedY);
     }
 
+    public const double OrganizeMinCardWidth = 120.0;
+    public const double OrganizeDefaultCardWidth = 188.0;
+    public const double OrganizeMaxCardWidth = 376.0;
+    public const int OrganizeMinZoomPercent = 64;
+    public const int OrganizeMaxZoomPercent = 200;
+
+    /// <summary>
+    /// Converts an Organize view card width in DIPs to a display zoom percentage (188 DIPs = 100%).
+    /// </summary>
+    public static int CardWidthToOrganizeZoomPercent(double cardWidth)
+    {
+        if (double.IsNaN(cardWidth) || double.IsInfinity(cardWidth))
+            return 100;
+        var pct = (int)Math.Round((cardWidth / OrganizeDefaultCardWidth) * 100.0, MidpointRounding.AwayFromZero);
+        return Math.Clamp(pct, OrganizeMinZoomPercent, OrganizeMaxZoomPercent);
+    }
+
+    /// <summary>
+    /// Converts an Organize view zoom percentage back to a clamped card width in DIPs.
+    /// </summary>
+    public static double OrganizeZoomPercentToCardWidth(double zoomPercent)
+    {
+        if (double.IsNaN(zoomPercent) || double.IsInfinity(zoomPercent))
+            return OrganizeDefaultCardWidth;
+        var clampedPct = Math.Clamp(zoomPercent, OrganizeMinZoomPercent, OrganizeMaxZoomPercent);
+        var width = Math.Round((clampedPct / 100.0) * OrganizeDefaultCardWidth, MidpointRounding.AwayFromZero);
+        return Math.Clamp(width, OrganizeMinCardWidth, OrganizeMaxCardWidth);
+    }
+
+    /// <summary>
+    /// Parses a user-typed numeric string with an optional trailing unit (e.g. "72 pt", "150%", "2.5")
+    /// and clamps it into [<paramref name="min"/>, <paramref name="max"/>].
+    /// </summary>
+    public static bool TryParseNumericInput(
+        string? raw,
+        string? unitSuffix,
+        double min,
+        double max,
+        out double clampedValue)
+    {
+        clampedValue = min;
+        if (string.IsNullOrWhiteSpace(raw))
+            return false;
+
+        var s = raw.Trim();
+        if (!string.IsNullOrWhiteSpace(unitSuffix))
+        {
+            var trimmedUnit = unitSuffix.Trim();
+            if (s.EndsWith(trimmedUnit, StringComparison.OrdinalIgnoreCase))
+                s = s[..^trimmedUnit.Length].Trim();
+        }
+
+        // Also tolerate common trailing symbols if user typed them
+        s = s.TrimEnd('%').Trim();
+        if (s.Length == 0)
+            return false;
+
+        if (!double.TryParse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.CurrentCulture, out var parsed) &&
+            !double.TryParse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out parsed))
+        {
+            return false;
+        }
+
+        if (double.IsNaN(parsed) || double.IsInfinity(parsed))
+            return false;
+
+        clampedValue = Math.Clamp(parsed, min, max);
+        return true;
+    }
+
+    /// <summary>
+    /// Normalizes a rubber-band marquee rectangle from any drag direction into non-negative (Left, Top, Width, Height).
+    /// </summary>
+    public static (double Left, double Top, double Width, double Height) ComputeMarqueeRect(
+        double startX,
+        double startY,
+        double currentX,
+        double currentY)
+    {
+        var left = Math.Min(startX, currentX);
+        var top = Math.Min(startY, currentY);
+        var width = Math.Abs(currentX - startX);
+        var height = Math.Abs(currentY - startY);
+        return (left, top, width, height);
+    }
+
+    /// <summary>
+    /// Returns true if two axis-aligned rectangles overlap with positive area.
+    /// </summary>
+    public static bool RectsIntersect(
+        double aLeft, double aTop, double aWidth, double aHeight,
+        double bLeft, double bTop, double bWidth, double bHeight)
+    {
+        if (aWidth <= 0 || aHeight <= 0 || bWidth <= 0 || bHeight <= 0)
+            return false;
+        return aLeft < bLeft + bWidth &&
+               aLeft + aWidth > bLeft &&
+               aTop < bTop + bHeight &&
+               aTop + aHeight > bTop;
+    }
+
+    /// <summary>
+    /// Computes the resulting selection set for a rubber-band marquee drag following Windows Explorer semantics:
+    /// plain drag replaces selection; Shift adds intersected items; Ctrl toggles intersected items against the initial snapshot.
+    /// </summary>
+    public static HashSet<int> ComputeMarqueeSelectionIndices(
+        IReadOnlyCollection<int> initialSelected,
+        IReadOnlyCollection<int> intersectedIndices,
+        bool isCtrlHeld,
+        bool isShiftHeld)
+    {
+        if (isCtrlHeld)
+        {
+            var result = new HashSet<int>(initialSelected);
+            foreach (var idx in intersectedIndices)
+            {
+                if (!result.Add(idx))
+                    result.Remove(idx);
+            }
+            return result;
+        }
+
+        if (isShiftHeld)
+        {
+            var result = new HashSet<int>(initialSelected);
+            foreach (var idx in intersectedIndices)
+                result.Add(idx);
+            return result;
+        }
+
+        return new HashSet<int>(intersectedIndices);
+    }
+
     /// <summary>
     /// Computes the native physical pixel width to rasterize a PDF page in the main viewport
     /// given its logical DIP width, current zoom factor, and display rasterization scale.

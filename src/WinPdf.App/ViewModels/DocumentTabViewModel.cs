@@ -92,9 +92,9 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
         IsLeftPaneOpen = prefs.DefaultNavPaneOpen;
         HideAnnotations = prefs.DefaultHideAnnotations;
         HighlightFormFields = prefs.DefaultHighlightFormFields;
-        ActiveFontSize = Math.Clamp(prefs.DefaultFontSize, 8.0, 48.0);
+        ActiveFontSize = Math.Clamp(prefs.DefaultFontSize, AnnotationLimits.MinFontSize, AnnotationLimits.MaxFontSize);
         ActiveEraserMode = (EraserMode)Math.Clamp(prefs.DefaultEraserMode, 0, 1);
-        ActiveEraserBrushSize = Math.Clamp(prefs.DefaultEraserBrushSize, 6.0, 48.0);
+        ActiveEraserBrushSize = Math.Clamp(prefs.DefaultEraserBrushSize, AnnotationLimits.MinEraserBrushSize, AnnotationLimits.MaxEraserBrushSize);
 
         PageCount = session.PageCount;
         CurrentPageNumber = session.PageCount > 0 ? 1 : 0;
@@ -507,6 +507,40 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
                     isCalloutBox: false);
             }
             AnnotationsStore.RecordMutation(SelectedAnnotation, before, "Change Font Size", coalesceKey: "fontsize");
+        }
+    }
+
+    public void UpdateSelectedSignatureWidthFraction(double fraction)
+    {
+        var clamped = Math.Clamp(fraction, AnnotationLimits.MinSignatureWidthPercent / 100.0, AnnotationLimits.MaxSignatureWidthPercent / 100.0);
+        SignatureWidthFraction = clamped;
+        if (SelectedAnnotation is { Kind: AnnotationToolKind.Signature } sel && sel.Bounds.Width > 0.0001)
+        {
+            var before = AnnotationStore.CaptureSnapshot(sel);
+            var b = sel.Bounds;
+            var scale = clamped / b.Width;
+            var nw = Math.Clamp(clamped, 0.04, 0.94);
+            var nh = Math.Clamp(b.Height * scale, 0.02, 0.94);
+            var cx = b.X + b.Width * 0.5;
+            var cy = b.Y + b.Height * 0.5;
+            var nx = Math.Clamp(cx - nw * 0.5, 0.005, Math.Max(0.005, 0.995 - nw));
+            var ny = Math.Clamp(cy - nh * 0.5, 0.005, Math.Max(0.005, 0.995 - nh));
+
+            if (sel.Strokes.Count > 0 && b.Height > 0.0001)
+            {
+                foreach (var s in sel.Strokes)
+                {
+                    for (var i = 0; i < s.Count; i++)
+                    {
+                        var u = (s[i].X - b.X) / b.Width;
+                        var v = (s[i].Y - b.Y) / b.Height;
+                        s[i] = new NormalizedPoint(nx + u * nw, ny + v * nh, s[i].Pressure);
+                    }
+                }
+            }
+
+            sel.Bounds = new PdfNormalizedRect(nx, ny, nw, nh);
+            AnnotationsStore.RecordMutation(sel, before, "Resize Signature", coalesceKey: "sigsize");
         }
     }
 
@@ -971,8 +1005,8 @@ public sealed partial class DocumentTabViewModel : TabItemViewModelBase
 
         var pageInfo = Session.Pages[Math.Clamp(pageIndex, 0, Math.Max(0, Session.Pages.Count - 1))];
         var pageAspect = pageInfo.AspectRatio; // width / height
-        var normW = Math.Clamp(SignatureWidthFraction, 0.08, 0.65);
-        var normH = Math.Clamp((normW * pageAspect) / Math.Max(0.4, sig.AspectRatio), 0.03, 0.35);
+        var normW = Math.Clamp(SignatureWidthFraction, AnnotationLimits.MinSignatureWidthPercent / 100.0, AnnotationLimits.MaxSignatureWidthPercent / 100.0);
+        var normH = Math.Clamp((normW * pageAspect) / Math.Max(0.4, sig.AspectRatio), 0.03, 0.70);
 
         var left = Math.Clamp(centerX - normW * 0.5, 0.01, 1.0 - normW - 0.01);
         var top = Math.Clamp(centerY - normH * 0.5, 0.01, 1.0 - normH - 0.01);
