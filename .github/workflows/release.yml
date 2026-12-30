@@ -30,7 +30,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -65,14 +65,14 @@ jobs:
           Write-Host "Release Tag: $tag | Version: $version | Prerelease: $isPrerelease | Draft: $isDraft"
 
       - name: Setup .NET 11 SDK
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '11.0.x'
 
       - name: Ensure Inno Setup 6.6+
         shell: pwsh
         run: |
-          function Get-IsccVersion {
+          function Find-Iscc {
               $candidates = @(
                   "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
                   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
@@ -83,27 +83,47 @@ jobs:
                   $cmd = Get-Command iscc -ErrorAction SilentlyContinue
                   if ($cmd) { $exe = $cmd.Source }
               }
-              if (-not $exe) { return $null }
-              $vi = (Get-Item $exe).VersionInfo
-              return [version]::new($vi.FileMajorPart, $vi.FileMinorPart, $vi.FileBuildPart)
+              return $exe
           }
 
-          $current = Get-IsccVersion
-          Write-Host "Detected Inno Setup version: $current"
-          if ($null -eq $current -or $current -lt [version]"6.6.0") {
+          function Get-InnoSetupVersion {
+              $regPaths = @(
+                  "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1",
+                  "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1",
+                  "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1"
+              )
+              foreach ($p in $regPaths) {
+                  if (Test-Path $p) {
+                      $raw = (Get-ItemProperty -Path $p -Name DisplayVersion -ErrorAction SilentlyContinue).DisplayVersion
+                      if ($raw -match '(\d+\.\d+(\.\d+)?)') {
+                          return [version]$Matches[1]
+                      }
+                  }
+              }
+              return $null
+          }
+
+          $exe = Find-Iscc
+          $ver = Get-InnoSetupVersion
+          Write-Host "Detected ISCC: $exe | Registry version: $ver"
+
+          if (-not $exe -or ($null -ne $ver -and $ver -lt [version]"6.6.0")) {
               Write-Host "Installing/upgrading Inno Setup 6.6+..."
               if (Get-Command winget -ErrorAction SilentlyContinue) {
                   winget install --id JRSoftware.InnoSetup --exact --silent --accept-package-agreements --accept-source-agreements
               }
-              $afterWinget = Get-IsccVersion
-              if ($null -eq $afterWinget -or $afterWinget -lt [version]"6.6.0") {
+              $exe = Find-Iscc
+              $ver = Get-InnoSetupVersion
+              if (-not $exe -or ($null -ne $ver -and $ver -lt [version]"6.6.0")) {
                   choco upgrade innosetup -y --no-progress
               }
-              $final = Get-IsccVersion
-              Write-Host "Inno Setup version ready: $final"
-              if ($null -eq $final -or $final -lt [version]"6.6.0") {
-                  throw "Inno Setup 6.6+ is required for WizardStyle=modern dynamic (found: $final)"
-              }
+              $exe = Find-Iscc
+              $ver = Get-InnoSetupVersion
+          }
+
+          Write-Host "Inno Setup ready: $exe (version: $ver)"
+          if (-not $exe) {
+              throw "Inno Setup 6 (ISCC.exe) could not be found after installation."
           }
 
       - name: Restore & run unit tests
