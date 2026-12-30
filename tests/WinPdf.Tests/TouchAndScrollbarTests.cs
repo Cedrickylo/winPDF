@@ -811,4 +811,114 @@ public sealed class TouchAndScrollbarTests
         Assert.Equal(0, leftX);
         Assert.Equal(0, clampedY);
     }
+
+    [Fact]
+    public void TouchPinchArbitration_BlocksSingleFingerObjectHitDuringMultiTouchOrPen()
+    {
+        // Clean first touch on an idle page slot is allowed to begin single-finger tap/drag immediately
+        Assert.False(TouchPinchArbitration.ShouldIgnoreSingleFingerTouchStart(
+            isPenDown: false,
+            isTwoFingerGesture: false,
+            activeTouchContactCount: 0,
+            isExistingContact: false));
+
+        // Finger 2 landing while Finger 1 is already tracked in _touchContacts MUST be ignored
+        Assert.True(TouchPinchArbitration.ShouldIgnoreSingleFingerTouchStart(
+            isPenDown: false,
+            isTwoFingerGesture: false,
+            activeTouchContactCount: 1,
+            isExistingContact: false));
+
+        // Touch during an active 2-finger gesture or while stylus is down MUST be ignored
+        Assert.True(TouchPinchArbitration.ShouldIgnoreSingleFingerTouchStart(
+            isPenDown: false,
+            isTwoFingerGesture: true,
+            activeTouchContactCount: 1,
+            isExistingContact: true));
+        Assert.True(TouchPinchArbitration.ShouldIgnoreSingleFingerTouchStart(
+            isPenDown: true,
+            isTwoFingerGesture: false,
+            activeTouchContactCount: 0,
+            isExistingContact: false));
+    }
+
+    [Fact]
+    public void TouchPinchArbitration_SelectsNativeVsManualPinchSafely()
+    {
+        // Select tool (System manipulation), no child capture, all contacts on DM-compatible surfaces -> native 120fps pinch
+        Assert.True(TouchPinchArbitration.ShouldUseNativeTwoFingerPinch(
+            isReflowMode: false,
+            slotUsesSystemManipulation: true,
+            wasChildCapturingTouch: false,
+            allContactsSupportNativePinch: true));
+
+        // Finger 1 landed on a movable object and captured slot.Grid -> must use manual pinch takeover
+        Assert.False(TouchPinchArbitration.ShouldUseNativeTwoFingerPinch(
+            isReflowMode: false,
+            slotUsesSystemManipulation: true,
+            wasChildCapturingTouch: true,
+            allContactsSupportNativePinch: true));
+
+        // Either finger landed on a non-DM element (e.g. selected adorner, pin, or form control) -> manual pinch
+        Assert.False(TouchPinchArbitration.ShouldUseNativeTwoFingerPinch(
+            isReflowMode: false,
+            slotUsesSystemManipulation: true,
+            wasChildCapturingTouch: false,
+            allContactsSupportNativePinch: false));
+
+        // Active annotation/drawing tool (ManipulationModes.None) or Reflow mode -> manual pinch
+        Assert.False(TouchPinchArbitration.ShouldUseNativeTwoFingerPinch(
+            isReflowMode: false,
+            slotUsesSystemManipulation: false,
+            wasChildCapturingTouch: false,
+            allContactsSupportNativePinch: true));
+        Assert.False(TouchPinchArbitration.ShouldUseNativeTwoFingerPinch(
+            isReflowMode: true,
+            slotUsesSystemManipulation: true,
+            wasChildCapturingTouch: false,
+            allContactsSupportNativePinch: true));
+    }
+
+    [Fact]
+    public void TouchPinchArbitration_BodySlopAndRightClickHoldTimingAreSnappy()
+    {
+        // Sub-slop micro-jitter while placing 2nd finger does not nudge an object
+        Assert.False(TouchPinchArbitration.HasExceededBodyTouchMoveSlop(3.0, 4.0)); // dist 5 < 6
+        Assert.True(TouchPinchArbitration.HasExceededBodyTouchMoveSlop(6.0, 0.0));
+        Assert.False(TouchPinchArbitration.HasExceededBodyTouchMoveSlop(double.NaN, 10.0));
+
+        // Touch right-click long-press is snappy (350ms, far faster than ~900ms Windows default)
+        Assert.InRange(TouchPinchArbitration.TouchRightClickHoldMs, 280.0, 400.0);
+    }
+
+    [Fact]
+    public void TouchPinchArbitration_CaptureLostRemovesContactUnlessSuppressed()
+    {
+        // Suppressed capture loss during internal rollback/handoff keeps the finger tracked for pinch
+        Assert.False(TouchPinchArbitration.ShouldRemoveContactOnCaptureLost(suppressCaptureLossRemoval: true));
+
+        // Any unsuppressed capture loss removes the contact so ghost fingers can never block subsequent taps
+        Assert.True(TouchPinchArbitration.ShouldRemoveContactOnCaptureLost(suppressCaptureLossRemoval: false));
+    }
+
+    [Fact]
+    public void TouchPinchArbitration_AdornerHitBoxAlwaysEnclosesTouchHitRadiusAcrossAllZoomLevels()
+    {
+        foreach (var zoom in new[] { 0.25, 0.5, 0.75, 1.0, 1.5, 2.5, 5.0 })
+        {
+            var m = TouchPinchArbitration.ComputeAdornerTouchMetrics(zoom, isTouch: true);
+
+            // Visual ManipulationMode=None hit box half-size must strictly exceed the touch hit-test radius
+            // so every matched touch press on a resize/rotation handle lands on the non-DM visual target.
+            Assert.True(m.RotHitSize * 0.5 > m.RotHitRadius, $"RotHitSize too small at zoom {zoom}");
+            Assert.True(m.HandleHitSize * 0.5 > m.HandleHitRadius, $"HandleHitSize too small at zoom {zoom}");
+
+            // At standard zoom levels (0.5x–1.5x), screen-space touch footprint remains generous (~52–56 DIP)
+            if (zoom is >= 0.5 and <= 1.5)
+            {
+                Assert.InRange(m.RotHitSize * zoom, 50.0, 62.0);
+                Assert.InRange(m.HandleHitSize * zoom, 46.0, 58.0);
+            }
+        }
+    }
 }

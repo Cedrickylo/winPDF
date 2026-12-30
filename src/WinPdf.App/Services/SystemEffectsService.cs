@@ -6,6 +6,8 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
+using Windows.System.Power;
 using Windows.UI;
 using Windows.UI.ViewManagement;
 using WinPdf.Core.Services;
@@ -24,6 +26,7 @@ public static class SystemEffectsService
     private static readonly ConditionalWeakTable<MenuFlyout, MenuFlyoutBackdropWatcher> _menuWatchers = new();
     private static readonly ConditionalWeakTable<CommandBarFlyout, CommandBarFlyoutBackdropWatcher> _commandBarWatchers = new();
     private static readonly ConditionalWeakTable<ComboBox, ComboBoxBackdropHook> _comboHooks = new();
+    private static readonly ConditionalWeakTable<Window, WindowBackdropTransitionState> _windowBackdropStates = new();
     private static bool _initialized;
 
     private const uint SPI_GETHIGHCONTRAST = 0x0042;
@@ -59,10 +62,21 @@ public static class SystemEffectsService
         catch
         {
         }
+        PowerEfficiencyService.EnsureEnergySaverMonitoring();
+        try
+        {
+            PowerManager.EnergySaverStatusChanged += (_, _) => RaiseChanged();
+        }
+        catch
+        {
+        }
+        PowerEfficiencyService.EnergySaverChanged += _ => RaiseChanged();
         AppSettingsStore.SettingsChanged += RaiseChanged;
     }
 
     private static void RaiseChanged() => PreferencesChanged?.Invoke();
+
+    public static bool IsEnergySaverActive => PowerEfficiencyService.IsEnergySaverActive;
 
     public static bool IsHighContrast
     {
@@ -106,17 +120,16 @@ public static class SystemEffectsService
         }
     }
 
-    public static bool EffectiveAnimationsEnabled => AppSettingsStore.Current.Animations switch
-    {
-        AnimationPreference.AlwaysOn => true,
-        AnimationPreference.Off => false,
-        _ => _uiSettings.AnimationsEnabled
-    };
+    public static bool EffectiveAnimationsEnabled => PowerBudgetPolicy.ShouldEnableAnimations(
+        AppSettingsStore.Current.Animations,
+        _uiSettings.AnimationsEnabled,
+        IsEnergySaverActive);
 
-    public static bool EffectiveTransparencyEnabled =>
-        !IsHighContrast &&
-        _uiSettings.AdvancedEffectsEnabled &&
-        AppSettingsStore.Current.Backdrop != WindowBackdropPreference.None;
+    public static bool EffectiveTransparencyEnabled => PowerBudgetPolicy.ShouldEnableTransparency(
+        IsHighContrast,
+        _uiSettings.AdvancedEffectsEnabled,
+        IsEnergySaverActive,
+        AppSettingsStore.Current.Backdrop);
 
     public static TimeSpan TransitionDuration(int milliseconds) =>
         EffectiveAnimationsEnabled ? TimeSpan.FromMilliseconds(milliseconds) : TimeSpan.Zero;
@@ -555,7 +568,7 @@ public static class SystemEffectsService
         return null;
     }
 
-    public static void ApplyToWindow(Window window, Panel rootElement)
+    public static void ApplyToWindow(Window window, Panel rootElement, Border? fallbackLayer = null)
     {
         var highContrast = IsHighContrast;
         var theme = EffectiveTheme;
@@ -570,6 +583,15 @@ public static class SystemEffectsService
 
         if (highContrast)
         {
+            if (_windowBackdropStates.TryGetValue(window, out var hcState))
+                hcState.Cancel();
+
+            if (fallbackLayer is not null)
+            {
+                fallbackLayer.Opacity = 0.0;
+                fallbackLayer.ClearValue(Border.BackgroundProperty);
+            }
+
             if (window.SystemBackdrop is not null)
                 window.SystemBackdrop = null;
 
@@ -589,13 +611,18 @@ public static class SystemEffectsService
         }
 
         var isDark = theme == ElementTheme.Dark;
+        var solidColor = isDark ? Color.FromArgb(255, 32, 32, 32) : Color.FromArgb(255, 243, 243, 243);
+        var wantsTransparency = EffectiveTransparencyEnabled;
 
-        if (!EffectiveTransparencyEnabled)
+        if (fallbackLayer is not null)
+        {
+            ApplyWindowBackdropSmoothly(window, rootElement, fallbackLayer, solidColor, wantsTransparency);
+        }
+        else if (!wantsTransparency)
         {
             if (window.SystemBackdrop is not null)
                 window.SystemBackdrop = null;
 
-            var solidColor = isDark ? Color.FromArgb(255, 32, 32, 32) : Color.FromArgb(255, 243, 243, 243);
             if (rootElement.Background is not SolidColorBrush existingSolid || existingSolid.Color != solidColor)
                 rootElement.Background = new SolidColorBrush(solidColor);
         }
@@ -627,6 +654,195 @@ public static class SystemEffectsService
         }
     }
 
+    private static bool ShouldAnimateBackdropCrossfade =>
+        AppSettingsStore.Current.Animations != AnimationPreference.Off &&
+        (AppSettingsStore.Current.Animations == AnimationPreference.AlwaysOn || _uiSettings.AnimationsEnabled);
+
+    private static void ApplyWindowBackdropSmoothly(
+        Window window,
+        Panel rootElement,
+        Border fallbackLayer,
+        Color solidColor,
+        bool wantsTransparency)
+    {
+        if (rootElement.Background is not SolidColorBrush existingBg || existingBg.Color.A != 0)
+            rootElement.Background = new SolidColorBrush(Colors.Transparent);
+
+        if (fallbackLayer.Background is not SolidColorBrush existingFallback || existingFallback.Color != solidColor)
+            fallbackLayer.Background = new SolidColorBrush(solidColor);
+
+        var state = _windowBackdropStates.GetOrCreateValue(window);
+
+        // Initial window setup: apply immediately without an entrance fade.
+        if (!state.Initialized)
+        {
+            state.Initialized = true;
+            state.TargetTransparency = wantsTransparency;
+            if (wantsTransparency)
+            {
+                fallbackLayer.Opacity = 0.0;
+                if (!BackdropMatchesCurrentPreference(window.SystemBackdrop))
+                    window.SystemBackdrop = CreateSystemBackdrop();
+            }
+            else
+            {
+                fallbackLayer.Opacity = 1.0;
+                if (window.SystemBackdrop is not null)
+                    window.SystemBackdrop = null;
+            }
+            return;
+        }
+
+        // Already at or animating toward the requested transparency state (e.g., duplicate OS event or theme/backdrop change).
+        if (state.TargetTransparency == wantsTransparency)
+        {
+            if (wantsTransparency && !BackdropMatchesCurrentPreference(window.SystemBackdrop))
+                window.SystemBackdrop = CreateSystemBackdrop();
+            return;
+        }
+
+        state.TargetTransparency = wantsTransparency;
+        var version = state.BeginNewTransition();
+        var animate = ShouldAnimateBackdropCrossfade;
+
+        if (!wantsTransparency)
+        {
+            // Phase 1: Smoothly fade the solid fallback layer from 0 -> 1 over the live Mica/Acrylic surface
+            // (matching how Mica fades to solid on focus loss), then release SystemBackdrop once fully opaque
+            // so DWM stops composing blur with zero flicker.
+            if (!animate || fallbackLayer.Opacity >= 0.999)
+            {
+                fallbackLayer.Opacity = 1.0;
+                if (window.SystemBackdrop is not null)
+                    window.SystemBackdrop = null;
+                return;
+            }
+
+            state.AnimateOpacity(
+                fallbackLayer,
+                toOpacity: 1.0,
+                durationMs: 180,
+                onCompleted: () =>
+                {
+                    if (state.Version != version || state.TargetTransparency) return;
+                    fallbackLayer.Opacity = 1.0;
+                    if (window.SystemBackdrop is not null)
+                        window.SystemBackdrop = null;
+                });
+        }
+        else
+        {
+            // Phase 2: Re-attach SystemBackdrop while the opaque fallback layer covers the window
+            // (hiding DWM's initial backdrop frame), then smoothly fade the solid cover out 1 -> 0.
+            if (!BackdropMatchesCurrentPreference(window.SystemBackdrop))
+                window.SystemBackdrop = CreateSystemBackdrop();
+
+            if (!animate || fallbackLayer.Opacity <= 0.001)
+            {
+                fallbackLayer.Opacity = 0.0;
+                return;
+            }
+
+            state.ScheduleReveal(window.DispatcherQueue, delayMs: 32, () =>
+            {
+                if (state.Version != version || !state.TargetTransparency) return;
+                state.AnimateOpacity(
+                    fallbackLayer,
+                    toOpacity: 0.0,
+                    durationMs: 200,
+                    onCompleted: () =>
+                    {
+                        if (state.Version != version || !state.TargetTransparency) return;
+                        fallbackLayer.Opacity = 0.0;
+                    });
+            });
+        }
+    }
+
+    private sealed class WindowBackdropTransitionState
+    {
+        private Storyboard? _storyboard;
+        private Microsoft.UI.Dispatching.DispatcherQueueTimer? _revealTimer;
+
+        public bool Initialized { get; set; }
+        public bool TargetTransparency { get; set; }
+        public int Version { get; private set; }
+
+        public int BeginNewTransition()
+        {
+            Cancel();
+            return ++Version;
+        }
+
+        public void Cancel()
+        {
+            Version++;
+            _revealTimer?.Stop();
+            if (_storyboard is not null)
+            {
+                _storyboard.Stop();
+                _storyboard = null;
+            }
+        }
+
+        public void ScheduleReveal(Microsoft.UI.Dispatching.DispatcherQueue? dq, int delayMs, Action action)
+        {
+            if (dq is null)
+            {
+                action();
+                return;
+            }
+
+            _revealTimer?.Stop();
+            var timer = dq.CreateTimer();
+            timer.Interval = TimeSpan.FromMilliseconds(delayMs);
+            timer.IsRepeating = false;
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                action();
+            };
+            _revealTimer = timer;
+            timer.Start();
+        }
+
+        public void AnimateOpacity(Border target, double toOpacity, int durationMs, Action onCompleted)
+        {
+            var currentOpacity = target.Opacity;
+            if (_storyboard is not null)
+            {
+                _storyboard.Stop();
+                _storyboard = null;
+            }
+
+            target.Opacity = currentOpacity;
+
+            var anim = new DoubleAnimation
+            {
+                From = currentOpacity,
+                To = toOpacity,
+                Duration = new Duration(TimeSpan.FromMilliseconds(durationMs)),
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                EnableDependentAnimation = false
+            };
+
+            Storyboard.SetTarget(anim, target);
+            Storyboard.SetTargetProperty(anim, "Opacity");
+
+            var sb = new Storyboard();
+            sb.Children.Add(anim);
+            sb.Completed += (_, _) =>
+            {
+                if (ReferenceEquals(_storyboard, sb))
+                    _storyboard = null;
+                onCompleted();
+            };
+
+            _storyboard = sb;
+            sb.Begin();
+        }
+    }
+
     private sealed class MenuFlyoutBackdropWatcher
     {
         private readonly MenuFlyout _menuFlyout;
@@ -643,6 +859,12 @@ public static class SystemEffectsService
         {
             ApplyToOpenMenuPopups(_menuFlyout.XamlRoot);
 
+            if (!EffectiveTransparencyEnabled)
+            {
+                _subMenuPollTimer?.Stop();
+                return;
+            }
+
             if (_subMenuPollTimer is null && _menuFlyout.DispatcherQueue is not null)
             {
                 _subMenuPollTimer = _menuFlyout.DispatcherQueue.CreateTimer();
@@ -650,7 +872,7 @@ public static class SystemEffectsService
                 _subMenuPollTimer.IsRepeating = true;
                 _subMenuPollTimer.Tick += (_, _) =>
                 {
-                    if (!_menuFlyout.IsOpen)
+                    if (!_menuFlyout.IsOpen || !EffectiveTransparencyEnabled)
                     {
                         _subMenuPollTimer.Stop();
                         return;
@@ -684,6 +906,12 @@ public static class SystemEffectsService
         {
             ApplyToOpenMenuPopups(_flyout.XamlRoot);
 
+            if (!EffectiveTransparencyEnabled)
+            {
+                _subMenuPollTimer?.Stop();
+                return;
+            }
+
             if (_subMenuPollTimer is null && _flyout.DispatcherQueue is not null)
             {
                 _subMenuPollTimer = _flyout.DispatcherQueue.CreateTimer();
@@ -691,7 +919,7 @@ public static class SystemEffectsService
                 _subMenuPollTimer.IsRepeating = true;
                 _subMenuPollTimer.Tick += (_, _) =>
                 {
-                    if (!_flyout.IsOpen)
+                    if (!_flyout.IsOpen || !EffectiveTransparencyEnabled)
                     {
                         _subMenuPollTimer.Stop();
                         return;

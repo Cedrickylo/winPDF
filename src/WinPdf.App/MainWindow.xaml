@@ -18,6 +18,15 @@
         PreviewKeyDown="RootLayout_PreviewKeyDown"
         KeyDown="RootLayout_KeyDown">
 
+        <!-- Solid fallback layer for smooth flicker-free crossfade between Mica/Acrylic and Solid -->
+        <Border
+            x:Name="BackdropFallbackLayer"
+            HorizontalAlignment="Stretch"
+            VerticalAlignment="Stretch"
+            Background="Transparent"
+            Opacity="0"
+            IsHitTestVisible="False" />
+
         <!-- Full-width Title Bar Native Drag Layer (interactive controls are punched out via Passthrough regions) -->
         <Border
             x:Name="TitleBarDragLayer"

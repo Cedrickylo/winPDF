@@ -142,7 +142,7 @@ if (-not $iscc) {
 }
 
 $PropsFile = Join-Path $RepoRoot "Directory.Build.props"
-$AppVersion = "1.0.4"
+$AppVersion = "1.0.5"
 if (Test-Path $PropsFile) {
     [xml]$propsXml = Get-Content $PropsFile
     $verNode = $propsXml.SelectSingleNode("//Version")

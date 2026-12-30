@@ -274,17 +274,28 @@ public sealed partial class MainWindow : Window
     {
         DispatcherQueue.TryEnqueue(() =>
         {
+            var throttleWorkers = mode != AppPowerMode.Normal || PowerEfficiencyService.IsEnergySaverActive;
+            var activeTab = MainTabView.SelectedItem as TabViewItem;
+
             foreach (var tab in MainTabView.TabItems.OfType<TabViewItem>())
             {
                 if (tab.Content is DocumentTabView docView)
                     docView.ApplyPowerMode();
+
+                if (tab.Tag is DocumentTabViewModel vm && !vm.IsSleeping)
+                {
+                    var isBackgroundTab = tab != activeTab;
+                    vm.Session.SetBackgroundPriority(throttleWorkers || isBackgroundTab);
+                    if (throttleWorkers)
+                        vm.Session.TrimWorkingSet();
+                }
             }
 
             if (mode == AppPowerMode.Suspended)
             {
                 SleepEligibleBackgroundTabs(forceAllInactive: true);
             }
-            else if (mode == AppPowerMode.Efficiency)
+            else if (mode == AppPowerMode.Efficiency || PowerEfficiencyService.IsEnergySaverActive)
             {
                 SleepEligibleBackgroundTabs(forceAllInactive: false);
             }
@@ -782,7 +793,7 @@ public sealed partial class MainWindow : Window
 
     private void ApplySystemThemeAndEffects()
     {
-        SystemEffectsService.ApplyToWindow(this, RootLayout);
+        SystemEffectsService.ApplyToWindow(this, RootLayout, BackdropFallbackLayer);
         SystemEffectsService.ApplyToFlyout(AddTabFlyout);
         SystemEffectsService.ApplyToFloatingSurface(FullScreenCaptionOverlay);
 
@@ -1955,7 +1966,9 @@ public sealed partial class MainWindow : Window
             }
             else
             {
-                doc.Session.SetBackgroundPriority(false);
+                var throttleWorkers = PowerEfficiencyService.CurrentMode != AppPowerMode.Normal ||
+                    PowerEfficiencyService.IsEnergySaverActive;
+                doc.Session.SetBackgroundPriority(throttleWorkers);
             }
             _lastSelectedDocTab = tab;
             SelectDocumentTabVisual();

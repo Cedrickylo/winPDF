@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
 using Windows.System.Power;
+using WinPdf.Core.Rendering;
 using WinPdf.Core.Services;
 
 namespace WinPdf.App.Services;
@@ -33,6 +34,37 @@ public static partial class PowerEfficiencyService
 
     private const uint NORMAL_PRIORITY_CLASS = 0x00000020;
     private const uint IDLE_PRIORITY_CLASS = 0x00000040;
+    private const uint DEVICE_NOTIFY_CALLBACK = 2;
+
+    // Windows 11 24H2+ three-state Energy Saver (0 = Off, 1 = Standard, 2 = HighSavings).
+    private static readonly Guid GUID_ENERGY_SAVER_STATUS = new("550E8400-E29B-41D4-A716-446655440000");
+    // Legacy Windows 10 / Windows 11 <=23H2 Battery Saver (0 = Off, 1 = On).
+    private static readonly Guid GUID_POWER_SAVING_STATUS = new("E00958C0-C213-4ACE-AC77-FECCED2EEEA5");
+
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    private delegate uint DeviceNotifyCallbackRoutine(IntPtr context, uint type, IntPtr setting);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS
+    {
+        public IntPtr Callback;
+        public IntPtr Context;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POWERBROADCAST_SETTING
+    {
+        public Guid PowerSetting;
+        public uint DataLength;
+        public uint Data;
+    }
+
+    [DllImport("powrprof.dll", SetLastError = true)]
+    private static extern uint PowerSettingRegisterNotification(
+        ref Guid settingGuid,
+        uint flags,
+        ref DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS recipient,
+        out IntPtr registrationHandle);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct PROCESS_POWER_THROTTLING_STATE
@@ -76,8 +108,16 @@ public static partial class PowerEfficiencyService
     private static partial IntPtr GetCurrentProcess();
 
     private static readonly Lock Gate = new();
+    private static DispatcherQueue? _uiDispatcherQueue;
     private static DispatcherQueueTimer? _monitorTimer;
     private static bool _initialized;
+    private static bool _energySaverMonitorStarted;
+    private static DeviceNotifyCallbackRoutine? _modernEnergySaverCallback;
+    private static DeviceNotifyCallbackRoutine? _legacyPowerSavingCallback;
+    private static IntPtr _modernEnergySaverHandle;
+    private static IntPtr _legacyPowerSavingHandle;
+    private static volatile bool _modernEnergySaverOn;
+    private static volatile bool _legacyPowerSavingOn;
     private static bool _isAnyWindowActive = true;
     private static bool _isAllMinimized;
     private static bool _isConversionActive;
@@ -89,17 +129,150 @@ public static partial class PowerEfficiencyService
     private static int _lowPressureStreak;
     private static bool _appAppliedEco;
     private static string _currentReason = string.Empty;
+    private static volatile bool _isEnergySaverActive;
 
     public static HardwareTier DetectedTier { get; } = DetectHardwareTier();
     public static bool IsLowEndHardware => DetectedTier == HardwareTier.Low;
 
     public static AppPowerMode CurrentMode { get; private set; } = AppPowerMode.Normal;
+    public static bool IsEnergySaverActive
+    {
+        get
+        {
+            EnsureEnergySaverMonitoring();
+            return _isEnergySaverActive;
+        }
+    }
     public static string CurrentReason => _currentReason;
     public static long LastWorkingSetBytes { get; private set; }
     public static double LastCpuPercent { get; private set; }
 
     public static event Action<AppPowerMode, string>? ModeChanged;
+    public static event Action<bool>? EnergySaverChanged;
     public static event Action? MonitorTick;
+
+    /// <summary>
+    /// Registers Win32 power-setting notifications for both Windows 11 24H2+ <c>GUID_ENERGY_SAVER_STATUS</c>
+    /// (Standard + HighSavings) and legacy <c>GUID_POWER_SAVING_STATUS</c>. Safe to call before
+    /// <see cref="Initialize"/> so initial window creation immediately sees the live Energy Saver state.
+    /// </summary>
+    public static void EnsureEnergySaverMonitoring()
+    {
+        lock (Gate)
+        {
+            if (_energySaverMonitorStarted) return;
+            _energySaverMonitorStarted = true;
+        }
+
+        try
+        {
+            using var initialModernReady = new ManualResetEventSlim(false);
+            var modernReceived = false;
+
+            _modernEnergySaverCallback = (_, _, settingPtr) =>
+            {
+                if (settingPtr != IntPtr.Zero)
+                {
+                    var setting = Marshal.PtrToStructure<POWERBROADCAST_SETTING>(settingPtr);
+                    if (setting.DataLength >= sizeof(uint))
+                    {
+                        _modernEnergySaverOn = setting.Data != 0;
+                        if (!modernReceived)
+                        {
+                            modernReceived = true;
+                            try { initialModernReady.Set(); } catch { }
+                        }
+                        RefreshEnergySaverStateFromCallbacks();
+                    }
+                }
+                return 0;
+            };
+
+            var modernGuid = GUID_ENERGY_SAVER_STATUS;
+            var modernParams = new DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS
+            {
+                Callback = Marshal.GetFunctionPointerForDelegate(_modernEnergySaverCallback),
+                Context = IntPtr.Zero
+            };
+            if (PowerSettingRegisterNotification(ref modernGuid, DEVICE_NOTIFY_CALLBACK, ref modernParams, out _modernEnergySaverHandle) == 0)
+            {
+                // PowerSettingRegisterNotification delivers the initial state almost immediately.
+                initialModernReady.Wait(150);
+            }
+        }
+        catch { }
+
+        try
+        {
+            _legacyPowerSavingCallback = (_, _, settingPtr) =>
+            {
+                if (settingPtr != IntPtr.Zero)
+                {
+                    var setting = Marshal.PtrToStructure<POWERBROADCAST_SETTING>(settingPtr);
+                    if (setting.DataLength >= sizeof(uint))
+                    {
+                        _legacyPowerSavingOn = setting.Data != 0;
+                        RefreshEnergySaverStateFromCallbacks();
+                    }
+                }
+                return 0;
+            };
+
+            var legacyGuid = GUID_POWER_SAVING_STATUS;
+            var legacyParams = new DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS
+            {
+                Callback = Marshal.GetFunctionPointerForDelegate(_legacyPowerSavingCallback),
+                Context = IntPtr.Zero
+            };
+            PowerSettingRegisterNotification(ref legacyGuid, DEVICE_NOTIFY_CALLBACK, ref legacyParams, out _legacyPowerSavingHandle);
+        }
+        catch { }
+
+        _isEnergySaverActive = QueryEnergySaverStatus();
+    }
+
+    private static void RefreshEnergySaverStateFromCallbacks()
+    {
+        var active = QueryEnergySaverStatus();
+        if (active == _isEnergySaverActive)
+            return;
+
+        _isEnergySaverActive = active;
+        var dq = _uiDispatcherQueue;
+        if (dq is not null)
+        {
+            dq.TryEnqueue(() =>
+            {
+                EnergySaverChanged?.Invoke(active);
+                EvaluateNow("Energy Saver changed", energySaverToggledOverride: true);
+            });
+        }
+        else
+        {
+            EnergySaverChanged?.Invoke(active);
+        }
+    }
+
+    private static bool QueryEnergySaverStatus()
+    {
+        if (_modernEnergySaverOn || _legacyPowerSavingOn)
+            return true;
+
+        try
+        {
+            return PowerManager.EnergySaverStatus == EnergySaverStatus.On;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static PowerBudget ActiveBudget => PowerBudgetPolicy.Compute(
+        (PowerState)CurrentMode,
+        (PowerTier)DetectedTier,
+        _isEnergySaverActive,
+        AppSettingsStore.Current.BackgroundTabSleepSeconds);
 
     private static HardwareTier DetectHardwareTier()
     {
@@ -120,66 +293,34 @@ public static partial class PowerEfficiencyService
         }
     }
 
-    public static int ActivePrefetchMargin => CurrentMode switch
-    {
-        AppPowerMode.Suspended => 0,
-        AppPowerMode.Efficiency => 0,
-        _ => DetectedTier switch
-        {
-            HardwareTier.Low => 0,
-            HardwareTier.High => 2,
-            _ => 1
-        }
-    };
+    public static int ActivePrefetchMargin => ActiveBudget.PrefetchMargin;
 
-    public static long ActiveCacheBudgetBytes => CurrentMode switch
-    {
-        AppPowerMode.Suspended => 0,
-        AppPowerMode.Efficiency => 24L * 1024 * 1024,
-        _ => DetectedTier switch
-        {
-            HardwareTier.Low => 24L * 1024 * 1024,
-            HardwareTier.High => 96L * 1024 * 1024,
-            _ => 64L * 1024 * 1024
-        }
-    };
+    public static long ActiveCacheBudgetBytes => ActiveBudget.CacheBudgetBytes;
 
-    public static int ActiveMaxRenderWidthPx => CurrentMode != AppPowerMode.Normal
-        ? 2048
-        : DetectedTier == HardwareTier.Low ? 1920 : 2560;
+    public static int ActiveMaxRenderWidthPx => ActiveBudget.MaxRenderWidthPx;
 
-    public static double ActiveMaxRenderMegapixels => CurrentMode != AppPowerMode.Normal
-        ? 5.0
-        : DetectedTier == HardwareTier.Low ? 4.0 : 8.0;
+    public static double ActiveMaxRenderMegapixels => ActiveBudget.MaxRenderMegapixels;
 
-    public static int ActiveMaxRenderConcurrency => CurrentMode switch
-    {
-        AppPowerMode.Suspended => 0,
-        AppPowerMode.Efficiency => 1,
-        _ => DetectedTier == HardwareTier.Low ? 1 : 2
-    };
+    public static int ActiveMaxRenderConcurrency => ActiveBudget.MaxRenderConcurrency;
 
-    public static int ActiveMaxConversionConcurrency => CurrentMode == AppPowerMode.Normal
+    public static int ActiveMaxTileCount => ActiveBudget.MaxTileCount;
+
+    public static int ActiveIdleTrimDelaySeconds => ActiveBudget.IdleTrimDelaySeconds;
+
+    public static int ActiveMaxConversionConcurrency => (CurrentMode == AppPowerMode.Normal && !_isEnergySaverActive)
         ? Math.Max(1, Environment.ProcessorCount / 2)
         : 1;
 
-    public static int EffectiveTabSleepSeconds
-    {
-        get
-        {
-            var configured = Math.Clamp(AppSettingsStore.Current.BackgroundTabSleepSeconds, 5, 3600);
-            if (CurrentMode != AppPowerMode.Normal)
-                return Math.Min(configured, 15);
-            return DetectedTier == HardwareTier.Low ? Math.Min(configured, 20) : configured;
-        }
-    }
+    public static int EffectiveTabSleepSeconds => ActiveBudget.EffectiveTabSleepSeconds;
 
     public static void Initialize(DispatcherQueue dispatcherQueue)
     {
+        EnsureEnergySaverMonitoring();
         lock (Gate)
         {
             if (_initialized) return;
             _initialized = true;
+            _uiDispatcherQueue = dispatcherQueue;
             _lastActiveUtc = DateTimeOffset.UtcNow;
             _lastCpuSampleUtc = DateTimeOffset.UtcNow;
             try
@@ -257,7 +398,7 @@ public static partial class PowerEfficiencyService
             EvaluateNow("Conversion completed");
     }
 
-    public static void EvaluateNow(string? triggerHint = null)
+    public static void EvaluateNow(string? triggerHint = null, bool energySaverToggledOverride = false)
     {
         var settings = AppSettingsStore.Current;
         var now = DateTimeOffset.UtcNow;
@@ -291,12 +432,13 @@ public static partial class PowerEfficiencyService
         var highMem = wsBytes >= memThresholdBytes;
         var lowMem = wsBytes < (long)(memThresholdBytes * 0.80);
 
-        bool energySaverOn = false;
-        try
+        bool energySaverOn = QueryEnergySaverStatus();
+        bool energySaverToggled = energySaverToggledOverride || energySaverOn != _isEnergySaverActive;
+        if (energySaverOn != _isEnergySaverActive)
         {
-            energySaverOn = PowerManager.EnergySaverStatus == EnergySaverStatus.On;
+            _isEnergySaverActive = energySaverOn;
+            EnergySaverChanged?.Invoke(energySaverOn);
         }
-        catch { }
 
         bool allMinimized;
         bool anyWindowActive;
@@ -366,7 +508,10 @@ public static partial class PowerEfficiencyService
                 targetMode = AppPowerMode.Efficiency;
                 reason = "Idle in background";
             }
-            else if (CurrentMode == AppPowerMode.Efficiency && _lowPressureStreak < 2 && triggerHint != "Window focused")
+            else if (CurrentMode == AppPowerMode.Efficiency &&
+                     _lowPressureStreak < 2 &&
+                     triggerHint != "Window focused" &&
+                     triggerHint != "Energy Saver changed")
             {
                 // Hysteresis to prevent rapid mode flapping.
                 targetMode = AppPowerMode.Efficiency;
@@ -374,12 +519,22 @@ public static partial class PowerEfficiencyService
             }
         }
 
-        if (targetMode != CurrentMode || (!string.IsNullOrEmpty(reason) && reason != _currentReason))
+        if (targetMode != CurrentMode || energySaverToggled || (!string.IsNullOrEmpty(reason) && reason != _currentReason))
         {
-            TransitionTo(targetMode, reason, isExternalWindowsEco: externalWindowsEco);
+            TransitionTo(targetMode, reason, isExternalWindowsEco: externalWindowsEco, energySaverActivated: energySaverToggled && energySaverOn);
         }
 
+        UpdateMonitorTimerInterval();
         MonitorTick?.Invoke();
+    }
+
+    private static void UpdateMonitorTimerInterval()
+    {
+        var timer = _monitorTimer;
+        if (timer is null) return;
+        var desired = TimeSpan.FromSeconds(ActiveBudget.MonitorIntervalSeconds);
+        if (timer.Interval != desired)
+            timer.Interval = desired;
     }
 
     private static bool IsExternalWindowsEfficiencyModeActive()
@@ -404,17 +559,28 @@ public static partial class PowerEfficiencyService
         }
     }
 
-    private static void TransitionTo(AppPowerMode newMode, string reason, bool isExternalWindowsEco)
+    private static void TransitionTo(AppPowerMode newMode, string reason, bool isExternalWindowsEco, bool energySaverActivated = false)
     {
         var previous = CurrentMode;
         CurrentMode = newMode;
         _currentReason = reason;
 
+        var shouldTrim = newMode == AppPowerMode.Suspended ||
+            energySaverActivated ||
+            (newMode == AppPowerMode.Efficiency && previous == AppPowerMode.Normal);
+
         ApplyOsPowerState(
             newMode,
-            trimWorkingSet: newMode == AppPowerMode.Suspended || (newMode == AppPowerMode.Efficiency && previous == AppPowerMode.Normal),
+            trimWorkingSet: shouldTrim,
             isExternalWindowsEco: isExternalWindowsEco);
         ModeChanged?.Invoke(newMode, reason);
+
+        if (shouldTrim)
+        {
+            // Trim shared worker and host working set after ModeChanged listeners release caches/bitmaps/tiles.
+            SharedPdfWorkerHost.Default.TrimWorkingSet();
+            TrimProcessWorkingSet();
+        }
     }
 
     public static void TrimProcessWorkingSet()
@@ -429,10 +595,12 @@ public static partial class PowerEfficiencyService
     private static void ApplyOsPowerState(AppPowerMode mode, bool trimWorkingSet, bool isExternalWindowsEco)
     {
         var proc = GetCurrentProcess();
+        var throttleWorker = mode != AppPowerMode.Normal || _isEnergySaverActive;
+        SharedPdfWorkerHost.Default.SetBackgroundPriority(throttleWorker);
 
         if (!isExternalWindowsEco)
         {
-            var enableEco = mode != AppPowerMode.Normal;
+            var enableEco = mode != AppPowerMode.Normal || _isEnergySaverActive;
 
             if (enableEco)
             {

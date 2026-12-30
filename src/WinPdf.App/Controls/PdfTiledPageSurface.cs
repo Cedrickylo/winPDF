@@ -28,8 +28,6 @@ public sealed class PdfTiledPageSurface : Canvas
     private const int ZoomBucketStepPx = 64;
     private const int MinFullPageWidthPx = 64;
     private const int MaxFullPageWidthPx = 16384;
-    private const int LowOrEfficiencyMaxTiles = 16;
-    private const int StandardOrHighMaxTiles = 28;
     private const double MaxCanvasDipExtent = 4096.0;
     private const double CanvasSizeQuantizeDip = 64.0;
     private const double CanvasShrinkHysteresisDip = 192.0;
@@ -1266,6 +1264,7 @@ public sealed class PdfTiledPageSurface : Canvas
         if (!_powerEventsSubscribed)
         {
             PowerEfficiencyService.ModeChanged += OnPowerModeChanged;
+            PowerEfficiencyService.EnergySaverChanged += OnEnergySaverChanged;
             _powerEventsSubscribed = true;
         }
 
@@ -1278,6 +1277,7 @@ public sealed class PdfTiledPageSurface : Canvas
         if (_powerEventsSubscribed)
         {
             PowerEfficiencyService.ModeChanged -= OnPowerModeChanged;
+            PowerEfficiencyService.EnergySaverChanged -= OnEnergySaverChanged;
             _powerEventsSubscribed = false;
         }
 
@@ -1290,6 +1290,11 @@ public sealed class PdfTiledPageSurface : Canvas
             return;
 
         UpdateCanvasPlacement(invalidateIfChanged: true);
+    }
+
+    private void OnEnergySaverChanged(bool _)
+    {
+        OnPowerModeChanged(PowerEfficiencyService.CurrentMode, "Energy Saver changed");
     }
 
     private void OnPowerModeChanged(AppPowerMode newMode, string reason)
@@ -1316,19 +1321,7 @@ public sealed class PdfTiledPageSurface : Canvas
         });
     }
 
-    private static int GetMaxTileCount()
-    {
-        if (PowerEfficiencyService.CurrentMode == AppPowerMode.Suspended)
-            return 0;
-
-        if (PowerEfficiencyService.DetectedTier == HardwareTier.Low ||
-            PowerEfficiencyService.CurrentMode == AppPowerMode.Efficiency)
-        {
-            return LowOrEfficiencyMaxTiles;
-        }
-
-        return StandardOrHighMaxTiles;
-    }
+    private static int GetMaxTileCount() => PowerEfficiencyService.ActiveMaxTileCount;
 
     private static async Task AwaitTileTasksAsync(List<Task> tasks, CancellationToken cancellationToken)
     {

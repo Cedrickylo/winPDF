@@ -17,9 +17,25 @@ public sealed class SharedPdfWorkerHost : IDisposable
 
     private readonly SemaphoreSlim _startLock = new(1, 1);
     private WorkerChannel? _channel;
+    private volatile bool _backgroundPriority;
     private bool _disposed;
 
     public int? WorkerProcessId => _channel is { IsAlive: true } ch ? ch.WorkerProcessId : null;
+
+    public void SetBackgroundPriority(bool background)
+    {
+        _backgroundPriority = background;
+        var ch = _channel;
+        if (ch is { IsAlive: true })
+            ch.SetBackgroundPriority(background);
+    }
+
+    public void TrimWorkingSet()
+    {
+        var ch = _channel;
+        if (ch is { IsAlive: true })
+            ch.TrimWorkingSet();
+    }
 
     public async Task<RemotePdfDocumentSession> OpenAsync(
         string filePath,
@@ -67,6 +83,8 @@ public sealed class SharedPdfWorkerHost : IDisposable
             stale?.Dispose();
 
             var created = await WorkerChannel.StartAsync(workerExePath, OnChannelReset, ct).ConfigureAwait(false);
+            if (_backgroundPriority)
+                created.SetBackgroundPriority(true);
             _channel = created;
             return created;
         }

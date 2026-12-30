@@ -139,6 +139,8 @@ public sealed partial class DocumentTabView : UserControl
         SystemEffectsService.ApplyToFlyout(CustomColorFlyout);
         SystemEffectsService.ApplyToFloatingSurface(SearchBarBorder);
         SystemEffectsService.ApplyToFloatingSurface(OrganizeSelectionPopup);
+        SystemEffectsService.ApplyToFloatingSurface(FormDetectedBanner);
+        SystemEffectsService.ApplyToFloatingSurface(OcrHintBanner);
         SyncAnnotationToolUi();
     }
 
@@ -720,6 +722,7 @@ public sealed partial class DocumentTabView : UserControl
 
     private void Viewport_SuspectTextEncodingCopied()
     {
+        SystemEffectsService.ApplyToFloatingSurface(OcrHintBanner);
         OcrHintBanner.Visibility = Visibility.Visible;
     }
 
@@ -3818,7 +3821,8 @@ public sealed partial class DocumentTabView : UserControl
                 dp.SetText(res.SelectedText);
                 Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
                 if (res.HasSuspectTextEncoding)
-                    OcrHintBanner.Visibility = Visibility.Visible;
+                    SystemEffectsService.ApplyToFloatingSurface(OcrHintBanner);
+        OcrHintBanner.Visibility = Visibility.Visible;
             }
         }
         catch { }
@@ -3852,7 +3856,8 @@ public sealed partial class DocumentTabView : UserControl
                 dp.SetText(sb.ToString());
                 Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
                 if (anySuspect)
-                    OcrHintBanner.Visibility = Visibility.Visible;
+                    SystemEffectsService.ApplyToFloatingSurface(OcrHintBanner);
+        OcrHintBanner.Visibility = Visibility.Visible;
             }
         }
         catch { }
@@ -4108,7 +4113,10 @@ public sealed partial class DocumentTabView : UserControl
         InspectorHighlightFieldsToggle.IsOn = _vm.HighlightFormFields;
         _syncingControls = false;
 
-        FormDetectedBanner.Visibility = hasForms && !inOrganize && !_formBannerDismissed
+        var showBanner = hasForms && !inOrganize && !_formBannerDismissed;
+        if (showBanner)
+            SystemEffectsService.ApplyToFloatingSurface(FormDetectedBanner);
+        FormDetectedBanner.Visibility = showBanner
             ? Visibility.Visible
             : Visibility.Collapsed;
         FormDetectedBannerText.Text = count == 1

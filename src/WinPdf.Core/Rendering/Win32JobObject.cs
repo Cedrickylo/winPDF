@@ -16,6 +16,7 @@ public static partial class Win32JobObject
     private const int ProcessPowerThrottling = 4;
     private const uint PROCESS_POWER_THROTTLING_CURRENT_VERSION = 1;
     private const uint PROCESS_POWER_THROTTLING_EXECUTION_SPEED = 0x1;
+    private const uint PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION = 0x4;
 
     private const uint IDLE_PRIORITY_CLASS = 0x00000040;
     private const uint NORMAL_PRIORITY_CLASS = 0x00000020;
@@ -135,13 +136,32 @@ public static partial class Win32JobObject
 
             SetPriorityClass(hProc, background ? IDLE_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS);
 
-            var state = new PROCESS_POWER_THROTTLING_STATE
+            if (background)
             {
-                Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-                ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-                StateMask = background ? PROCESS_POWER_THROTTLING_EXECUTION_SPEED : 0
-            };
-            SetProcessInformation(hProc, ProcessPowerThrottling, ref state, (uint)Marshal.SizeOf<PROCESS_POWER_THROTTLING_STATE>());
+                var flags = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+                var state = new PROCESS_POWER_THROTTLING_STATE
+                {
+                    Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                    ControlMask = flags,
+                    StateMask = flags
+                };
+                if (!SetProcessInformation(hProc, ProcessPowerThrottling, ref state, (uint)Marshal.SizeOf<PROCESS_POWER_THROTTLING_STATE>()))
+                {
+                    state.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+                    state.StateMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+                    SetProcessInformation(hProc, ProcessPowerThrottling, ref state, (uint)Marshal.SizeOf<PROCESS_POWER_THROTTLING_STATE>());
+                }
+            }
+            else
+            {
+                var state = new PROCESS_POWER_THROTTLING_STATE
+                {
+                    Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                    ControlMask = 0,
+                    StateMask = 0
+                };
+                SetProcessInformation(hProc, ProcessPowerThrottling, ref state, (uint)Marshal.SizeOf<PROCESS_POWER_THROTTLING_STATE>());
+            }
         }
         catch
         {

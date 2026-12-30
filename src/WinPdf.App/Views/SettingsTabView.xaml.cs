@@ -218,13 +218,27 @@ public sealed partial class SettingsTabView : UserControl
 
     private void UpdateSystemStatusHints()
     {
-        BackdropSubtitleText.Text = SystemEffectsService.SystemTransparencyEnabled
-            ? "Mica and Acrylic follow Windows Transparency effects (currently On)"
-            : "Windows Transparency effects are Off in Windows Settings — solid background active";
+        if (SystemEffectsService.IsEnergySaverActive)
+        {
+            BackdropSubtitleText.Text = "Windows Battery Saver is On — Mica and transparency effects are paused";
+        }
+        else
+        {
+            BackdropSubtitleText.Text = SystemEffectsService.SystemTransparencyEnabled
+                ? "Mica and Acrylic follow Windows Transparency effects (currently On)"
+                : "Windows Transparency effects are Off in Windows Settings — solid background active";
+        }
 
-        AnimationsSubtitleText.Text = SystemEffectsService.SystemAnimationsEnabled
-            ? "Windows Animation effects are currently On"
-            : "Windows Animation effects are currently Off in Windows Settings";
+        if (SystemEffectsService.IsEnergySaverActive && AppSettingsStore.Current.Animations == AnimationPreference.System)
+        {
+            AnimationsSubtitleText.Text = "Paused while Windows Battery Saver is On";
+        }
+        else
+        {
+            AnimationsSubtitleText.Text = SystemEffectsService.SystemAnimationsEnabled
+                ? "Windows Animation effects are currently On"
+                : "Windows Animation effects are currently Off in Windows Settings";
+        }
     }
 
     private void UpdateStorageStats()
