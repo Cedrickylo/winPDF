@@ -9,6 +9,36 @@ public partial class App : Application
     private static readonly Dictionary<string, (MainWindow Source, TabViewItem Tab)> _pendingTransfers = [];
     private static Microsoft.UI.Dispatching.DispatcherQueue? _uiDispatcherQueue;
     internal static bool HasCheckedStartupRecovery { get; set; }
+    internal static bool HasCheckedForUpdates { get; set; }
+    internal static WinPdf.Core.Services.AppUpdateInfo? AvailableUpdate { get; private set; }
+    internal static event Action<WinPdf.Core.Services.AppUpdateInfo?>? AvailableUpdateChanged;
+
+    internal static void SetAvailableUpdate(WinPdf.Core.Services.AppUpdateInfo? update)
+    {
+        AvailableUpdate = update;
+        AvailableUpdateChanged?.Invoke(update);
+    }
+
+    internal static async Task<bool> ConfirmAllWindowsCanCloseForUpdateAsync()
+    {
+        foreach (var win in _windows.ToArray())
+        {
+            var ok = await win.ConfirmUnsavedTabsForUpdateAsync();
+            if (!ok)
+                return false;
+        }
+        return true;
+    }
+
+    internal static void ExitForUpdate()
+    {
+        Services.SingleInstanceService.StopServer();
+        foreach (var win in _windows.ToArray())
+        {
+            try { win.ForceCloseForUpdate(); } catch { }
+        }
+        try { Current.Exit(); } catch { }
+    }
 
     public App()
     {

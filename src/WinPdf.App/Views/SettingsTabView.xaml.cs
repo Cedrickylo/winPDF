@@ -11,6 +11,8 @@ namespace WinPdf.App.Views;
 public sealed partial class SettingsTabView : UserControl
 {
     private bool _loading;
+    private bool _checkingUpdates;
+    private AppUpdateInfo? _detectedUpdate;
 
     public SettingsTabView()
     {
@@ -28,6 +30,7 @@ public sealed partial class SettingsTabView : UserControl
         SystemEffectsService.AttachComboBox(MemoryThresholdCombo);
         SystemEffectsService.AttachComboBox(EfficiencyModeCombo);
         SystemEffectsService.AttachComboBox(ExternalPdfOpenBehaviorCombo);
+        SystemEffectsService.AttachComboBox(UpdateCheckTriggerCombo);
         Loaded += (_, _) =>
         {
             var iconFile = Path.Combine(AppContext.BaseDirectory, "Assets", "winpdf-256.png");
@@ -39,7 +42,12 @@ public sealed partial class SettingsTabView : UserControl
             UpdateLibrariesColumns(SettingsContainerGrid.ActualWidth > 0 ? SettingsContainerGrid.ActualWidth : 760.0);
         };
         SystemEffectsService.PreferencesChanged += OnSystemPreferencesChanged;
-        Unloaded += (_, _) => SystemEffectsService.PreferencesChanged -= OnSystemPreferencesChanged;
+        App.AvailableUpdateChanged += OnAvailableUpdateChanged;
+        Unloaded += (_, _) =>
+        {
+            SystemEffectsService.PreferencesChanged -= OnSystemPreferencesChanged;
+            App.AvailableUpdateChanged -= OnAvailableUpdateChanged;
+        };
         RightTapped += SettingsTabView_RightTapped;
     }
 
@@ -204,10 +212,17 @@ public sealed partial class SettingsTabView : UserControl
             SuspendMinimizedSwitch.IsOn = s.SuspendWhenMinimized;
             IsolateTabsSwitch.IsOn = s.IsolateTabs;
             ExternalPdfOpenBehaviorCombo.SelectedIndex = Math.Clamp((int)s.ExternalPdfOpenBehavior, 0, 2);
+            if (CheckUpdatesOnLaunchSwitch is not null)
+                CheckUpdatesOnLaunchSwitch.IsOn = s.CheckForUpdatesOnLaunch;
+            if (UpdateCheckTriggerCombo is not null)
+                UpdateCheckTriggerCombo.SelectedIndex = Math.Clamp((int)s.UpdateCheckTrigger, 0, 1);
+            if (UpdateIntervalDaysBox is not null)
+                UpdateIntervalDaysBox.Value = AppUpdateService.ClampIntervalDays(s.UpdateCheckIntervalDays);
 
             UpdateSystemStatusHints();
             UpdateStorageStats();
             UpdateDefaultAppUi();
+            UpdateUpdatesUi();
             UpdatePerformanceStats(App.ActiveWindows.Sum(w => w.SleepingTabCount));
         }
         finally
@@ -523,5 +538,149 @@ public sealed partial class SettingsTabView : UserControl
     {
         PdfCreatorService.ClearUnusedDraftCache();
         UpdateStorageStats();
+    }
+
+    private void OnAvailableUpdateChanged(AppUpdateInfo? update)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            _detectedUpdate = update;
+            UpdateUpdatesUi();
+        });
+    }
+
+    private void UpdateUpdatesUi()
+    {
+        var s = AppSettingsStore.Current;
+        if (AutoUpdateScheduleHintText is not null)
+            AutoUpdateScheduleHintText.Text = AppUpdateService.FormatNextCheckHint(s, DateTimeOffset.UtcNow);
+        if (UpdateTriggerCard is not null)
+            UpdateTriggerCard.Visibility = s.CheckForUpdatesOnLaunch ? Visibility.Visible : Visibility.Collapsed;
+        if (UpdateIntervalCard is not null)
+        {
+            UpdateIntervalCard.Visibility =
+                s.CheckForUpdatesOnLaunch && s.UpdateCheckTrigger == UpdateCheckTrigger.IntervalDays
+                    ? Visibility.Visible
+                    : Visibility.Collapsed;
+        }
+
+        if (UpdateStatusText is null) return;
+        var update = _detectedUpdate ?? App.AvailableUpdate;
+        if (update is not null)
+        {
+            _detectedUpdate = update;
+            UpdateStatusText.Text = $"WinPDF v{update.VersionDisplay} is available (installed: {GetAppVersionDisplay()})";
+            SettingsDownloadUpdateButton.Visibility = Visibility.Visible;
+        }
+        else if (!_checkingUpdates)
+        {
+            UpdateStatusText.Text = $"Installed version: {GetAppVersionDisplay()}";
+            SettingsDownloadUpdateButton.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void CheckUpdatesOnLaunchSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        AppSettingsStore.Current.CheckForUpdatesOnLaunch = CheckUpdatesOnLaunchSwitch.IsOn;
+        AppSettingsStore.Save();
+        UpdateUpdatesUi();
+    }
+
+    private void UpdateCheckTriggerCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || UpdateCheckTriggerCombo.SelectedIndex < 0) return;
+        AppSettingsStore.Current.UpdateCheckTrigger = (UpdateCheckTrigger)UpdateCheckTriggerCombo.SelectedIndex;
+        AppSettingsStore.Save();
+        UpdateUpdatesUi();
+    }
+
+    private void UpdateIntervalDaysBox_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (_loading) return;
+        var raw = double.IsNaN(args.NewValue) ? 7 : (int)Math.Round(args.NewValue);
+        var clamped = AppUpdateService.ClampIntervalDays(raw);
+        if (Math.Abs(sender.Value - clamped) > 0.001)
+            sender.Value = clamped;
+
+        AppSettingsStore.Current.UpdateCheckIntervalDays = clamped;
+        AppSettingsStore.Save();
+        UpdateUpdatesUi();
+    }
+
+    private async void CheckForUpdates_Click(object sender, RoutedEventArgs e)
+    {
+        if (_checkingUpdates) return;
+        _checkingUpdates = true;
+        CheckForUpdatesButton.IsEnabled = false;
+        UpdateCheckProgressRing.Visibility = Visibility.Visible;
+        UpdateCheckProgressRing.IsActive = true;
+        UpdateStatusText.Text = "Checking GitHub Releases...";
+
+        try
+        {
+            var currentVersion = AppUpdateService.GetCurrentVersion(typeof(SettingsTabView).Assembly);
+            var result = await Task.Run(() => AppUpdateService.Shared.CheckForUpdatesAsync(
+                currentVersion: currentVersion,
+                skippedVersion: null,
+                respectSkippedVersion: false));
+
+            switch (result.Status)
+            {
+                case UpdateCheckStatus.Offline:
+                    UpdateStatusText.Text = "Offline — connect to the internet to check for updates.";
+                    break;
+
+                case UpdateCheckStatus.UpToDate:
+                    AppSettingsStore.Current.LastUpdateCheckUtc = DateTimeOffset.UtcNow;
+                    AppSettingsStore.Save();
+                    _detectedUpdate = null;
+                    App.SetAvailableUpdate(null);
+                    SettingsDownloadUpdateButton.Visibility = Visibility.Collapsed;
+                    UpdateStatusText.Text = $"You're up to date ({GetAppVersionDisplay()}).";
+                    UpdateUpdatesUi();
+                    break;
+
+                case UpdateCheckStatus.UpdateAvailable when result.Update is not null:
+                    AppSettingsStore.Current.LastUpdateCheckUtc = DateTimeOffset.UtcNow;
+                    AppSettingsStore.Save();
+                    _detectedUpdate = result.Update;
+                    App.SetAvailableUpdate(result.Update);
+                    SettingsDownloadUpdateButton.Visibility = Visibility.Visible;
+                    UpdateStatusText.Text = $"WinPDF v{result.Update.VersionDisplay} is available (installed: {GetAppVersionDisplay()}).";
+                    UpdateUpdatesUi();
+                    var win = App.FindWindowForContent(this);
+                    if (win is not null)
+                        await win.ShowUpdateDialogAsync(result.Update);
+                    break;
+
+                default:
+                    UpdateStatusText.Text = string.IsNullOrWhiteSpace(result.ErrorMessage)
+                        ? "Could not check for updates right now."
+                        : $"Could not check for updates: {result.ErrorMessage}";
+                    break;
+            }
+        }
+        catch
+        {
+            UpdateStatusText.Text = "Could not check for updates right now.";
+        }
+        finally
+        {
+            _checkingUpdates = false;
+            UpdateCheckProgressRing.IsActive = false;
+            UpdateCheckProgressRing.Visibility = Visibility.Collapsed;
+            CheckForUpdatesButton.IsEnabled = true;
+        }
+    }
+
+    private async void SettingsDownloadUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        var update = _detectedUpdate ?? App.AvailableUpdate;
+        if (update is null) return;
+
+        var win = App.FindWindowForContent(this);
+        if (win is not null)
+            await win.ShowUpdateDialogAsync(update);
     }
 }

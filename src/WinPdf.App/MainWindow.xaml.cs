@@ -190,6 +190,15 @@ public sealed partial class MainWindow : Window
             App.HasCheckedStartupRecovery = true;
             _ = CheckStartupRecoveryAsync();
         }
+
+        if (!App.HasCheckedForUpdates)
+        {
+            App.HasCheckedForUpdates = true;
+            if (AppUpdateService.ShouldRunAutomaticCheck(AppSettingsStore.Current, DateTimeOffset.UtcNow))
+            {
+                _ = CheckForUpdatesOnLaunchAsync();
+            }
+        }
     }
 
     private void ApplyInitialWindowSize(bool centerOnDisplay)
@@ -796,12 +805,15 @@ public sealed partial class MainWindow : Window
         SystemEffectsService.ApplyToWindow(this, RootLayout, BackdropFallbackLayer);
         SystemEffectsService.ApplyToFlyout(AddTabFlyout);
         SystemEffectsService.ApplyToFloatingSurface(FullScreenCaptionOverlay);
+        SystemEffectsService.ApplyToFloatingSurface(UpdateNotificationCard);
 
         var durFast = SystemEffectsService.TransitionDuration(160);
         HomeOpacityTrans.Duration = durFast;
         SettingsOpacityTrans.Duration = durFast;
         FsOverlayOpacityTrans.Duration = SystemEffectsService.TransitionDuration(180);
         FsOverlaySlideTrans.Duration = SystemEffectsService.TransitionDuration(200);
+        UpdateCardOpacityTrans.Duration = SystemEffectsService.TransitionDuration(200);
+        UpdateCardSlideTrans.Duration = SystemEffectsService.TransitionDuration(220);
         SlideshowOverlay.RefreshAnimationSettings();
     }
 
@@ -894,6 +906,7 @@ public sealed partial class MainWindow : Window
         }
 
         _fsHideTimer.Stop();
+        CancelActiveUpdateOperations();
         if (_isSlideshowActive) SlideshowOverlay.Stop();
 
         var activeTab = MainTabView.SelectedItem as TabViewItem;
@@ -1146,6 +1159,7 @@ public sealed partial class MainWindow : Window
 
         FullScreenHoverSensor.Visibility = Visibility.Collapsed;
         SetFullScreenCaptionVisible(false);
+        UpdateNotificationVisibilityForOverlayState();
 
         if (!IsFullScreen)
             AppWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
@@ -1203,6 +1217,7 @@ public sealed partial class MainWindow : Window
             _fsHideTimer.Stop();
             SetFullScreenCaptionVisible(false);
         }
+        UpdateNotificationVisibilityForOverlayState();
 
         HookTabStripScrollVisuals();
         UpdateTitleBarLayout();

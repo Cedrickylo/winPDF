@@ -14,7 +14,7 @@ $IssFile = Join-Path $PSScriptRoot "WinPdf.iss"
 $PropsFile = Join-Path $RepoRoot "Directory.Build.props"
 $AppVersion = $Version.Trim().TrimStart('v', 'V')
 if ([string]::IsNullOrWhiteSpace($AppVersion)) {
-    $AppVersion = "1.0.6"
+    $AppVersion = "1.0.7"
     if (Test-Path $PropsFile) {
         [xml]$propsXml = Get-Content $PropsFile
         $verNode = $propsXml.SelectSingleNode("//Version")

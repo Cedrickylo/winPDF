@@ -669,6 +669,95 @@
                     </Border>
                 </StackPanel>
 
+                <!-- Updates Section -->
+                <StackPanel Spacing="6">
+                    <TextBlock Text="Updates" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,4" />
+
+                    <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="16,14">
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <FontIcon Glyph="&#xE895;" FontSize="18" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Text="Automatically check for updates" FontSize="14" />
+                                <TextBlock x:Name="AutoUpdateScheduleHintText" Text="Checks in the background on every app launch (skipped when offline)" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="CheckUpdatesOnLaunchSwitch" Grid.Column="2" OnContent="On" OffContent="Off" MinWidth="0" VerticalAlignment="Center" AutomationProperties.Name="Automatically check for updates" Toggled="CheckUpdatesOnLaunchSwitch_Toggled" />
+                        </Grid>
+                    </Border>
+
+                    <Border x:Name="UpdateTriggerCard" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="16,14">
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <FontIcon Glyph="&#xE787;" FontSize="18" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Text="Update check trigger" FontSize="14" />
+                                <TextBlock Text="Choose whether to check every time WinPDF opens or after a set number of days" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ComboBox x:Name="UpdateCheckTriggerCombo" Grid.Column="2" Width="196" VerticalAlignment="Center" AutomationProperties.Name="Update check trigger" SelectionChanged="UpdateCheckTriggerCombo_SelectionChanged">
+                                <ComboBoxItem Content="Every app launch" />
+                                <ComboBoxItem Content="Every specified days" />
+                            </ComboBox>
+                        </Grid>
+                    </Border>
+
+                    <Border x:Name="UpdateIntervalCard" Visibility="Collapsed" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="16,14">
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <FontIcon Glyph="&#xE823;" FontSize="18" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Text="Check interval" FontSize="14" />
+                                <TextBlock Text="Number of days between automatic background update checks (1–365)" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <NumberBox
+                                    x:Name="UpdateIntervalDaysBox"
+                                    Width="128"
+                                    Minimum="1"
+                                    Maximum="365"
+                                    SmallChange="1"
+                                    LargeChange="7"
+                                    SpinButtonPlacementMode="Inline"
+                                    Value="7"
+                                    AutomationProperties.Name="Update check interval in days"
+                                    ValueChanged="UpdateIntervalDaysBox_ValueChanged" />
+                                <TextBlock Text="days" FontSize="13" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="16,14">
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <FontIcon Glyph="&#xE896;" FontSize="18" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Text="App updates" FontSize="14" />
+                                <TextBlock x:Name="UpdateStatusText" Text="Installed version" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <ProgressRing x:Name="UpdateCheckProgressRing" Width="18" Height="18" IsActive="False" Visibility="Collapsed" VerticalAlignment="Center" />
+                                <Button x:Name="SettingsDownloadUpdateButton" Content="Download &amp; update" Style="{StaticResource AccentButtonStyle}" Visibility="Collapsed" VerticalAlignment="Center" Click="SettingsDownloadUpdate_Click" />
+                                <Button x:Name="CheckForUpdatesButton" Content="Check for updates" VerticalAlignment="Center" Click="CheckForUpdates_Click" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                </StackPanel>
+
                 <!-- WinPDF About Card (dropdown with icon & responsive left-side-only open-source libraries) -->
                 <Expander
                     x:Name="AboutExpander"

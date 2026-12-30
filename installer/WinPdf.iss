@@ -1,6 +1,6 @@
 #define MyAppName "WinPDF"
 #ifndef MyAppVersion
-#define MyAppVersion "1.0.6"
+#define MyAppVersion "1.0.7"
 #endif
 #define MyAppPublisher "WinPDF"
 #define MyAppExeName "WinPdf.App.exe"
@@ -84,10 +84,15 @@ Root: HKA; Subkey: "Software\Classes\.pdf\ShellEx\{{E357FCCD-A995-4576-B01F-2346
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait runasoriginaluser; Check: ShouldAutoRelaunch
 Filename: "ms-settings:defaultapps?registeredAppUser=WinPDF"; Flags: shellexec nowait postinstall skipifsilent; Tasks: setdefaultpdf; Check: not IsAdminInstallMode
 Filename: "ms-settings:defaultapps?registeredAppMachine=WinPDF"; Flags: shellexec nowait postinstall skipifsilent; Tasks: setdefaultpdf; Check: IsAdminInstallMode
 
 [Code]
+function ShouldAutoRelaunch(): Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:AUTOUPDATE|0}') = '1');
+end;
 function HasRuntimeInSubkeys(RootKey: Integer; const SubkeyPath: String; const MatchText: String; const ExtraText: String): Boolean;
 var
   Names: TArrayOfString;

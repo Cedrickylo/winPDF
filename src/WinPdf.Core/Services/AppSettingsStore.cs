@@ -54,6 +54,12 @@ public enum ExternalPdfOpenBehavior
     AlwaysNewWindow = 2
 }
 
+public enum UpdateCheckTrigger
+{
+    EveryLaunch = 0,
+    IntervalDays = 1
+}
+
 public sealed class AppSettings
 {
     public HistoryViewMode HomeHistoryView { get; set; } = HistoryViewMode.List;
@@ -86,6 +92,13 @@ public sealed class AppSettings
     public double DefaultEraserBrushSize { get; set; } = 18.0;
     public string DefaultAnnotationAuthor { get; set; } = Environment.UserName;
     public double DefaultFontSize { get; set; } = 13.0;
+
+    // Updates
+    public bool CheckForUpdatesOnLaunch { get; set; } = true;
+    public UpdateCheckTrigger UpdateCheckTrigger { get; set; } = UpdateCheckTrigger.EveryLaunch;
+    public int UpdateCheckIntervalDays { get; set; } = 7;
+    public DateTimeOffset? LastUpdateCheckUtc { get; set; }
+    public string? SkippedUpdateVersion { get; set; }
 }
 
 [JsonSerializable(typeof(AppSettings))]
