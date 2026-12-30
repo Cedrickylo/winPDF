@@ -312,5 +312,11 @@ public sealed class RotationAndEditTests
         Assert.Equal([2, 3], DisplayScaleMath.ComputeMarqueeSelectionIndices(initial, hit, isCtrlHeld: false, isShiftHeld: false).OrderBy(x => x));
         Assert.Equal([0, 2, 3], DisplayScaleMath.ComputeMarqueeSelectionIndices(initial, hit, isCtrlHeld: false, isShiftHeld: true).OrderBy(x => x));
         Assert.Equal([0, 3], DisplayScaleMath.ComputeMarqueeSelectionIndices(initial, hit, isCtrlHeld: true, isShiftHeld: false).OrderBy(x => x));
+
+        // Touch vs mouse marquee activation threshold
+        Assert.False(DisplayScaleMath.HasExceededMarqueeDragThreshold(3, 2, isTouchInput: false));
+        Assert.True(DisplayScaleMath.HasExceededMarqueeDragThreshold(4, 0, isTouchInput: false));
+        Assert.False(DisplayScaleMath.HasExceededMarqueeDragThreshold(5, 5, isTouchInput: true));
+        Assert.True(DisplayScaleMath.HasExceededMarqueeDragThreshold(6, 6, isTouchInput: true));
     }
 }

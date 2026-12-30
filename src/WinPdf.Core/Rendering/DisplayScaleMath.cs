@@ -213,6 +213,21 @@ public static class DisplayScaleMath
     }
 
     /// <summary>
+    /// Returns true once pointer movement exceeds the marquee activation slop.
+    /// Touch uses a slightly larger threshold (8 DIPs) than mouse/pen (4 DIPs) so taps and long-presses stay crisp.
+    /// </summary>
+    public static bool HasExceededMarqueeDragThreshold(
+        double deltaXDip,
+        double deltaYDip,
+        bool isTouchInput,
+        double mouseThresholdDip = 4.0,
+        double touchThresholdDip = 8.0)
+    {
+        var threshold = isTouchInput ? touchThresholdDip : mouseThresholdDip;
+        return (deltaXDip * deltaXDip) + (deltaYDip * deltaYDip) >= (threshold * threshold);
+    }
+
+    /// <summary>
     /// Returns true if two axis-aligned rectangles overlap with positive area.
     /// </summary>
     public static bool RectsIntersect(

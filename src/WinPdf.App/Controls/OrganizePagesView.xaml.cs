@@ -101,10 +101,14 @@ public sealed partial class OrganizePagesView : UserControl
     private const double MaxCardWidth = DisplayScaleMath.OrganizeMaxCardWidth;
     private const double DefaultCardWidth = DisplayScaleMath.OrganizeDefaultCardWidth;
 
-    // Rubber-band marquee drag-selection state
+    // Rubber-band marquee drag-selection state (mouse, pen, and touchscreen)
+    private readonly HashSet<uint> _activeTouchPointerIds = [];
     private uint? _marqueePointerId;
+    private PointerDeviceType _marqueePointerDeviceType;
     private bool _marqueeActive;
+    private bool _touchMarqueeScrollLocked;
     private bool _isUpdatingMarqueeSelection;
+    private long _marqueePressTimestampTicks;
     private Windows.Foundation.Point _marqueeStartViewportPos;
     private Windows.Foundation.Point _marqueeLastViewportPos;
     private double _marqueeAnchorContentX;
@@ -176,6 +180,7 @@ public sealed partial class OrganizePagesView : UserControl
 
     private void OrganizePagesView_Unloaded(object sender, RoutedEventArgs e)
     {
+        _activeTouchPointerIds.Clear();
         CancelMarqueeSelection();
         UnsubscribeFromXamlRoot();
         DetachGridScrollViewer();
@@ -214,6 +219,7 @@ public sealed partial class OrganizePagesView : UserControl
 
     private void DetachGridScrollViewer()
     {
+        UnlockTouchGridScroll();
         if (_gridScrollViewer is not null)
         {
             _gridScrollViewer.ViewChanged -= GridScrollViewer_ViewChanged;
@@ -462,6 +468,7 @@ public sealed partial class OrganizePagesView : UserControl
 
     public void Detach()
     {
+        _activeTouchPointerIds.Clear();
         CancelMarqueeSelection();
         UnsubscribeFromXamlRoot();
         DetachGridScrollViewer();
@@ -711,8 +718,59 @@ public sealed partial class OrganizePagesView : UserControl
     }
 
     // -------------------------------------------------------------------------
-    // Rubber-band marquee drag-selection on empty grid background
+    // Rubber-band marquee drag-selection on empty grid background (mouse, pen & touch)
     // -------------------------------------------------------------------------
+
+    private void LockTouchGridScroll()
+    {
+        EnsureGridScrollViewerAttached();
+        if (_touchMarqueeScrollLocked || _gridScrollViewer is null) return;
+        _touchMarqueeScrollLocked = true;
+        _gridScrollViewer.VerticalScrollMode = ScrollMode.Disabled;
+        _gridScrollViewer.HorizontalScrollMode = ScrollMode.Disabled;
+        _gridScrollViewer.ZoomMode = ZoomMode.Disabled;
+    }
+
+    private void UnlockTouchGridScroll()
+    {
+        if (!_touchMarqueeScrollLocked) return;
+        _touchMarqueeScrollLocked = false;
+        if (_gridScrollViewer is not null)
+        {
+            _gridScrollViewer.VerticalScrollMode = ScrollMode.Auto;
+            _gridScrollViewer.HorizontalScrollMode = ScrollMode.Auto;
+            _gridScrollViewer.ZoomMode = ZoomMode.Enabled;
+        }
+    }
+
+    private void RestoreSelectionIndices(HashSet<int> targetIndices)
+    {
+        var currentIndices = GetSelectedCardListIndices();
+        if (targetIndices.SetEquals(currentIndices))
+            return;
+
+        _isUpdatingMarqueeSelection = true;
+        try
+        {
+            foreach (var idx in currentIndices)
+            {
+                if (!targetIndices.Contains(idx) && idx >= 0 && idx < _cards.Count)
+                    PagesGridView.SelectedItems.Remove(_cards[idx]);
+            }
+            foreach (var idx in targetIndices)
+            {
+                if (!currentIndices.Contains(idx) && idx >= 0 && idx < _cards.Count)
+                    PagesGridView.SelectedItems.Add(_cards[idx]);
+            }
+        }
+        finally
+        {
+            _isUpdatingMarqueeSelection = false;
+        }
+
+        UpdateStatusHint();
+        SelectionChanged?.Invoke();
+    }
 
     private bool IsPointerOnInteractiveChild(DependencyObject? source)
     {
@@ -749,20 +807,34 @@ public sealed partial class OrganizePagesView : UserControl
 
     private void PagesGridHost_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
+        var isTouch = e.Pointer.PointerDeviceType == PointerDeviceType.Touch;
+        if (isTouch)
+        {
+            _activeTouchPointerIds.Add(e.Pointer.PointerId);
+
+            // A second finger landed (pinch-to-zoom): abort any touch marquee immediately so
+            // native 2-finger pinch-to-zoom takes over seamlessly without stray selection changes.
+            if (_activeTouchPointerIds.Count >= 2)
+            {
+                if (_marqueePointerId.HasValue && _marqueePointerDeviceType == PointerDeviceType.Touch)
+                {
+                    var shouldRollback = _marqueeActive &&
+                        System.Diagnostics.Stopwatch.GetElapsedTime(_marqueePressTimestampTicks).TotalMilliseconds < 450.0;
+                    var snapshot = _marqueeInitialSelection;
+                    CancelMarqueeSelection();
+                    PagesGridHost.ReleasePointerCaptures();
+                    if (shouldRollback)
+                        RestoreSelectionIndices(snapshot);
+                }
+                return;
+            }
+        }
+
         if (_marqueePointerId.HasValue || _cards.Count == 0) return;
 
         var pt = e.GetCurrentPoint(PagesGridHost);
         if (e.Pointer.PointerDeviceType == PointerDeviceType.Mouse && !pt.Properties.IsLeftButtonPressed)
             return;
-
-        // On touch, preserve 1-finger panning when the grid has vertical scroll overflow;
-        // allow marquee drag on touch when the grid fits without scrolling, and always for mouse/pen.
-        if (e.Pointer.PointerDeviceType == PointerDeviceType.Touch)
-        {
-            EnsureGridScrollViewerAttached();
-            if (_gridScrollViewer is { ScrollableHeight: > 1.0 })
-                return;
-        }
 
         if (IsPointerOnInteractiveChild(e.OriginalSource as DependencyObject))
             return;
@@ -771,7 +843,9 @@ public sealed partial class OrganizePagesView : UserControl
         var pos = pt.Position;
 
         _marqueePointerId = e.Pointer.PointerId;
+        _marqueePointerDeviceType = e.Pointer.PointerDeviceType;
         _marqueeActive = false;
+        _marqueePressTimestampTicks = System.Diagnostics.Stopwatch.GetTimestamp();
         _marqueeStartViewportPos = pos;
         _marqueeLastViewportPos = pos;
         _marqueeAnchorContentX = pos.X + scrollX;
@@ -782,6 +856,21 @@ public sealed partial class OrganizePagesView : UserControl
         _marqueeShiftHeld = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
             .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
 
+        if (isTouch)
+        {
+            LockTouchGridScroll();
+            var dmCur = e.OriginalSource as DependencyObject;
+            while (dmCur is not null)
+            {
+                if (dmCur is UIElement uiEl)
+                    uiEl.CancelDirectManipulations();
+                if (ReferenceEquals(dmCur, PagesGridHost))
+                    break;
+                dmCur = VisualTreeHelper.GetParent(dmCur);
+            }
+            _gridScrollViewer?.CancelDirectManipulations();
+            PagesGridView.CancelDirectManipulations();
+        }
         PagesGridHost.CancelDirectManipulations();
         PagesGridHost.CapturePointer(e.Pointer);
     }
@@ -789,6 +878,13 @@ public sealed partial class OrganizePagesView : UserControl
     private void PagesGridHost_PointerMoved(object sender, PointerRoutedEventArgs e)
     {
         if (!_marqueePointerId.HasValue || e.Pointer.PointerId != _marqueePointerId.Value) return;
+
+        if (_marqueePointerDeviceType == PointerDeviceType.Touch && _activeTouchPointerIds.Count >= 2)
+        {
+            CancelMarqueeSelection();
+            PagesGridHost.ReleasePointerCaptures();
+            return;
+        }
 
         var pt = e.GetCurrentPoint(PagesGridHost);
         if (e.Pointer.PointerDeviceType == PointerDeviceType.Mouse && !pt.Properties.IsLeftButtonPressed)
@@ -804,7 +900,8 @@ public sealed partial class OrganizePagesView : UserControl
         {
             var dx = pos.X - _marqueeStartViewportPos.X;
             var dy = pos.Y - _marqueeStartViewportPos.Y;
-            if (dx * dx + dy * dy < 16.0)
+            var isTouch = _marqueePointerDeviceType == PointerDeviceType.Touch;
+            if (!DisplayScaleMath.HasExceededMarqueeDragThreshold(dx, dy, isTouch))
                 return;
 
             _marqueeActive = true;
@@ -818,6 +915,9 @@ public sealed partial class OrganizePagesView : UserControl
 
     private void PagesGridHost_PointerReleased(object sender, PointerRoutedEventArgs e)
     {
+        if (e.Pointer.PointerDeviceType == PointerDeviceType.Touch)
+            _activeTouchPointerIds.Remove(e.Pointer.PointerId);
+
         if (!_marqueePointerId.HasValue || e.Pointer.PointerId != _marqueePointerId.Value) return;
         FinishMarqueeSelection(e.Pointer, commitClearOnClick: true);
         e.Handled = true;
@@ -825,6 +925,9 @@ public sealed partial class OrganizePagesView : UserControl
 
     private void PagesGridHost_PointerCanceled(object sender, PointerRoutedEventArgs e)
     {
+        if (e.Pointer.PointerDeviceType == PointerDeviceType.Touch)
+            _activeTouchPointerIds.Remove(e.Pointer.PointerId);
+
         if (!_marqueePointerId.HasValue || e.Pointer.PointerId != _marqueePointerId.Value) return;
         FinishMarqueeSelection(e.Pointer, commitClearOnClick: false);
     }
@@ -854,6 +957,7 @@ public sealed partial class OrganizePagesView : UserControl
         _marqueePointerId = null;
         _marqueeActive = false;
         _marqueeAutoScrollTimer.Stop();
+        UnlockTouchGridScroll();
         if (MarqueeSelectionBox is not null)
         {
             MarqueeSelectionBox.Visibility = Visibility.Collapsed;
@@ -862,9 +966,12 @@ public sealed partial class OrganizePagesView : UserControl
         }
     }
 
+    private double GetMarqueeAutoScrollEdgeZone() =>
+        _marqueePointerDeviceType == PointerDeviceType.Touch ? 52.0 : 38.0;
+
     private void UpdateMarqueeAutoScrollTimerState(Windows.Foundation.Point viewportPos)
     {
-        const double edgeZone = 38.0;
+        var edgeZone = GetMarqueeAutoScrollEdgeZone();
         var hostH = PagesGridHost.ActualHeight;
         var canScroll = _gridScrollViewer is { ScrollableHeight: > 1.0 } && hostH > edgeZone * 2.0;
         var nearEdge = canScroll && (viewportPos.Y < edgeZone || viewportPos.Y > hostH - edgeZone);
@@ -887,7 +994,7 @@ public sealed partial class OrganizePagesView : UserControl
             return;
         }
 
-        const double edgeZone = 38.0;
+        var edgeZone = GetMarqueeAutoScrollEdgeZone();
         var hostH = PagesGridHost.ActualHeight;
         double delta = 0.0;
         if (_marqueeLastViewportPos.Y < edgeZone)
@@ -909,7 +1016,12 @@ public sealed partial class OrganizePagesView : UserControl
         var nextOffset = Math.Clamp(sv.VerticalOffset + delta, 0.0, sv.ScrollableHeight);
         if (Math.Abs(nextOffset - sv.VerticalOffset) > 0.25)
         {
-            sv.ChangeView(null, nextOffset, null, disableAnimation: true);
+            if (!sv.ChangeView(null, nextOffset, null, disableAnimation: true) && _touchMarqueeScrollLocked)
+            {
+                sv.VerticalScrollMode = ScrollMode.Auto;
+                sv.ChangeView(null, nextOffset, null, disableAnimation: true);
+                sv.VerticalScrollMode = ScrollMode.Disabled;
+            }
             UpdateMarqueeVisualAndSelection(_marqueeLastViewportPos);
         }
     }
@@ -1030,32 +1142,7 @@ public sealed partial class OrganizePagesView : UserControl
 
         var desiredIndices = DisplayScaleMath.ComputeMarqueeSelectionIndices(
             _marqueeInitialSelection, intersected, _marqueeCtrlHeld, _marqueeShiftHeld);
-
-        var currentIndices = GetSelectedCardListIndices();
-        if (desiredIndices.SetEquals(currentIndices))
-            return;
-
-        _isUpdatingMarqueeSelection = true;
-        try
-        {
-            foreach (var idx in currentIndices)
-            {
-                if (!desiredIndices.Contains(idx) && idx >= 0 && idx < _cards.Count)
-                    PagesGridView.SelectedItems.Remove(_cards[idx]);
-            }
-            foreach (var idx in desiredIndices)
-            {
-                if (!currentIndices.Contains(idx) && idx >= 0 && idx < _cards.Count)
-                    PagesGridView.SelectedItems.Add(_cards[idx]);
-            }
-        }
-        finally
-        {
-            _isUpdatingMarqueeSelection = false;
-        }
-
-        UpdateStatusHint();
-        SelectionChanged?.Invoke();
+        RestoreSelectionIndices(desiredIndices);
     }
 
     private void CardSizeSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
@@ -1111,6 +1198,16 @@ public sealed partial class OrganizePagesView : UserControl
     private void OrganizeRootGrid_RightTapped(object sender, RightTappedRoutedEventArgs e)
     {
         if (e.Handled || _vm is null) return;
+        if (_marqueeActive)
+        {
+            e.Handled = true;
+            return;
+        }
+        if (_marqueePointerId.HasValue)
+        {
+            CancelMarqueeSelection();
+            PagesGridHost.ReleasePointerCaptures();
+        }
         var flyout = ContextMenuBuilder.BuildOrganizeBackgroundMenu(
             _vm,
             insertBlank: () => InsertBlankAtRequested?.Invoke(_cards.Count),
