@@ -196,6 +196,7 @@ dotnet test WinPdf.slnx -c Release -p:Platform=x64
 ├── WinPdf.slnx
 ├── Directory.Build.props             # Shared .NET 11 settings, version & x64/ARM64 targeting
 ├── bitbucket-pipelines.yml           # Automated Bitbucket → GitHub mirror pipeline
+├── .github/workflows/release.yml     # Automated Windows installer build & GitHub Release on v* tags
 ├── assets/
 │   ├── logo.png                      # App icon for README & documentation
 │   └── screenshots/                  # Clean showcase screenshots (zero personal data)

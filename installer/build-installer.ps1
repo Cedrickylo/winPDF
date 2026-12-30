@@ -1,7 +1,8 @@
 ﻿param(
     [string]$Configuration = "Release",
     [string]$Runtime = "win-x64",
-    [string]$PublishDir = "publish\win-x64"
+    [string]$PublishDir = "publish\win-x64",
+    [string]$Version = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -10,16 +11,30 @@ $AppProj = Join-Path $RepoRoot "src\WinPdf.App\WinPdf.App.csproj"
 $FullPublishDir = Join-Path $RepoRoot $PublishDir
 $IssFile = Join-Path $PSScriptRoot "WinPdf.iss"
 
+$PropsFile = Join-Path $RepoRoot "Directory.Build.props"
+$AppVersion = $Version.Trim().TrimStart('v', 'V')
+if ([string]::IsNullOrWhiteSpace($AppVersion)) {
+    $AppVersion = "1.0.6"
+    if (Test-Path $PropsFile) {
+        [xml]$propsXml = Get-Content $PropsFile
+        $verNode = $propsXml.SelectSingleNode("//Version")
+        if ($verNode -and -not [string]::IsNullOrWhiteSpace($verNode.InnerText)) {
+            $AppVersion = $verNode.InnerText.Trim()
+        }
+    }
+}
+
 Write-Host "==> Cleaning previous publish output: $FullPublishDir" -ForegroundColor Cyan
 if (Test-Path $FullPublishDir) {
     Remove-Item -Recurse -Force $FullPublishDir
 }
 
-Write-Host "==> Publishing WinPDF ($Configuration, $Runtime, framework-dependent — uses shared Windows runtimes)..." -ForegroundColor Cyan
+Write-Host "==> Publishing WinPDF v$AppVersion ($Configuration, $Runtime, framework-dependent — uses shared Windows runtimes)..." -ForegroundColor Cyan
 dotnet publish $AppProj `
     -c $Configuration `
     -r $Runtime `
     --no-self-contained `
+    -p:Version=$AppVersion `
     -p:WindowsAppSDKSelfContained=false `
     -p:DebugType=none `
     -p:DebugSymbols=false `
@@ -141,24 +156,19 @@ if (-not $iscc) {
     throw "Inno Setup 6 (ISCC.exe) not found."
 }
 
-$PropsFile = Join-Path $RepoRoot "Directory.Build.props"
-$AppVersion = "1.0.6"
-if (Test-Path $PropsFile) {
-    [xml]$propsXml = Get-Content $PropsFile
-    $verNode = $propsXml.SelectSingleNode("//Version")
-    if ($verNode -and -not [string]::IsNullOrWhiteSpace($verNode.InnerText)) {
-        $AppVersion = $verNode.InnerText.Trim()
-    }
-}
-
 Write-Host "==> Compiling dark-mode Inno Setup installer v$AppVersion with $iscc..." -ForegroundColor Cyan
 & $iscc "/DMyAppVersion=$AppVersion" $IssFile
 if ($LASTEXITCODE -ne 0) {
     throw "ISCC.exe failed with exit code $LASTEXITCODE"
 }
 
-$installerExe = Get-ChildItem -Path (Join-Path $PSScriptRoot "output") -Filter "*.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-if ($installerExe) {
-    $instSizeMb = [math]::Round($installerExe.Length / 1MB, 2)
-    Write-Host ("==> Installer ready: {0} ({1:N2} MB)" -f $installerExe.FullName, $instSizeMb) -ForegroundColor Green
+$installerExe = Join-Path (Join-Path $PSScriptRoot "output") "WinPdf-Setup-$AppVersion-x64.exe"
+if (-not (Test-Path $installerExe)) {
+    $fallback = Get-ChildItem -Path (Join-Path $PSScriptRoot "output") -Filter "*.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($fallback) { $installerExe = $fallback.FullName }
+}
+if (Test-Path $installerExe) {
+    $instItem = Get-Item $installerExe
+    $instSizeMb = [math]::Round($instItem.Length / 1MB, 2)
+    Write-Host ("==> Installer ready: {0} ({1:N2} MB)" -f $instItem.FullName, $instSizeMb) -ForegroundColor Green
 }
