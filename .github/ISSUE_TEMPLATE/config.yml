@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Releases & Downloads
+    url: https://github.com/Cedrickylo/winPDF/releases
+    about: Download the latest WinPDF Windows installer
+  - name: Security Advisories
+    url: https://github.com/Cedrickylo/winPDF/security/advisories
+    about: Privately report a security vulnerability

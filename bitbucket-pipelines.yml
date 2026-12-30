@@ -1,0 +1,23 @@
+definitions:
+  steps:
+    - step: &sync-github
+        name: Sync GitHub Mirror
+        image: alpine/git:latest
+        clone:
+          enabled: false
+        script:
+          - git clone --bare git@ssh.bitbucket.org:cedrickylo/winpdf.git
+          - cd winpdf.git
+          - git push --force git@github.com:Cedrickylo/winPDF.git refs/heads/main:refs/heads/main
+          - git push --tags git@github.com:Cedrickylo/winPDF.git
+
+pipelines:
+  branches:
+    main:
+      - step: *sync-github
+  tags:
+    '*':
+      - step: *sync-github
+  custom:
+    sync-github:
+      - step: *sync-github

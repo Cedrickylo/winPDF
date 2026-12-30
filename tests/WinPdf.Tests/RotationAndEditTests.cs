@@ -99,8 +99,8 @@ public sealed class RotationAndEditTests
                     PageIndex = 0,
                     Kind = AnnotationToolKind.StickyNote,
                     Bounds = new PdfNormalizedRect(0.4, 0.7, 0.03, 0.03),
-                    Author = "cedri",
-                    Text = "test12"
+                    Author = "TestUser",
+                    Text = "Sample sticky note"
                 }
             };
 

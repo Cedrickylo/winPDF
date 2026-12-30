@@ -1,0 +1,55 @@
+name: Bug Report
+description: Report a bug, crash, rendering glitch, or conversion/editing issue in WinPDF
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly and what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Area
+      options:
+        - Reading & Viewport / Zoom / Touch
+        - Annotate (Highlight, Ink, Shapes, Notes, Stamps)
+        - Edit / Forms / Signatures / Protect / Redact
+        - Convert & Offline Windows OCR
+        - Organize Pages / Batch Tools
+        - File Explorer Thumbnails / Installer
+        - Performance / Memory / Efficiency Mode
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open WinPDF
+        2. Open a PDF and switch to '...'
+        3. Click / perform '...'
+        4. Observe '...'
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Windows Version & WinPDF Version
+      placeholder: "Windows 11 24H2 (x64) / WinPDF v1.0.6"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Crash Log or Diagnostics (optional)
+      description: Paste any relevant details from %LocalAppData%\WinPdf\last_crash.txt (please remove any personal file paths or document names before posting).
+      render: text
