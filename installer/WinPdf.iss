@@ -1,6 +1,6 @@
 #define MyAppName "WinPDF"
 #ifndef MyAppVersion
-#define MyAppVersion "1.0.7"
+#define MyAppVersion "0.0.0"
 #endif
 #define MyAppPublisher "WinPDF"
 #define MyAppExeName "WinPdf.App.exe"

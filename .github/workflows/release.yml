@@ -64,6 +64,20 @@ jobs:
 
           Write-Host "Release Tag: $tag | Version: $version | Prerelease: $isPrerelease | Draft: $isDraft"
 
+      - name: Sync build version from release tag
+        shell: pwsh
+        run: |
+          $version = "${{ steps.meta.outputs.version }}"
+          $propsPath = "Directory.Build.props"
+          $raw = [System.IO.File]::ReadAllText((Resolve-Path $propsPath))
+          $updated = [regex]::Replace($raw, '<Version>[^<]*</Version>', "<Version>$version</Version>")
+          if ($updated -eq $raw) {
+              Write-Host "Directory.Build.props already matches version $version."
+          } else {
+              [System.IO.File]::WriteAllText((Resolve-Path $propsPath), $updated, [System.Text.UTF8Encoding]::new($false))
+              Write-Host "Stamped Directory.Build.props with <Version>$version</Version> for this release build."
+          }
+
       - name: Setup .NET 11 SDK
         uses: actions/setup-dotnet@v6
         with:
@@ -149,7 +163,8 @@ jobs:
           $checksumFile = "installer\output\SHA256SUMS.txt"
           "$hash  $installerName" | Set-Content -Path $checksumFile -Encoding ascii
 
-          # Extract matching changelog section for this version if present
+          # Extract matching changelog section for this version if present; otherwise auto-generate from git commits
+          $tag = "${{ steps.meta.outputs.tag }}"
           $changelogSection = ""
           if (Test-Path "CHANGELOG.md") {
               $escaped = [regex]::Escape($version)
@@ -158,7 +173,14 @@ jobs:
               $m = [regex]::Match($content, $pattern)
               if ($m.Success) {
                   $changelogSection = $m.Groups[1].Value.Trim()
+                  Write-Host "Using curated release notes from CHANGELOG.md for $version."
               }
+          }
+
+          if ([string]::IsNullOrWhiteSpace($changelogSection) -and (Test-Path "scripts\generate-changelog-section.ps1")) {
+              Write-Host "No CHANGELOG.md entry found for $version — generating release notes from git commits..."
+              $changelogSection = (& .\scripts\generate-changelog-section.ps1 -ToRef HEAD -ExcludeTag $tag) | Out-String
+              $changelogSection = $changelogSection.Trim()
           }
 
           $notesPath = "installer\output\RELEASE_NOTES.md"

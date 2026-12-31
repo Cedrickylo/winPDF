@@ -14,14 +14,15 @@ $IssFile = Join-Path $PSScriptRoot "WinPdf.iss"
 $PropsFile = Join-Path $RepoRoot "Directory.Build.props"
 $AppVersion = $Version.Trim().TrimStart('v', 'V')
 if ([string]::IsNullOrWhiteSpace($AppVersion)) {
-    $AppVersion = "1.0.7"
-    if (Test-Path $PropsFile) {
-        [xml]$propsXml = Get-Content $PropsFile
-        $verNode = $propsXml.SelectSingleNode("//Version")
-        if ($verNode -and -not [string]::IsNullOrWhiteSpace($verNode.InnerText)) {
-            $AppVersion = $verNode.InnerText.Trim()
-        }
+    if (-not (Test-Path $PropsFile)) {
+        throw "Directory.Build.props not found and no -Version parameter was specified."
     }
+    [xml]$propsXml = Get-Content $PropsFile
+    $verNode = $propsXml.SelectSingleNode("//Version")
+    if (-not $verNode -or [string]::IsNullOrWhiteSpace($verNode.InnerText)) {
+        throw "Could not read <Version> from Directory.Build.props and no -Version parameter was specified."
+    }
+    $AppVersion = $verNode.InnerText.Trim().TrimStart('v', 'V')
 }
 
 Write-Host "==> Cleaning previous publish output: $FullPublishDir" -ForegroundColor Cyan
@@ -52,6 +53,7 @@ if (Test-Path $WorkerProj) {
     dotnet publish $WorkerProj `
         -c $Configuration `
         -r $Runtime `
+        -p:Version=$AppVersion `
         -p:DebugType=none `
         -p:DebugSymbols=false `
         -o $WorkerTempDir
@@ -73,6 +75,7 @@ if (Test-Path $JobWorkerProj) {
         -c $Configuration `
         -r $Runtime `
         --no-self-contained `
+        -p:Version=$AppVersion `
         -p:DebugType=none `
         -p:DebugSymbols=false `
         -o $JobWorkerTempDir
@@ -94,6 +97,7 @@ if (Test-Path $ShellExtProj) {
         -c $Configuration `
         -r $Runtime `
         --no-self-contained `
+        -p:Version=$AppVersion `
         -p:DebugType=none `
         -p:DebugSymbols=false `
         -o $ShellTempDir
