@@ -1,0 +1,44 @@
+<Project>
+  <!--
+    Resolve the app version dynamically from the latest v* Git release tag during local builds
+    whenever -p:Version=... was not explicitly passed (CI release.yml passes -p:Version from the pushed tag).
+    Falls back silently to <Version> in Directory.Build.props if git is unavailable or no v* tag exists.
+  -->
+  <Target Name="_ResolveVersionFromGitTag"
+          BeforeTargets="GetAssemblyVersion;GetAssemblyAttributes;GenerateAssemblyInfo;CoreGenerateAssemblyInfo"
+          Condition="'$(_ExplicitVersionPassed)' != 'true' and '$(DesignTimeBuild)' != 'true' and Exists('$(MSBuildThisFileDirectory).git')">
+
+    <PropertyGroup>
+      <_WinPdfGitExe Condition="Exists('C:\Program Files\Git\cmd\git.exe')">C:\Program Files\Git\cmd\git.exe</_WinPdfGitExe>
+      <_WinPdfGitExe Condition="'$(_WinPdfGitExe)' == '' and Exists('C:\Program Files\Git\bin\git.exe')">C:\Program Files\Git\bin\git.exe</_WinPdfGitExe>
+      <_WinPdfGitExe Condition="'$(_WinPdfGitExe)' == '' and Exists('C:\Program Files (x86)\Git\cmd\git.exe')">C:\Program Files (x86)\Git\cmd\git.exe</_WinPdfGitExe>
+      <_WinPdfGitExe Condition="'$(_WinPdfGitExe)' == '' and Exists('$(LOCALAPPDATA)\Programs\Git\cmd\git.exe')">$(LOCALAPPDATA)\Programs\Git\cmd\git.exe</_WinPdfGitExe>
+      <_WinPdfGitExe Condition="'$(_WinPdfGitExe)' == '' and Exists('$(LOCALAPPDATA)\Atlassian\SourceTree\git_local\cmd\git.exe')">$(LOCALAPPDATA)\Atlassian\SourceTree\git_local\cmd\git.exe</_WinPdfGitExe>
+      <_WinPdfGitExe Condition="'$(_WinPdfGitExe)' == '' and Exists('$(LOCALAPPDATA)\Atlassian\SourceTree\git_local\bin\git.exe')">$(LOCALAPPDATA)\Atlassian\SourceTree\git_local\bin\git.exe</_WinPdfGitExe>
+      <_WinPdfGitExe Condition="'$(_WinPdfGitExe)' == ''">git</_WinPdfGitExe>
+    </PropertyGroup>
+
+    <Exec Command="&quot;$(_WinPdfGitExe)&quot; describe --tags --abbrev=0 --match &quot;v*&quot;"
+          WorkingDirectory="$(MSBuildThisFileDirectory)"
+          ConsoleToMSBuild="true"
+          IgnoreExitCode="true"
+          StandardOutputImportance="Low"
+          StandardErrorImportance="Low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_WinPdfGitTagRaw" />
+      <Output TaskParameter="ExitCode" PropertyName="_WinPdfGitExitCode" />
+    </Exec>
+
+    <PropertyGroup Condition="'$(_WinPdfGitExitCode)' == '0' and '$(_WinPdfGitTagRaw)' != ''">
+      <_WinPdfGitTagClean>$([System.Text.RegularExpressions.Regex]::Match('$(_WinPdfGitTagRaw.Trim())', '^[vV]?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$').Groups[1].Value)</_WinPdfGitTagClean>
+      <_WinPdfGitNumeric>$([System.Text.RegularExpressions.Regex]::Match('$(_WinPdfGitTagClean)', '^(\d+\.\d+\.\d+)').Groups[1].Value)</_WinPdfGitNumeric>
+    </PropertyGroup>
+
+    <PropertyGroup Condition="'$(_WinPdfGitTagClean)' != '' and '$(_WinPdfGitNumeric)' != ''">
+      <Version>$(_WinPdfGitTagClean)</Version>
+      <PackageVersion>$(_WinPdfGitTagClean)</PackageVersion>
+      <InformationalVersion>$(_WinPdfGitTagClean)</InformationalVersion>
+      <AssemblyVersion>$(_WinPdfGitNumeric).0</AssemblyVersion>
+      <FileVersion>$(_WinPdfGitNumeric).0</FileVersion>
+    </PropertyGroup>
+  </Target>
+</Project>

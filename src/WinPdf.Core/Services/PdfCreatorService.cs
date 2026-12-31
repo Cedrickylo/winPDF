@@ -43,7 +43,10 @@ public sealed record CreateBlankPdfOptions(
     BlankPaperType PaperType,
     PdfPaperSizePreset PageSize,
     bool Landscape,
-    int PageCount);
+    int PageCount,
+    string? Author = null,
+    string? Subject = null,
+    string? Keywords = null);
 
 public sealed record CreatedDraftResult(string CacheFilePath, string DisplayTitle);
 
@@ -154,7 +157,7 @@ public static class PdfCreatorService
         var cachePath = Path.Combine(DraftCacheDirectory, $"{Guid.NewGuid():N}.pdf");
 
         using var doc = new PdfDocument();
-        doc.Info.Title = title;
+        PdfMetadataHelper.ApplyCreationMetadata(doc, title, options.Author, options.Subject, options.Keywords);
 
         var (ptW, ptH) = GetPaperSizePoints(options.PageSize);
 
@@ -171,7 +174,7 @@ public static class PdfCreatorService
             }
         }
 
-        doc.Save(cachePath);
+        PdfMetadataHelper.SaveBranded(doc, cachePath);
         return new CreatedDraftResult(cachePath, $"{title}.pdf");
     }
 
@@ -199,7 +202,12 @@ public static class PdfCreatorService
         };
     }
 
-    public static async Task<CreatedDraftResult> CreateFromImageDraftAsync(string imagePath, string title)
+    public static async Task<CreatedDraftResult> CreateFromImageDraftAsync(
+        string imagePath,
+        string title,
+        string? author = null,
+        string? subject = null,
+        string? keywords = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(imagePath);
         if (!File.Exists(imagePath))
@@ -234,7 +242,7 @@ public static class PdfCreatorService
         await Task.Run(() =>
         {
             using var doc = new PdfDocument();
-            doc.Info.Title = safeTitle;
+            PdfMetadataHelper.ApplyCreationMetadata(doc, safeTitle, author, subject, keywords);
             var page = doc.AddPage();
 
             const double maxDim = 792.0;
@@ -249,7 +257,7 @@ public static class PdfCreatorService
             using var gfx = XGraphics.FromPdfPage(page);
             gfx.DrawImage(xImg, 0, 0, ptW, ptH);
 
-            doc.Save(cachePath);
+            PdfMetadataHelper.SaveBranded(doc, cachePath);
         });
 
         return new CreatedDraftResult(cachePath, $"{safeTitle}.pdf");

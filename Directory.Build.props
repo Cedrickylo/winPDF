@@ -1,6 +1,7 @@
 <Project>
   <PropertyGroup>
     <LangVersion>latest</LangVersion>
+    <_ExplicitVersionPassed Condition="'$(Version)' != ''">true</_ExplicitVersionPassed>
     <Version>1.0.7</Version>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

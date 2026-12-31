@@ -1212,8 +1212,13 @@ public static class PdfImportService
             {
                 using var doc = new PdfDocument();
                 buildDoc(doc);
+                if (string.IsNullOrWhiteSpace(doc.Info.Author) &&
+                    !string.IsNullOrWhiteSpace(AppSettingsStore.Current.DefaultPdfAuthor))
+                {
+                    doc.Info.Author = AppSettingsStore.Current.DefaultPdfAuthor.Trim();
+                }
                 if (doc.PageCount == 0) doc.AddPage();
-                doc.Save(tempOut);
+                PdfMetadataHelper.SaveBranded(doc, tempOut);
                 File.Move(tempOut, fullDst, overwrite: true);
             }
             catch

@@ -11,7 +11,8 @@
     Style="{ThemeResource DefaultContentDialogStyle}"
     PrimaryButtonClick="ContentDialog_PrimaryButtonClick">
 
-    <StackPanel Width="460" Spacing="16">
+    <ScrollViewer MaxHeight="560" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Width="460" Spacing="16">
         <!-- Native Fluent Segmented Control -->
         <Border
             Background="{ThemeResource ControlFillColorSecondaryBrush}"
@@ -182,5 +183,36 @@
                 </Border>
             </Grid>
         </StackPanel>
-    </StackPanel>
+
+        <!-- Shared Optional Document Metadata -->
+        <Expander
+            x:Name="MetadataExpander"
+            HorizontalAlignment="Stretch"
+            HorizontalContentAlignment="Stretch"
+            IsExpanded="False"
+            CornerRadius="6"
+            Padding="12,10">
+            <Expander.Header>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <FontIcon Glyph="&#xE946;" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Text="Document metadata (optional)" FontSize="13" />
+                </StackPanel>
+            </Expander.Header>
+            <StackPanel Spacing="10">
+                <TextBox
+                    x:Name="AuthorBox"
+                    Header="Author"
+                    PlaceholderText="Author name" />
+                <TextBox
+                    x:Name="SubjectBox"
+                    Header="Subject"
+                    PlaceholderText="Optional subject or summary" />
+                <TextBox
+                    x:Name="KeywordsBox"
+                    Header="Keywords"
+                    PlaceholderText="Comma-separated keywords" />
+            </StackPanel>
+        </Expander>
+        </StackPanel>
+    </ScrollViewer>
 </ContentDialog>

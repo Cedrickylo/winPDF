@@ -91,6 +91,7 @@ public sealed class AppSettings
     public int DefaultEraserMode { get; set; } = 0; // 0 = Stroke, 1 = Brush
     public double DefaultEraserBrushSize { get; set; } = 18.0;
     public string DefaultAnnotationAuthor { get; set; } = Environment.UserName;
+    public string DefaultPdfAuthor { get; set; } = Environment.UserName;
     public double DefaultFontSize { get; set; } = 13.0;
 
     // Updates

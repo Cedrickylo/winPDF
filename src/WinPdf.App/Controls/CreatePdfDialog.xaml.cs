@@ -15,7 +15,13 @@ public sealed partial class CreatePdfDialog : ContentDialog
     private bool _isImageTab;
     private string? _selectedImagePath;
 
-    public CreatePdfDialog(Window ownerWindow, string? initialImagePath = null, string? initialTitle = null)
+    public CreatePdfDialog(
+        Window ownerWindow,
+        string? initialImagePath = null,
+        string? initialTitle = null,
+        string? initialAuthor = null,
+        string? initialSubject = null,
+        string? initialKeywords = null)
     {
         _ownerWindow = ownerWindow;
         InitializeComponent();
@@ -27,6 +33,12 @@ public sealed partial class CreatePdfDialog : ContentDialog
             BlankTitleBox.Text = initialTitle;
             ImageTitleBox.Text = initialTitle;
         }
+
+        AuthorBox.Text = initialAuthor ?? AppSettingsStore.Current.DefaultPdfAuthor ?? Environment.UserName;
+        if (!string.IsNullOrEmpty(initialSubject))
+            SubjectBox.Text = initialSubject;
+        if (!string.IsNullOrEmpty(initialKeywords))
+            KeywordsBox.Text = initialKeywords;
 
         if (!string.IsNullOrWhiteSpace(initialImagePath) && File.Exists(initialImagePath))
         {
@@ -48,13 +60,19 @@ public sealed partial class CreatePdfDialog : ContentDialog
     public bool CreateFromImage => _isImageTab;
     public string? SelectedImagePath => _selectedImagePath;
     public string SelectedImageTitle => ImageTitleBox.Text;
+    public string SelectedAuthor => AuthorBox.Text.Trim();
+    public string SelectedSubject => SubjectBox.Text.Trim();
+    public string SelectedKeywords => KeywordsBox.Text.Trim();
 
     public CreateBlankPdfOptions GetBlankOptions() => new(
         BlankTitleBox.Text,
         (BlankPaperType)Math.Clamp(PaperTypeCombo.SelectedIndex, 0, 6),
         (PdfPaperSizePreset)Math.Clamp(PageSizeCombo.SelectedIndex, 0, 14),
         OrientationRadios.SelectedIndex == 1,
-        double.IsNaN(PageCountBox.Value) ? 1 : (int)Math.Clamp(PageCountBox.Value, 1, 500));
+        double.IsNaN(PageCountBox.Value) ? 1 : (int)Math.Clamp(PageCountBox.Value, 1, 500),
+        SelectedAuthor,
+        SelectedSubject,
+        SelectedKeywords);
 
     private void UpdateTabState()
     {

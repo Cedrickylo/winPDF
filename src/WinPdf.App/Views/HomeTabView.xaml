@@ -536,14 +536,24 @@
                                                     <TextBlock Text="{x:Bind FilePath}" FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}" TextTrimming="CharacterEllipsis" />
                                                 </StackPanel>
 
-                                                <TextBlock
+                                                <StackPanel
                                                     Grid.Column="2"
                                                     VerticalAlignment="Center"
-                                                    FontFamily="Consolas"
-                                                    FontSize="11"
-                                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}">
-                                                    <Run Text="{x:Bind PageCount}" /><Run Text=" pp" />
-                                                </TextBlock>
+                                                    HorizontalAlignment="Right"
+                                                    Spacing="2"
+                                                    ToolTipService.ToolTip="{x:Bind LastModifiedTooltip}">
+                                                    <TextBlock
+                                                        Text="{x:Bind FileSizeDisplay}"
+                                                        HorizontalAlignment="Right"
+                                                        FontFamily="Consolas"
+                                                        FontSize="11"
+                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                    <TextBlock
+                                                        Text="{x:Bind LastModifiedDisplay}"
+                                                        HorizontalAlignment="Right"
+                                                        FontSize="11"
+                                                        Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                                </StackPanel>
 
                                                 <Button
                                                     Grid.Column="3"
@@ -616,13 +626,28 @@
                                                         TextTrimming="CharacterEllipsis"
                                                         VerticalAlignment="Center" />
 
-                                                    <TextBlock
+                                                    <Grid
                                                         Grid.Row="2"
-                                                        FontFamily="Consolas"
-                                                        FontSize="10"
-                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}">
-                                                        <Run Text="{x:Bind PageCount}" /><Run Text=" pages" />
-                                                    </TextBlock>
+                                                        ColumnSpacing="6"
+                                                        ToolTipService.ToolTip="{x:Bind LastModifiedTooltip}">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock
+                                                            Grid.Column="0"
+                                                            Text="{x:Bind FileSizeDisplay}"
+                                                            FontFamily="Consolas"
+                                                            FontSize="10"
+                                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                        <TextBlock
+                                                            Grid.Column="1"
+                                                            Text="{x:Bind LastModifiedDisplay}"
+                                                            HorizontalAlignment="Right"
+                                                            TextTrimming="CharacterEllipsis"
+                                                            FontSize="10"
+                                                            Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                                    </Grid>
                                                 </Grid>
                                             </Border>
                                         </DataTemplate>

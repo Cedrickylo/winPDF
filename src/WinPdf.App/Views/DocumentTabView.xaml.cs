@@ -4061,7 +4061,7 @@ public sealed partial class DocumentTabView : UserControl
         var grid = new Grid { ColumnSpacing = 28, RowSpacing = 14 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        for (var r = 0; r < 6; r++)
+        for (var r = 0; r < 7; r++)
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
         void Place(int row, int col, FrameworkElement el)
@@ -4075,14 +4075,16 @@ public sealed partial class DocumentTabView : UserControl
         Place(0, 1, MakeField("File name", _vm.DisplayTitle));
         Place(1, 0, MakeField("Author", info.Author ?? "—"));
         Place(1, 1, MakeField("Pages", _vm.PageCount.ToString()));
-        Place(2, 0, MakeField("Page size", pageSizeDisplay));
+        Place(2, 0, MakeField("Subject", info.Subject ?? "—"));
         Place(2, 1, MakeField("File size", fileSizeFull));
-        Place(3, 0, MakeField("Notes & annotations", _vm.Annotations.Count.ToString()));
-        Place(3, 1, MakeField("Item type", ".pdf"));
-        Place(4, 0, MakeField("Subject", info.Subject ?? "—"));
-        Place(4, 1, MakeField("Security", securityDisplay));
-        Place(5, 0, MakeField("Creator", info.Creator ?? info.Producer ?? "—"));
-        Place(5, 1, MakeField("Modified", modifiedDisplay));
+        Place(3, 0, MakeField("Keywords", info.Keywords ?? "—"));
+        Place(3, 1, MakeField("Page size", pageSizeDisplay));
+        Place(4, 0, MakeField("Application", info.Creator ?? "—"));
+        Place(4, 1, MakeField("Notes & annotations", _vm.Annotations.Count.ToString()));
+        Place(5, 0, MakeField("PDF producer", info.Producer ?? "—"));
+        Place(5, 1, MakeField("Security", securityDisplay));
+        Place(6, 0, MakeField("Item type", ".pdf"));
+        Place(6, 1, MakeField("Modified", modifiedDisplay));
 
         var rootPanel = new StackPanel { Spacing = 14, MinWidth = 460, MaxWidth = 520 };
         rootPanel.Children.Add(grid);

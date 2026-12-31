@@ -224,7 +224,7 @@ public static class PdfFormAndCommentService
                         page.Annotations.Add(note);
                     }
 
-                    doc.Save(tempOut);
+                    PdfMetadataHelper.SaveBranded(doc, tempOut);
                 }
 
                 File.Move(tempOut, destinationFilePath, overwrite: true);

@@ -868,7 +868,7 @@ public static class PdfDocumentEditService
                     sec.PermitFormsFill = options.AllowAnnotateAndFillForms;
                     sec.PermitAssembleDocument = options.AllowAssemble;
 
-                    doc.Save(tempOut);
+                    PdfMetadataHelper.SaveBranded(doc, tempOut);
                 }
 
                 File.Move(tempOut, destinationFilePath, overwrite: true);
@@ -926,7 +926,7 @@ public static class PdfDocumentEditService
                 {
                     doc.SecurityHandler.SetEncryptionToNoneAndResetPasswords();
 
-                    doc.Save(tempOut);
+                    PdfMetadataHelper.SaveBranded(doc, tempOut);
                     File.Move(tempOut, destinationFilePath, overwrite: true);
                     return new PdfUnlockResult(UsedPageCopyFallback: false);
                 }
@@ -945,17 +945,13 @@ public static class PdfDocumentEditService
                     : PdfReader.Open(sourceFilePath, currentPassword, PdfDocumentOpenMode.Import))
                 using (var output = new PdfDocument())
                 {
-                    output.Info.Title = input.Info.Title;
-                    output.Info.Author = input.Info.Author;
-                    output.Info.Subject = input.Info.Subject;
-                    output.Info.Keywords = input.Info.Keywords;
-                    output.Info.Creator = input.Info.Creator;
+                    PdfMetadataHelper.CopyMetadata(input, output);
                     for (var i = 0; i < input.PageCount; i++)
                     {
                         ct.ThrowIfCancellationRequested();
                         output.AddPage(input.Pages[i]);
                     }
-                    output.Save(tempOut);
+                    PdfMetadataHelper.SaveBranded(output, tempOut);
                 }
 
                 File.Move(tempOut, destinationFilePath, overwrite: true);
@@ -995,7 +991,7 @@ public static class PdfDocumentEditService
                 using (var doc = PdfAnnotationSaver.OpenForModify(sourceFilePath, password))
                 {
                     mutate(doc);
-                    doc.Save(tempOut);
+                    PdfMetadataHelper.SaveBranded(doc, tempOut);
                 }
 
                 File.Move(tempOut, destinationFilePath, overwrite: true);

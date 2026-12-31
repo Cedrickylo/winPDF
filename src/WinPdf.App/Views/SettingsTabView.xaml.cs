@@ -124,20 +124,8 @@ public sealed partial class SettingsTabView : UserControl
         DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, ScrollIntoView);
     }
 
-    private static string GetAppVersionDisplay()
-    {
-        var assembly = typeof(SettingsTabView).Assembly;
-        var info = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-        if (!string.IsNullOrWhiteSpace(info))
-        {
-            var plus = info.IndexOf('+');
-            var clean = plus >= 0 ? info[..plus] : info;
-            return $"v{clean}";
-        }
-
-        var v = assembly.GetName().Version;
-        return v is not null ? $"v{v.Major}.{v.Minor}.{v.Build}" : "v1.0.1";
-    }
+    private static string GetAppVersionDisplay() =>
+        PdfMetadataHelper.GetAppVersionDisplay(typeof(SettingsTabView).Assembly);
 
     private void UpdateLibrariesColumns(double width)
     {
@@ -181,6 +169,7 @@ public sealed partial class SettingsTabView : UserControl
             DefaultEraserBrushSlider.Value = Math.Clamp(s.DefaultEraserBrushSize, 6, 48);
             DefaultEraserBrushLabel.Text = $"{Math.Round(DefaultEraserBrushSlider.Value)} px";
             DefaultAuthorBox.Text = s.DefaultAnnotationAuthor ?? Environment.UserName;
+            DefaultPdfAuthorBox.Text = s.DefaultPdfAuthor ?? Environment.UserName;
             DefaultFontSizeCombo.SelectedIndex = Math.Round(s.DefaultFontSize) switch
             {
                 <= 10 => 0,
@@ -376,6 +365,23 @@ public sealed partial class SettingsTabView : UserControl
         var val = DefaultAuthorBox.Text.Trim();
         AppSettingsStore.Current.DefaultAnnotationAuthor = string.IsNullOrEmpty(val) ? Environment.UserName : val;
         AppSettingsStore.Save();
+    }
+
+    private void SaveDefaultPdfAuthor()
+    {
+        if (_loading) return;
+        AppSettingsStore.Current.DefaultPdfAuthor = DefaultPdfAuthorBox.Text.Trim();
+        AppSettingsStore.Save();
+    }
+
+    private void DefaultPdfAuthorBox_LostFocus(object sender, RoutedEventArgs e) => SaveDefaultPdfAuthor();
+
+    private void DefaultPdfAuthorBox_KeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
+    {
+        if (e.Key == Windows.System.VirtualKey.Enter)
+        {
+            SaveDefaultPdfAuthor();
+        }
     }
 
     private void DefaultFontSizeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)

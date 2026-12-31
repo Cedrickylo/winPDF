@@ -1289,10 +1289,19 @@ public sealed partial class MainWindow : Window
 
         string? capturedImagePath = null;
         string? carriedTitle = null;
+        string? carriedAuthor = null;
+        string? carriedSubject = null;
+        string? carriedKeywords = null;
 
         while (true)
         {
-            var dialog = new CreatePdfDialog(this, capturedImagePath, carriedTitle)
+            var dialog = new CreatePdfDialog(
+                this,
+                capturedImagePath,
+                carriedTitle,
+                carriedAuthor,
+                carriedSubject,
+                carriedKeywords)
             {
                 XamlRoot = RootLayout.XamlRoot,
                 RequestedTheme = SystemEffectsService.EffectiveTheme
@@ -1303,6 +1312,9 @@ public sealed partial class MainWindow : Window
             if (dialog.TakePhotoRequested)
             {
                 carriedTitle = dialog.SelectedImageTitle;
+                carriedAuthor = dialog.SelectedAuthor;
+                carriedSubject = dialog.SelectedSubject;
+                carriedKeywords = dialog.SelectedKeywords;
                 var camDialog = new CameraCaptureDialog
                 {
                     XamlRoot = RootLayout.XamlRoot,
@@ -1321,7 +1333,12 @@ public sealed partial class MainWindow : Window
                 CreatedDraftResult draft;
                 if (dialog.CreateFromImage && !string.IsNullOrWhiteSpace(dialog.SelectedImagePath))
                 {
-                    draft = await PdfCreatorService.CreateFromImageDraftAsync(dialog.SelectedImagePath, dialog.SelectedImageTitle);
+                    draft = await PdfCreatorService.CreateFromImageDraftAsync(
+                        dialog.SelectedImagePath,
+                        dialog.SelectedImageTitle,
+                        dialog.SelectedAuthor,
+                        dialog.SelectedSubject,
+                        dialog.SelectedKeywords);
                 }
                 else
                 {

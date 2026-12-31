@@ -289,7 +289,7 @@ public static class PdfOcrService
                     }
                 }
 
-                doc.Save(tempOut);
+                PdfMetadataHelper.SaveBranded(doc, tempOut);
             }, ct);
 
             File.Move(tempOut, fullDst, overwrite: true);

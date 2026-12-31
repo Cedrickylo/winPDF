@@ -147,7 +147,7 @@ public static class PdfPageOrganizeService
                 output.AddPage(input.Pages[idx]);
             }
 
-            output.Save(tempOut);
+            PdfMetadataHelper.SaveBranded(output, tempOut);
         }, ct);
     }
 
@@ -169,7 +169,7 @@ public static class PdfPageOrganizeService
                 output.AddPage(input.Pages[i]);
             }
 
-            output.Save(tempOut);
+            PdfMetadataHelper.SaveBranded(output, tempOut);
         }, ct);
     }
 
@@ -198,7 +198,7 @@ public static class PdfPageOrganizeService
                     output.AddPage(input.Pages[i]);
             }
 
-            output.Save(tempOut);
+            PdfMetadataHelper.SaveBranded(output, tempOut);
         }, ct);
     }
 
@@ -226,7 +226,7 @@ public static class PdfPageOrganizeService
                 output.AddPage(input.Pages[i]);
             }
 
-            output.Save(tempOut);
+            PdfMetadataHelper.SaveBranded(output, tempOut);
         }, ct);
     }
 
@@ -249,7 +249,7 @@ public static class PdfPageOrganizeService
                 var page = doc.Pages[i];
                 page.Rotate = ((page.Rotate + deltaDegrees) % 360 + 360) % 360;
             }
-            doc.Save(tempOut);
+            PdfMetadataHelper.SaveBranded(doc, tempOut);
         }, ct);
     }
 
@@ -331,7 +331,7 @@ public static class PdfPageOrganizeService
                     output.AddPage(input.Pages[i]);
                 }
 
-                output.Save(tempOut);
+                PdfMetadataHelper.SaveBranded(output, tempOut);
             }
             finally
             {
@@ -383,7 +383,7 @@ public static class PdfPageOrganizeService
                 output.AddPage(baseDoc.Pages[i]);
             }
 
-            output.Save(tempOut);
+            PdfMetadataHelper.SaveBranded(output, tempOut);
         }, ct);
     }
 
@@ -428,7 +428,7 @@ public static class PdfPageOrganizeService
                     output.AddPage(baseDoc.Pages[i]);
             }
 
-            output.Save(tempOut);
+            PdfMetadataHelper.SaveBranded(output, tempOut);
         }, ct);
     }
 
@@ -480,7 +480,7 @@ public static class PdfPageOrganizeService
             if (output.PageCount == 0)
                 throw new InvalidOperationException("Merged PDF contains no pages.");
 
-            output.Save(tempOut);
+            PdfMetadataHelper.SaveBranded(output, tempOut);
         }, ct);
     }
 
@@ -524,7 +524,7 @@ public static class PdfPageOrganizeService
                 CopyMetadata(input, partDoc);
                 for (var p = start; p < end; p++)
                     partDoc.AddPage(input.Pages[p]);
-                partDoc.Save(outPath);
+                PdfMetadataHelper.SaveBranded(partDoc, outPath);
 
                 outputs.Add(outPath);
                 partIndex++;
@@ -564,7 +564,7 @@ public static class PdfPageOrganizeService
                 CopyMetadata(input, partDoc);
                 foreach (var idx in valid)
                     partDoc.AddPage(input.Pages[idx]);
-                partDoc.Save(outPath);
+                PdfMetadataHelper.SaveBranded(partDoc, outPath);
 
                 outputs.Add(outPath);
                 partIndex++;
@@ -618,7 +618,7 @@ public static class PdfPageOrganizeService
 
                 page.CropBox = new PdfRectangle(new XPoint(x1, y1), new XPoint(x2, y2));
             }
-            doc.Save(tempOut);
+            PdfMetadataHelper.SaveBranded(doc, tempOut);
         }, ct);
     }
 
@@ -694,7 +694,7 @@ public static class PdfPageOrganizeService
                     }
                 }
 
-                output.Save(tempOut);
+                PdfMetadataHelper.SaveBranded(output, tempOut);
             }
             finally
             {
@@ -741,7 +741,7 @@ public static class PdfPageOrganizeService
                     output.AddPage(input.Pages[i]);
                 }
 
-                output.Save(losslessTemp);
+                PdfMetadataHelper.SaveBranded(output, losslessTemp);
             }, ct);
 
             var bestCandidate = losslessTemp;
@@ -808,6 +808,9 @@ public static class PdfPageOrganizeService
         output.Options.CompressContentStreams = true;
         if (!string.IsNullOrWhiteSpace(session.Info.Title)) output.Info.Title = session.Info.Title;
         if (!string.IsNullOrWhiteSpace(session.Info.Author)) output.Info.Author = session.Info.Author;
+        if (!string.IsNullOrWhiteSpace(session.Info.Subject)) output.Info.Subject = session.Info.Subject;
+        if (!string.IsNullOrWhiteSpace(session.Info.Keywords)) output.Info.Keywords = session.Info.Keywords;
+        if (!string.IsNullOrWhiteSpace(session.Info.Creator)) output.Info.Creator = session.Info.Creator;
 
         for (var i = 0; i < session.PageCount; i++)
         {
@@ -828,7 +831,7 @@ public static class PdfPageOrganizeService
             gfx.DrawImage(xImg, 0, 0, pageInfo.WidthPoints, pageInfo.HeightPoints);
         }
 
-        output.Save(outputPath);
+        PdfMetadataHelper.SaveBranded(output, outputPath);
     }
 
     private static async Task<byte[]> EncodeBgraToJpegAsync(byte[] bgraPixels, int width, int height, float quality)
@@ -888,13 +891,8 @@ public static class PdfPageOrganizeService
             : PdfReader.Open(filePath, password, PdfDocumentOpenMode.Import);
     }
 
-    private static void CopyMetadata(PdfDocument source, PdfDocument target)
-    {
-        if (!string.IsNullOrWhiteSpace(source.Info.Title)) target.Info.Title = source.Info.Title;
-        if (!string.IsNullOrWhiteSpace(source.Info.Author)) target.Info.Author = source.Info.Author;
-        if (!string.IsNullOrWhiteSpace(source.Info.Subject)) target.Info.Subject = source.Info.Subject;
-        if (!string.IsNullOrWhiteSpace(source.Info.Keywords)) target.Info.Keywords = source.Info.Keywords;
-    }
+    private static void CopyMetadata(PdfDocument source, PdfDocument target) =>
+        PdfMetadataHelper.CopyMetadata(source, target);
 
     private static Task RunAtomicAsync(string destinationFilePath, Action<string> writeTemp, CancellationToken ct)
     {

@@ -531,7 +531,7 @@ public static class PdfAnnotationSaver
                             doc.Internals.Catalog.Elements.Remove("/AcroForm");
                     }
 
-                    doc.Save(tempOut);
+                    PdfMetadataHelper.SaveBranded(doc, tempOut);
                 }
 
                 beforeReplaceDestination?.Invoke();
@@ -1532,8 +1532,7 @@ public static class PdfAnnotationSaver
                 ? PdfReader.Open(filePath, PdfDocumentOpenMode.Import)
                 : PdfReader.Open(filePath, password, PdfDocumentOpenMode.Import);
             var copy = new PdfDocument();
-            copy.Info.Title = imported.Info.Title;
-            copy.Info.Author = imported.Info.Author;
+            PdfMetadataHelper.CopyMetadata(imported, copy);
             for (var i = 0; i < imported.PageCount; i++)
                 copy.AddPage(imported.Pages[i]);
             return copy;
