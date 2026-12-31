@@ -329,7 +329,7 @@ public sealed class AppUpdateService
                 return new UpdateCheckResult(
                     UpdateCheckStatus.Failed,
                     current,
-                    ErrorMessage: "Release does not contain a compatible Windows installer.");
+                    ErrorMessage: "Release does not contain a compatible standard online Windows installer.");
             }
 
             var checksumAsset = release.Assets?
@@ -672,20 +672,21 @@ public sealed class AppUpdateService
         if (exeAssets.Count == 0)
             return null;
 
-        // In-app auto-updates always run while online on a device that already has the shared runtimes,
-        // so prefer the lightweight standard installer over the larger bundled offline installer.
+        // In-app updates only run on a machine where WinPDF (and its shared runtimes) already runs,
+        // so strictly use the lightweight online installer and never download the bundled offline installer.
         var onlineAssets = exeAssets
             .Where(a => !IsOfflineBundledInstaller(a.Name!))
             .ToList();
 
-        var preferredPool = onlineAssets.Count > 0 ? onlineAssets : exeAssets;
+        if (onlineAssets.Count == 0)
+            return null;
 
-        return preferredPool.FirstOrDefault(a =>
+        return onlineAssets.FirstOrDefault(a =>
                    a.Name!.Contains("setup", StringComparison.OrdinalIgnoreCase) &&
                    a.Name.Contains(archToken, StringComparison.OrdinalIgnoreCase))
-               ?? preferredPool.FirstOrDefault(a => a.Name!.Contains(archToken, StringComparison.OrdinalIgnoreCase))
-               ?? preferredPool.FirstOrDefault(a => a.Name!.Contains("setup", StringComparison.OrdinalIgnoreCase))
-               ?? preferredPool[0];
+               ?? onlineAssets.FirstOrDefault(a => a.Name!.Contains(archToken, StringComparison.OrdinalIgnoreCase))
+               ?? onlineAssets.FirstOrDefault(a => a.Name!.Contains("setup", StringComparison.OrdinalIgnoreCase))
+               ?? onlineAssets[0];
     }
 
     private static bool IsOfflineBundledInstaller(string fileName) =>

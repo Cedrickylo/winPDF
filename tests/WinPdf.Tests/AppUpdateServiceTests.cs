@@ -366,7 +366,7 @@ public sealed class AppUpdateServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task CheckForUpdatesAsync_WhenOnlyOfflineInstallerExists_FallsBackToOfflineInstaller()
+    public async Task CheckForUpdatesAsync_WhenOnlyOfflineInstallerExists_RejectsOfflineInstaller()
     {
         const string json = """
         {
@@ -393,9 +393,9 @@ public sealed class AppUpdateServiceTests : IDisposable
         var svc = new AppUpdateService(handler: handler, isOnlineProbe: () => true, updatesDirectory: _tempDir);
         var result = await svc.CheckForUpdatesAsync(currentVersion: new Version(1, 0, 7));
 
-        Assert.Equal(UpdateCheckStatus.UpdateAvailable, result.Status);
-        Assert.NotNull(result.Update);
-        Assert.Equal("WinPdf-Setup-Offline-1.0.8-x64.exe", result.Update!.InstallerFileName);
+        Assert.Equal(UpdateCheckStatus.Failed, result.Status);
+        Assert.Null(result.Update);
+        Assert.Contains("online", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
