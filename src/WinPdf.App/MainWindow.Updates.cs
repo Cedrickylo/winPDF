@@ -1,6 +1,7 @@
-using System.Numerics;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using WinPdf.App.Controls;
 using WinPdf.App.Services;
 using WinPdf.App.ViewModels;
@@ -14,8 +15,11 @@ public sealed partial class MainWindow
     private string? _readyInstallerPath;
     private CancellationTokenSource? _updateCheckCts;
     private CancellationTokenSource? _updateDownloadCts;
-    private bool _isUpdateNotificationActive;
     private bool _isUpdateDownloading;
+    private bool _pendingAutoShowUpdateNotification;
+    private bool _isReanchoringUpdateFlyout;
+    private long _updateFlyoutClosedTickMs;
+    private string _updateProgressShortStatus = string.Empty;
 
     private async Task CheckForUpdatesOnLaunchAsync()
     {
@@ -83,12 +87,71 @@ public sealed partial class MainWindow
         _updateDownloadCts = null;
     }
 
-    public void ShowUpdateNotification(AppUpdateInfo update)
+    private void OnAppAvailableUpdateChanged(AppUpdateInfo? update)
     {
-        _notifiedUpdate = update;
-        _readyInstallerPath = null;
-        _isUpdateNotificationActive = true;
+        DispatcherQueue.TryEnqueue(() => SyncAvailableUpdateState(update, autoShowFlyout: false));
+    }
 
+    private void ApplyUpdateFlyoutBackdrop(bool forceStyleUpdate = false)
+    {
+        if (UpdateNotificationFlyout is null)
+            return;
+
+        if (!forceStyleUpdate && UpdateNotificationFlyout.IsOpen)
+        {
+            SystemEffectsService.ApplyToOpenMenuPopups(RootLayout.XamlRoot);
+            return;
+        }
+
+        SystemEffectsService.ApplyToFlyout(UpdateNotificationFlyout);
+        if (!SystemEffectsService.IsHighContrast &&
+            UpdateNotificationFlyout.FlyoutPresenterStyle is Style baseStyle)
+        {
+            var presenterStyle = new Style(typeof(FlyoutPresenter)) { BasedOn = baseStyle };
+            presenterStyle.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(16, 14, 16, 14)));
+            presenterStyle.Setters.Add(new Setter(FrameworkElement.MaxWidthProperty, 420.0));
+            presenterStyle.Setters.Add(new Setter(ScrollViewer.HorizontalScrollModeProperty, ScrollMode.Disabled));
+            presenterStyle.Setters.Add(new Setter(ScrollViewer.HorizontalScrollBarVisibilityProperty, ScrollBarVisibility.Disabled));
+            presenterStyle.Setters.Add(new Setter(ScrollViewer.VerticalScrollModeProperty, ScrollMode.Auto));
+            presenterStyle.Setters.Add(new Setter(ScrollViewer.VerticalScrollBarVisibilityProperty, ScrollBarVisibility.Auto));
+            UpdateNotificationFlyout.FlyoutPresenterStyle = presenterStyle;
+        }
+    }
+
+    private void SyncAvailableUpdateState(AppUpdateInfo? update, bool autoShowFlyout)
+    {
+        if (update is null)
+        {
+            _notifiedUpdate = null;
+            _readyInstallerPath = null;
+            _pendingAutoShowUpdateNotification = false;
+            _updateProgressShortStatus = string.Empty;
+            HideUpdateNotification();
+            UpdateTitleBarUpdateControls(reanchorFlyoutIfOpen: false);
+            return;
+        }
+
+        var isNewUpdate = _notifiedUpdate is null ||
+            !string.Equals(_notifiedUpdate.VersionDisplay, update.VersionDisplay, StringComparison.OrdinalIgnoreCase);
+
+        _notifiedUpdate = update;
+
+        if (isNewUpdate && !_isUpdateDownloading)
+        {
+            _readyInstallerPath = null;
+            _updateProgressShortStatus = string.Empty;
+            PopulateUpdateNotificationContent(update);
+        }
+
+        var visibilityChanged = UpdateTitleBarUpdateControls(reanchorFlyoutIfOpen: false);
+        if (autoShowFlyout)
+        {
+            ShowUpdateFlyout(userInitiated: false, deferForLayout: visibilityChanged);
+        }
+    }
+
+    private void PopulateUpdateNotificationContent(AppUpdateInfo update)
+    {
         var currentDisplay = AppUpdateService.FormatVersion(AppUpdateService.GetCurrentVersion(typeof(MainWindow).Assembly));
         UpdateNotifTitleText.Text = $"Update available · v{update.VersionDisplay}";
 
@@ -103,70 +166,296 @@ public sealed partial class MainWindow
         UpdateNotifErrorText.Visibility = Visibility.Collapsed;
         UpdateNotifDownloadBtn.Visibility = Visibility.Visible;
         UpdateNotifDownloadBtn.IsEnabled = true;
-        UpdateNotifDownloadBtnText.Text = "Download & update";
+        UpdateNotifDownloadBtnText.Text = !string.IsNullOrWhiteSpace(_readyInstallerPath) && File.Exists(_readyInstallerPath)
+            ? "Install & restart"
+            : "Download & update";
         UpdateNotifDetailsBtn.Visibility = Visibility.Visible;
         UpdateNotifCancelBtn.Visibility = Visibility.Collapsed;
         UpdateNotifDismissBtn.IsEnabled = true;
+    }
 
-        if (UpdateNotificationShadow.Receivers.Count == 0)
+    public void ShowUpdateNotification(AppUpdateInfo update)
+    {
+        SyncAvailableUpdateState(update, autoShowFlyout: true);
+    }
+
+    private bool UpdateTitleBarUpdateControls(bool reanchorFlyoutIfOpen)
+    {
+        if (TitleBarUpdateButton is null || TitleBarSettingsButton is null || TitleBarMoreButton is null)
+            return false;
+
+        var hasUpdate = _notifiedUpdate is not null;
+        var useCompactOverflow = hasUpdate && _isCompactWindow;
+        var targetUpdateVis = hasUpdate && !_isCompactWindow ? Visibility.Visible : Visibility.Collapsed;
+        var targetSettingsVis = useCompactOverflow ? Visibility.Collapsed : Visibility.Visible;
+        var targetMoreVis = useCompactOverflow ? Visibility.Visible : Visibility.Collapsed;
+
+        var visibilityChanged =
+            TitleBarUpdateButton.Visibility != targetUpdateVis ||
+            TitleBarSettingsButton.Visibility != targetSettingsVis ||
+            TitleBarMoreButton.Visibility != targetMoreVis;
+
+        TitleBarUpdateButton.Visibility = targetUpdateVis;
+        TitleBarSettingsButton.Visibility = targetSettingsVis;
+        TitleBarMoreButton.Visibility = targetMoreVis;
+
+        if (!useCompactOverflow && TitleBarMoreFlyout.IsOpen)
+            TitleBarMoreFlyout.Hide();
+
+        // Sync icon, progress ring, badge dot, tooltip, and compact overflow menu text
+        var isReady = !_isUpdateDownloading && !string.IsNullOrWhiteSpace(_readyInstallerPath) && File.Exists(_readyInstallerPath);
+        TitleBarUpdateIcon.Visibility = _isUpdateDownloading ? Visibility.Collapsed : Visibility.Visible;
+        TitleBarUpdateProgressRing.Visibility = _isUpdateDownloading ? Visibility.Visible : Visibility.Collapsed;
+        TitleBarUpdateProgressRing.IsActive = _isUpdateDownloading;
+        TitleBarUpdateBadge.Visibility = hasUpdate && !_isUpdateDownloading ? Visibility.Visible : Visibility.Collapsed;
+
+        TitleBarMoreIcon.Visibility = _isUpdateDownloading ? Visibility.Collapsed : Visibility.Visible;
+        TitleBarMoreProgressRing.Visibility = _isUpdateDownloading ? Visibility.Visible : Visibility.Collapsed;
+        TitleBarMoreProgressRing.IsActive = _isUpdateDownloading;
+        TitleBarMoreUpdateBadge.Visibility = hasUpdate && !_isUpdateDownloading ? Visibility.Visible : Visibility.Collapsed;
+
+        if (hasUpdate && _notifiedUpdate is not null)
         {
-            UpdateNotificationShadow.Receivers.Add(MainTabView);
+            var ver = _notifiedUpdate.VersionDisplay;
+            string statusText;
+            if (_isUpdateDownloading)
+            {
+                statusText = string.IsNullOrWhiteSpace(_updateProgressShortStatus)
+                    ? $"Downloading update v{ver}..."
+                    : $"Downloading update v{ver} ({_updateProgressShortStatus})";
+            }
+            else if (isReady)
+            {
+                statusText = $"Install update v{ver}";
+            }
+            else
+            {
+                statusText = $"Update available (v{ver})";
+            }
+
+            ToolTipService.SetToolTip(TitleBarUpdateButton, statusText);
+            AutomationProperties.SetName(TitleBarUpdateButton, statusText);
+
+            var compactTip = $"{statusText} · Settings";
+            ToolTipService.SetToolTip(TitleBarMoreButton, compactTip);
+            AutomationProperties.SetName(TitleBarMoreButton, compactTip);
+
+            TitleBarMoreUpdateItem.Text = statusText;
         }
 
-        UpdateNotificationVisibilityForOverlayState();
+        ScheduleTitleBarPassthroughUpdate();
+
+        if (reanchorFlyoutIfOpen && visibilityChanged && UpdateNotificationFlyout.IsOpen)
+        {
+            _isReanchoringUpdateFlyout = true;
+            UpdateNotificationFlyout.Hide();
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                _isReanchoringUpdateFlyout = false;
+                ShowUpdateFlyout(userInitiated: true, deferForLayout: false);
+            });
+        }
+
+        return visibilityChanged;
+    }
+
+    private FrameworkElement? GetUpdateFlyoutAnchor()
+    {
+        if (TitleBarUpdateButton.Visibility == Visibility.Visible)
+            return TitleBarUpdateButton;
+        if (TitleBarMoreButton.Visibility == Visibility.Visible)
+            return TitleBarMoreButton;
+        return TitleBarSettingsButton.Visibility == Visibility.Visible
+            ? TitleBarSettingsButton
+            : TitleBarActionsPanel;
+    }
+
+    private void ShowUpdateFlyout(bool userInitiated, bool deferForLayout = false)
+    {
+        if (_notifiedUpdate is null || RootLayout.XamlRoot is null)
+            return;
+
+        if (_isSlideshowActive)
+        {
+            if (!userInitiated)
+                _pendingAutoShowUpdateNotification = true;
+            return;
+        }
+
+        if (!userInitiated && (IsFullScreen || IsWindowMinimized))
+        {
+            _pendingAutoShowUpdateNotification = true;
+            return;
+        }
+
+        _pendingAutoShowUpdateNotification = false;
+        ApplyUpdateFlyoutBackdrop(forceStyleUpdate: true);
+
+        void OpenAnchored()
+        {
+            if (_notifiedUpdate is null || RootLayout.XamlRoot is null || _isSlideshowActive)
+                return;
+            if (!userInitiated && (IsFullScreen || IsWindowMinimized))
+            {
+                _pendingAutoShowUpdateNotification = true;
+                return;
+            }
+
+            var anchor = GetUpdateFlyoutAnchor();
+            if (anchor is null || anchor.Visibility != Visibility.Visible)
+                return;
+
+            var options = new FlyoutShowOptions
+            {
+                Placement = FlyoutPlacementMode.BottomEdgeAlignedRight,
+                ShowMode = userInitiated ? FlyoutShowMode.Standard : FlyoutShowMode.Transient
+            };
+
+            try
+            {
+                UpdateNotificationFlyout.ShowAt(anchor, options);
+            }
+            catch
+            {
+            }
+        }
+
+        var currentAnchor = GetUpdateFlyoutAnchor();
+        if (deferForLayout ||
+            TitleBarMoreFlyout.IsOpen ||
+            currentAnchor is null ||
+            currentAnchor.ActualWidth <= 0 ||
+            currentAnchor.ActualHeight <= 0)
+        {
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, OpenAnchored);
+        }
+        else
+        {
+            OpenAnchored();
+        }
     }
 
     private void HideUpdateNotification()
     {
-        _isUpdateNotificationActive = false;
-        UpdateNotificationCard.IsHitTestVisible = false;
-        UpdateNotificationCard.Opacity = 0.0;
-        UpdateNotificationCard.Translation = new Vector3(0, 16, 32);
-
-        if (!SystemEffectsService.EffectiveAnimationsEnabled)
+        _pendingAutoShowUpdateNotification = false;
+        if (UpdateNotificationFlyout is not null && UpdateNotificationFlyout.IsOpen)
         {
-            UpdateNotificationCard.Visibility = Visibility.Collapsed;
-            return;
+            UpdateNotificationFlyout.Hide();
         }
-
-        var hideTimer = DispatcherQueue.CreateTimer();
-        hideTimer.Interval = TimeSpan.FromMilliseconds(230);
-        hideTimer.IsRepeating = false;
-        hideTimer.Tick += (_, _) =>
+        if (TitleBarUpdateButton is not null)
         {
-            if (!_isUpdateNotificationActive)
-                UpdateNotificationCard.Visibility = Visibility.Collapsed;
-        };
-        hideTimer.Start();
+            TitleBarUpdateButton.IsChecked = false;
+        }
+    }
+
+    private void TryShowPendingUpdateNotification()
+    {
+        if (!_pendingAutoShowUpdateNotification || _notifiedUpdate is null)
+            return;
+
+        if (IsFullScreen || _isSlideshowActive || IsWindowMinimized)
+            return;
+
+        ShowUpdateFlyout(userInitiated: false, deferForLayout: false);
     }
 
     private void UpdateNotificationVisibilityForOverlayState()
     {
-        if (!_isUpdateNotificationActive)
-            return;
-
-        var blockedByFullscreen = IsFullScreen || _isSlideshowActive;
-        if (blockedByFullscreen)
+        var blockedByOverlay = IsFullScreen || _isSlideshowActive;
+        if (blockedByOverlay)
         {
-            UpdateNotificationCard.IsHitTestVisible = false;
-            UpdateNotificationCard.Opacity = 0.0;
-            UpdateNotificationCard.Visibility = Visibility.Collapsed;
+            if (UpdateNotificationFlyout.IsOpen)
+                UpdateNotificationFlyout.Hide();
+            if (TitleBarMoreFlyout.IsOpen)
+                TitleBarMoreFlyout.Hide();
             return;
         }
 
-        UpdateNotificationCard.Visibility = Visibility.Visible;
-        UpdateNotificationCard.IsHitTestVisible = true;
-        UpdateNotificationCard.Opacity = 1.0;
-        UpdateNotificationCard.Translation = new Vector3(0, 0, 32);
+        TryShowPendingUpdateNotification();
+    }
+
+    private void TitleBarUpdateButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (ConsumeSuppressedTitleBarClick(TitleBarUpdateButton))
+        {
+            TitleBarUpdateButton.IsChecked = UpdateNotificationFlyout.IsOpen;
+            return;
+        }
+
+        if (_notifiedUpdate is null)
+        {
+            TitleBarUpdateButton.IsChecked = false;
+            return;
+        }
+
+        if (UpdateNotificationFlyout.IsOpen)
+        {
+            HideUpdateNotification();
+            return;
+        }
+
+        // Clicking the toggle button while the flyout is open triggers light-dismiss before Click fires.
+        if (Environment.TickCount64 - _updateFlyoutClosedTickMs < 250)
+        {
+            TitleBarUpdateButton.IsChecked = false;
+            return;
+        }
+
+        ShowUpdateFlyout(userInitiated: true, deferForLayout: false);
+    }
+
+    private void TitleBarMoreFlyout_Opening(object sender, object e)
+    {
+        if (ConsumeSuppressedTitleBarClick(TitleBarMoreButton))
+        {
+            TitleBarMoreFlyout.Hide();
+            return;
+        }
+
+        UpdateTitleBarUpdateControls(reanchorFlyoutIfOpen: false);
+        TitleBarMoreSettingsItem.Text = _isSettingsOpen ? "Close settings (Ctrl+,)" : "Settings (Ctrl+,)";
+        SystemEffectsService.ApplyToFlyout(TitleBarMoreFlyout);
+    }
+
+    private void TitleBarMoreUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        if (_notifiedUpdate is null)
+            return;
+
+        // Allow the 3-dot MenuFlyout to finish closing before opening the anchored Update Flyout.
+        DispatcherQueue.TryEnqueue(
+            Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal,
+            () => ShowUpdateFlyout(userInitiated: true, deferForLayout: false));
+    }
+
+    private void TitleBarMoreSettings_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isSettingsOpen) CloseSettingsView();
+        else ShowSettingsView();
+    }
+
+    private void UpdateNotificationFlyout_Opening(object sender, object e)
+    {
+        ApplyUpdateFlyoutBackdrop(forceStyleUpdate: true);
+    }
+
+    private void UpdateNotificationFlyout_Opened(object sender, object e)
+    {
+        if (TitleBarUpdateButton is not null)
+            TitleBarUpdateButton.IsChecked = true;
+        SystemEffectsService.ApplyToOpenMenuPopups(RootLayout.XamlRoot);
+    }
+
+    private void UpdateNotificationFlyout_Closed(object sender, object e)
+    {
+        if (TitleBarUpdateButton is not null)
+            TitleBarUpdateButton.IsChecked = false;
+        if (!_isReanchoringUpdateFlyout)
+            _updateFlyoutClosedTickMs = Environment.TickCount64;
     }
 
     private void UpdateNotifDismiss_Click(object sender, RoutedEventArgs e)
     {
-        if (_isUpdateDownloading)
-        {
-            _updateDownloadCts?.Cancel();
-            return;
-        }
         HideUpdateNotification();
     }
 
@@ -175,6 +464,7 @@ public sealed partial class MainWindow
         if (_notifiedUpdate is null || _isUpdateDownloading)
             return;
 
+        HideUpdateNotification();
         await ShowUpdateDialogAsync(_notifiedUpdate);
     }
 
@@ -201,6 +491,7 @@ public sealed partial class MainWindow
     private async Task DownloadUpdateFromNotificationAsync(AppUpdateInfo update)
     {
         _isUpdateDownloading = true;
+        _updateProgressShortStatus = "Connecting...";
         UpdateNotifErrorText.Visibility = Visibility.Collapsed;
         UpdateNotifNotesBorder.Visibility = Visibility.Collapsed;
         UpdateNotifProgressPanel.Visibility = Visibility.Visible;
@@ -213,7 +504,8 @@ public sealed partial class MainWindow
         UpdateNotifDownloadBtn.Visibility = Visibility.Collapsed;
         UpdateNotifDetailsBtn.Visibility = Visibility.Collapsed;
         UpdateNotifCancelBtn.Visibility = Visibility.Visible;
-        UpdateNotifDismissBtn.IsEnabled = false;
+        UpdateNotifDismissBtn.IsEnabled = true;
+        UpdateTitleBarUpdateControls(reanchorFlyoutIfOpen: false);
 
         _updateDownloadCts?.Dispose();
         _updateDownloadCts = new CancellationTokenSource();
@@ -225,6 +517,7 @@ public sealed partial class MainWindow
             {
                 if (p.Stage == UpdateDownloadStage.Verifying)
                 {
+                    _updateProgressShortStatus = "Verifying...";
                     UpdateNotifProgressLabel.Text = "Verifying SHA-256 checksum...";
                     UpdateNotifProgressBar.IsIndeterminate = true;
                     UpdateNotifProgressPercent.Text = "100%";
@@ -232,6 +525,7 @@ public sealed partial class MainWindow
                 }
                 else if (p.Stage == UpdateDownloadStage.Ready)
                 {
+                    _updateProgressShortStatus = "Installing...";
                     UpdateNotifProgressLabel.Text = "Update verified — installing...";
                     UpdateNotifProgressBar.IsIndeterminate = false;
                     UpdateNotifProgressBar.Value = 100;
@@ -243,6 +537,7 @@ public sealed partial class MainWindow
                     UpdateNotifProgressLabel.Text = $"Downloading v{update.VersionDisplay}...";
                     if (p.Percentage is double pct)
                     {
+                        _updateProgressShortStatus = $"{pct:F0}%";
                         UpdateNotifProgressBar.IsIndeterminate = false;
                         UpdateNotifProgressBar.Value = pct;
                         UpdateNotifProgressPercent.Text = $"{pct:F0}%";
@@ -251,11 +546,14 @@ public sealed partial class MainWindow
                     }
                     else
                     {
+                        _updateProgressShortStatus = AppUpdateService.FormatBytes(p.BytesReceived);
                         UpdateNotifProgressBar.IsIndeterminate = true;
                         UpdateNotifProgressPercent.Text = string.Empty;
                         UpdateNotifProgressDetail.Text = $"{AppUpdateService.FormatBytes(p.BytesReceived)} downloaded";
                     }
                 }
+
+                UpdateTitleBarUpdateControls(reanchorFlyoutIfOpen: false);
             });
         });
 
@@ -266,8 +564,10 @@ public sealed partial class MainWindow
 
             _readyInstallerPath = installerPath;
             _isUpdateDownloading = false;
+            _updateProgressShortStatus = string.Empty;
             UpdateNotifCancelBtn.Visibility = Visibility.Collapsed;
             UpdateNotifDismissBtn.IsEnabled = true;
+            UpdateTitleBarUpdateControls(reanchorFlyoutIfOpen: false);
 
             var launched = await ApplyDownloadedUpdateAsync(installerPath);
             if (!launched)
@@ -279,11 +579,14 @@ public sealed partial class MainWindow
                 UpdateNotifDownloadBtn.IsEnabled = true;
                 UpdateNotifDownloadBtnText.Text = "Install & restart";
                 UpdateNotifDetailsBtn.Visibility = Visibility.Visible;
+                UpdateTitleBarUpdateControls(reanchorFlyoutIfOpen: false);
+                ShowUpdateFlyout(userInitiated: false, deferForLayout: false);
             }
         }
         catch (OperationCanceledException)
         {
             _isUpdateDownloading = false;
+            _updateProgressShortStatus = string.Empty;
             UpdateNotifProgressPanel.Visibility = Visibility.Collapsed;
             UpdateNotifNotesBorder.Visibility = Visibility.Visible;
             UpdateNotifDownloadBtn.Visibility = Visibility.Visible;
@@ -292,10 +595,12 @@ public sealed partial class MainWindow
             UpdateNotifDetailsBtn.Visibility = Visibility.Visible;
             UpdateNotifCancelBtn.Visibility = Visibility.Collapsed;
             UpdateNotifDismissBtn.IsEnabled = true;
+            UpdateTitleBarUpdateControls(reanchorFlyoutIfOpen: false);
         }
         catch (Exception ex)
         {
             _isUpdateDownloading = false;
+            _updateProgressShortStatus = string.Empty;
             UpdateNotifProgressPanel.Visibility = Visibility.Collapsed;
             UpdateNotifNotesBorder.Visibility = Visibility.Visible;
             UpdateNotifErrorText.Text = ex.Message;
@@ -306,6 +611,9 @@ public sealed partial class MainWindow
             UpdateNotifDetailsBtn.Visibility = Visibility.Visible;
             UpdateNotifCancelBtn.Visibility = Visibility.Collapsed;
             UpdateNotifDismissBtn.IsEnabled = true;
+            UpdateTitleBarUpdateControls(reanchorFlyoutIfOpen: false);
+            if (!UpdateNotificationFlyout.IsOpen)
+                ShowUpdateFlyout(userInitiated: false, deferForLayout: false);
         }
         finally
         {
@@ -318,6 +626,8 @@ public sealed partial class MainWindow
     {
         if (RootLayout.XamlRoot is null)
             return;
+
+        HideUpdateNotification();
 
         string? downloadedPath = null;
         var skipped = false;
@@ -345,6 +655,7 @@ public sealed partial class MainWindow
         {
             AppSettingsStore.Current.SkippedUpdateVersion = update.VersionDisplay;
             AppSettingsStore.Save();
+            App.SetAvailableUpdate(null);
             HideUpdateNotification();
             return;
         }
@@ -355,9 +666,11 @@ public sealed partial class MainWindow
             var launched = await ApplyDownloadedUpdateAsync(downloadedPath);
             if (!launched)
             {
-                ShowUpdateNotification(update);
+                SyncAvailableUpdateState(update, autoShowFlyout: false);
                 _readyInstallerPath = downloadedPath;
                 UpdateNotifDownloadBtnText.Text = "Install & restart";
+                UpdateTitleBarUpdateControls(reanchorFlyoutIfOpen: false);
+                ShowUpdateFlyout(userInitiated: true, deferForLayout: false);
             }
         }
     }

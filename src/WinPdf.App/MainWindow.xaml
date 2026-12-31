@@ -18,6 +18,158 @@
         PreviewKeyDown="RootLayout_PreviewKeyDown"
         KeyDown="RootLayout_KeyDown">
 
+        <Grid.Resources>
+            <!-- Native WinUI 3 Anchored Update Notification Flyout with live DWM SystemBackdrop -->
+            <Flyout
+                x:Name="UpdateNotificationFlyout"
+                Placement="BottomEdgeAlignedRight"
+                ShouldConstrainToRootBounds="False"
+                LightDismissOverlayMode="Off"
+                Opening="UpdateNotificationFlyout_Opening"
+                Opened="UpdateNotificationFlyout_Opened"
+                Closed="UpdateNotificationFlyout_Closed">
+                <StackPanel
+                    x:Name="UpdateNotificationContent"
+                    Width="360"
+                    Spacing="10"
+                    AutomationProperties.Name="WinPDF update notification">
+                    <!-- Header Row -->
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <Border
+                            Width="32"
+                            Height="32"
+                            CornerRadius="6"
+                            Background="{ThemeResource AccentFillColorDefaultBrush}"
+                            VerticalAlignment="Top">
+                            <FontIcon
+                                Glyph="&#xE896;"
+                                FontSize="15"
+                                Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" />
+                        </Border>
+
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                            <TextBlock
+                                x:Name="UpdateNotifTitleText"
+                                Text="Update available"
+                                FontSize="13.5"
+                                FontWeight="SemiBold"
+                                TextTrimming="CharacterEllipsis" />
+                            <TextBlock
+                                x:Name="UpdateNotifSubtitleText"
+                                Text="A new version of WinPDF is ready."
+                                FontSize="11.5"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+
+                        <Button
+                            x:Name="UpdateNotifDismissBtn"
+                            Grid.Column="2"
+                            Style="{StaticResource SubtleButtonStyle}"
+                            Width="28"
+                            Height="28"
+                            Padding="0"
+                            CornerRadius="4"
+                            VerticalAlignment="Top"
+                            AutomationProperties.Name="Close update notification"
+                            ToolTipService.ToolTip="Close"
+                            Click="UpdateNotifDismiss_Click">
+                            <FontIcon Glyph="&#xE711;" FontSize="11" />
+                        </Button>
+                    </Grid>
+
+                    <!-- Compact Inline Release Notes Preview -->
+                    <Border
+                        x:Name="UpdateNotifNotesBorder"
+                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1"
+                        CornerRadius="6"
+                        Padding="10,8">
+                        <ScrollViewer
+                            MaxHeight="128"
+                            VerticalScrollBarVisibility="Auto"
+                            HorizontalScrollBarVisibility="Disabled">
+                            <ContentPresenter x:Name="UpdateNotifNotesHost" />
+                        </ScrollViewer>
+                    </Border>
+
+                    <!-- Inline Download & Verification Progress (shown while downloading) -->
+                    <StackPanel x:Name="UpdateNotifProgressPanel" Visibility="Collapsed" Spacing="6">
+                        <Grid>
+                            <TextBlock
+                                x:Name="UpdateNotifProgressLabel"
+                                Text="Downloading update..."
+                                FontSize="12"
+                                FontWeight="SemiBold" />
+                            <TextBlock
+                                x:Name="UpdateNotifProgressPercent"
+                                HorizontalAlignment="Right"
+                                FontFamily="Consolas"
+                                FontSize="11.5"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </Grid>
+                        <ProgressBar
+                            x:Name="UpdateNotifProgressBar"
+                            Minimum="0"
+                            Maximum="100"
+                            IsIndeterminate="True" />
+                        <TextBlock
+                            x:Name="UpdateNotifProgressDetail"
+                            Text="Connecting..."
+                            FontSize="11"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+
+                    <!-- Inline Error Message (shown if download fails) -->
+                    <TextBlock
+                        x:Name="UpdateNotifErrorText"
+                        Visibility="Collapsed"
+                        FontSize="11.5"
+                        TextWrapping="Wrap"
+                        Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
+
+                    <!-- Action Buttons -->
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button
+                            x:Name="UpdateNotifDownloadBtn"
+                            Style="{StaticResource AccentButtonStyle}"
+                            Padding="12,6"
+                            CornerRadius="5"
+                            Click="UpdateNotifDownload_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon Glyph="&#xE896;" FontSize="12" />
+                                <TextBlock x:Name="UpdateNotifDownloadBtnText" Text="Download &amp; update" FontSize="12" FontWeight="SemiBold" />
+                            </StackPanel>
+                        </Button>
+
+                        <Button
+                            x:Name="UpdateNotifDetailsBtn"
+                            Padding="10,6"
+                            CornerRadius="5"
+                            Content="Release notes"
+                            FontSize="12"
+                            Click="UpdateNotifDetails_Click" />
+
+                        <Button
+                            x:Name="UpdateNotifCancelBtn"
+                            Visibility="Collapsed"
+                            Padding="10,6"
+                            CornerRadius="5"
+                            Content="Cancel"
+                            FontSize="12"
+                            Click="UpdateNotifCancel_Click" />
+                    </StackPanel>
+                </StackPanel>
+            </Flyout>
+        </Grid.Resources>
+
         <!-- Solid fallback layer for smooth flicker-free crossfade between Mica/Acrylic and Solid -->
         <Border
             x:Name="BackdropFallbackLayer"
@@ -134,18 +286,125 @@
                         MinWidth="48"
                         HorizontalAlignment="Stretch" />
 
-                    <!-- Settings ToggleButton beside Minimize -->
-                    <ToggleButton
-                        x:Name="TitleBarSettingsButton"
+                    <!-- Title bar right-side utility actions beside Minimize -->
+                    <StackPanel
+                        x:Name="TitleBarActionsPanel"
                         Grid.Column="2"
-                        Style="{StaticResource SubtleIconToggleButtonStyle}"
+                        Orientation="Horizontal"
+                        Spacing="2"
                         Margin="4,4,142,4"
-                        VerticalAlignment="Center"
-                        AutomationProperties.Name="Settings"
-                        ToolTipService.ToolTip="Settings (Ctrl+,)"
-                        Click="SettingsToggle_Click">
-                        <FontIcon Glyph="&#xE713;" FontSize="14" />
-                    </ToggleButton>
+                        VerticalAlignment="Center">
+
+                        <!-- Update Download ToggleButton (shown to the left of Settings when an update is available) -->
+                        <ToggleButton
+                            x:Name="TitleBarUpdateButton"
+                            Style="{StaticResource SubtleIconToggleButtonStyle}"
+                            Visibility="Collapsed"
+                            VerticalAlignment="Center"
+                            AutomationProperties.Name="Update available"
+                            ToolTipService.ToolTip="Update available"
+                            Click="TitleBarUpdateButton_Click">
+                            <Grid Width="22" Height="22">
+                                <FontIcon
+                                    x:Name="TitleBarUpdateIcon"
+                                    Glyph="&#xE896;"
+                                    FontSize="14"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center" />
+                                <ProgressRing
+                                    x:Name="TitleBarUpdateProgressRing"
+                                    Width="15"
+                                    Height="15"
+                                    IsActive="False"
+                                    Visibility="Collapsed"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center" />
+                                <Ellipse
+                                    x:Name="TitleBarUpdateBadge"
+                                    Width="6"
+                                    Height="6"
+                                    HorizontalAlignment="Right"
+                                    VerticalAlignment="Top"
+                                    Margin="0,1,1,0"
+                                    Fill="{ThemeResource AccentFillColorDefaultBrush}"
+                                    IsHitTestVisible="False" />
+                            </Grid>
+                        </ToggleButton>
+
+                        <!-- Settings ToggleButton beside Minimize (folds into TitleBarMoreButton in compact mode when an update is available) -->
+                        <ToggleButton
+                            x:Name="TitleBarSettingsButton"
+                            Style="{StaticResource SubtleIconToggleButtonStyle}"
+                            VerticalAlignment="Center"
+                            AutomationProperties.Name="Settings"
+                            ToolTipService.ToolTip="Settings (Ctrl+,)"
+                            Click="SettingsToggle_Click">
+                            <FontIcon Glyph="&#xE713;" FontSize="14" />
+                        </ToggleButton>
+
+                        <!-- Compact 3-dot Menu Button (combines Update & Settings in small window mode when an update is available) -->
+                        <Button
+                            x:Name="TitleBarMoreButton"
+                            Style="{StaticResource ToolbarIconButtonStyle}"
+                            Width="34"
+                            Height="30"
+                            Visibility="Collapsed"
+                            VerticalAlignment="Center"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            AutomationProperties.Name="Update and Settings menu"
+                            ToolTipService.ToolTip="Update &amp; Settings">
+                            <Grid Width="22" Height="22">
+                                <FontIcon
+                                    x:Name="TitleBarMoreIcon"
+                                    Glyph="&#xE712;"
+                                    FontSize="14"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center" />
+                                <ProgressRing
+                                    x:Name="TitleBarMoreProgressRing"
+                                    Width="15"
+                                    Height="15"
+                                    IsActive="False"
+                                    Visibility="Collapsed"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center" />
+                                <Ellipse
+                                    x:Name="TitleBarMoreUpdateBadge"
+                                    Width="6"
+                                    Height="6"
+                                    HorizontalAlignment="Right"
+                                    VerticalAlignment="Top"
+                                    Margin="0,1,1,0"
+                                    Fill="{ThemeResource AccentFillColorDefaultBrush}"
+                                    IsHitTestVisible="False" />
+                            </Grid>
+                            <Button.Flyout>
+                                <MenuFlyout
+                                    x:Name="TitleBarMoreFlyout"
+                                    Placement="BottomEdgeAlignedRight"
+                                    ShouldConstrainToRootBounds="False"
+                                    Opening="TitleBarMoreFlyout_Opening">
+                                    <MenuFlyoutItem
+                                        x:Name="TitleBarMoreUpdateItem"
+                                        Text="Update available"
+                                        Click="TitleBarMoreUpdate_Click">
+                                        <MenuFlyoutItem.Icon>
+                                            <FontIcon Glyph="&#xE896;" Foreground="{ThemeResource AccentFillColorDefaultBrush}" />
+                                        </MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
+                                    <MenuFlyoutSeparator />
+                                    <MenuFlyoutItem
+                                        x:Name="TitleBarMoreSettingsItem"
+                                        Text="Settings (Ctrl+,)"
+                                        Click="TitleBarMoreSettings_Click">
+                                        <MenuFlyoutItem.Icon>
+                                            <FontIcon Glyph="&#xE713;" />
+                                        </MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
+                                </MenuFlyout>
+                            </Button.Flyout>
+                        </Button>
+                    </StackPanel>
                 </Grid>
             </TabView.TabStripFooter>
         </TabView>
@@ -214,178 +473,6 @@
                 <Button Style="{StaticResource CaptionCloseButtonStyle}" AutomationProperties.Name="Close window" ToolTipService.ToolTip="Close" Click="FsCloseWindow_Click">
                     <FontIcon Glyph="&#xE8BB;" FontSize="10" />
                 </Button>
-            </StackPanel>
-        </Border>
-
-        <!-- Native WinUI 3 Floating Update Notification Card (hidden in Fullscreen / Slideshow) -->
-        <Border
-            x:Name="UpdateNotificationCard"
-            HorizontalAlignment="Right"
-            VerticalAlignment="Bottom"
-            Width="396"
-            MaxWidth="420"
-            Margin="16,56,20,20"
-            Padding="16,14"
-            CornerRadius="8"
-            BorderThickness="1"
-            Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
-            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-            Visibility="Collapsed"
-            Opacity="0"
-            Translation="0,16,32"
-            IsHitTestVisible="False"
-            AutomationProperties.Name="WinPDF update notification">
-            <Border.Shadow>
-                <ThemeShadow x:Name="UpdateNotificationShadow" />
-            </Border.Shadow>
-            <Border.OpacityTransition>
-                <ScalarTransition x:Name="UpdateCardOpacityTrans" Duration="0:0:0.20" />
-            </Border.OpacityTransition>
-            <Border.TranslationTransition>
-                <Vector3Transition x:Name="UpdateCardSlideTrans" Duration="0:0:0.22" />
-            </Border.TranslationTransition>
-
-            <StackPanel Spacing="10">
-                <!-- Header Row -->
-                <Grid ColumnSpacing="10">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-
-                    <Border
-                        Width="32"
-                        Height="32"
-                        CornerRadius="6"
-                        Background="{ThemeResource AccentFillColorDefaultBrush}"
-                        VerticalAlignment="Top">
-                        <FontIcon
-                            Glyph="&#xE896;"
-                            FontSize="15"
-                            Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" />
-                    </Border>
-
-                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                        <TextBlock
-                            x:Name="UpdateNotifTitleText"
-                            Text="Update available"
-                            FontSize="13.5"
-                            FontWeight="SemiBold"
-                            TextTrimming="CharacterEllipsis" />
-                        <TextBlock
-                            x:Name="UpdateNotifSubtitleText"
-                            Text="A new version of WinPDF is ready."
-                            FontSize="11.5"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                            TextTrimming="CharacterEllipsis" />
-                    </StackPanel>
-
-                    <Button
-                        x:Name="UpdateNotifDismissBtn"
-                        Grid.Column="2"
-                        Style="{StaticResource SubtleButtonStyle}"
-                        Width="28"
-                        Height="28"
-                        Padding="0"
-                        CornerRadius="4"
-                        VerticalAlignment="Top"
-                        AutomationProperties.Name="Dismiss update notification"
-                        ToolTipService.ToolTip="Dismiss"
-                        Click="UpdateNotifDismiss_Click">
-                        <FontIcon Glyph="&#xE711;" FontSize="11" />
-                    </Button>
-                </Grid>
-
-                <!-- Compact Inline Release Notes Preview -->
-                <Border
-                    x:Name="UpdateNotifNotesBorder"
-                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                    BorderThickness="1"
-                    CornerRadius="6"
-                    Padding="10,8">
-                    <ScrollViewer
-                        MaxHeight="116"
-                        VerticalScrollBarVisibility="Auto"
-                        HorizontalScrollBarVisibility="Disabled">
-                        <ContentPresenter x:Name="UpdateNotifNotesHost" />
-                    </ScrollViewer>
-                </Border>
-
-                <!-- Inline Download & Verification Progress (shown while downloading) -->
-                <StackPanel x:Name="UpdateNotifProgressPanel" Visibility="Collapsed" Spacing="6">
-                    <Grid>
-                        <TextBlock
-                            x:Name="UpdateNotifProgressLabel"
-                            Text="Downloading update..."
-                            FontSize="12"
-                            FontWeight="SemiBold" />
-                        <TextBlock
-                            x:Name="UpdateNotifProgressPercent"
-                            HorizontalAlignment="Right"
-                            FontFamily="Consolas"
-                            FontSize="11.5"
-                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    </Grid>
-                    <ProgressBar
-                        x:Name="UpdateNotifProgressBar"
-                        Minimum="0"
-                        Maximum="100"
-                        IsIndeterminate="True" />
-                    <TextBlock
-                        x:Name="UpdateNotifProgressDetail"
-                        Text="Connecting..."
-                        FontSize="11"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                </StackPanel>
-
-                <!-- Inline Error Message (shown if download fails) -->
-                <TextBlock
-                    x:Name="UpdateNotifErrorText"
-                    Visibility="Collapsed"
-                    FontSize="11.5"
-                    TextWrapping="Wrap"
-                    Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
-
-                <!-- Action Buttons -->
-                <Grid ColumnSpacing="8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <Button
-                            x:Name="UpdateNotifDownloadBtn"
-                            Style="{StaticResource AccentButtonStyle}"
-                            Padding="12,6"
-                            CornerRadius="5"
-                            Click="UpdateNotifDownload_Click">
-                            <StackPanel Orientation="Horizontal" Spacing="6">
-                                <FontIcon Glyph="&#xE896;" FontSize="12" />
-                                <TextBlock x:Name="UpdateNotifDownloadBtnText" Text="Download &amp; update" FontSize="12" FontWeight="SemiBold" />
-                            </StackPanel>
-                        </Button>
-
-                        <Button
-                            x:Name="UpdateNotifDetailsBtn"
-                            Padding="10,6"
-                            CornerRadius="5"
-                            Content="Release notes"
-                            FontSize="12"
-                            Click="UpdateNotifDetails_Click" />
-
-                        <Button
-                            x:Name="UpdateNotifCancelBtn"
-                            Visibility="Collapsed"
-                            Padding="10,6"
-                            CornerRadius="5"
-                            Content="Cancel"
-                            FontSize="12"
-                            Click="UpdateNotifCancel_Click" />
-                    </StackPanel>
-                </Grid>
             </StackPanel>
         </Border>
 

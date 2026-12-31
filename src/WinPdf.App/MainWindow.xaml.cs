@@ -106,17 +106,23 @@ public sealed partial class MainWindow : Window
         SetTitleBar(TitleBarDragLayer);
         AttachTitleBarDragHandle(HomeTabButton);
         AttachTitleBarDragHandle(AddTabMenuButton);
+        AttachTitleBarDragHandle(TitleBarUpdateButton);
         AttachTitleBarDragHandle(TitleBarSettingsButton);
+        AttachTitleBarDragHandle(TitleBarMoreButton);
         RootLayout.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(TitleBarDragHandle_PointerMoved), handledEventsToo: true);
         RootLayout.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(TitleBarDragHandle_PointerReleased), handledEventsToo: true);
         RootLayout.AddHandler(UIElement.PointerCanceledEvent, new PointerEventHandler(TitleBarDragHandle_PointerCanceled), handledEventsToo: true);
         RootLayout.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(TitleBarDragHandle_PointerCaptureLost), handledEventsToo: true);
         HomeTabButton.SizeChanged += TitleBarControl_SizeChanged;
         AddTabMenuButton.SizeChanged += TitleBarControl_SizeChanged;
+        TitleBarUpdateButton.SizeChanged += TitleBarControl_SizeChanged;
         TitleBarSettingsButton.SizeChanged += TitleBarControl_SizeChanged;
+        TitleBarMoreButton.SizeChanged += TitleBarControl_SizeChanged;
+        TitleBarActionsPanel.SizeChanged += TitleBarControl_SizeChanged;
         TitleBarDragRegion.SizeChanged += TitleBarControl_SizeChanged;
         ApplySystemThemeAndEffects();
         SystemEffectsService.PreferencesChanged += OnSystemPreferencesChanged;
+        App.AvailableUpdateChanged += OnAppAvailableUpdateChanged;
         Activated += MainWindow_Activated;
         PowerEfficiencyService.ModeChanged += OnPowerModeChanged;
         PowerEfficiencyService.MonitorTick += OnPowerMonitorTick;
@@ -199,6 +205,10 @@ public sealed partial class MainWindow : Window
                 _ = CheckForUpdatesOnLaunchAsync();
             }
         }
+        else if (App.AvailableUpdate is not null)
+        {
+            SyncAvailableUpdateState(App.AvailableUpdate, autoShowFlyout: false);
+        }
     }
 
     private void ApplyInitialWindowSize(bool centerOnDisplay)
@@ -268,6 +278,8 @@ public sealed partial class MainWindow : Window
             _homeView.UpdateDefaultPdfBanner();
             if (_isSettingsOpen)
                 _settingsView.Refresh();
+            if (!IsWindowMinimized)
+                TryShowPendingUpdateNotification();
         }
     }
 
@@ -371,7 +383,7 @@ public sealed partial class MainWindow : Window
 
     private void UpdateTitleBarLayout()
     {
-        if (TitleBarSettingsButton is null) return;
+        if (TitleBarActionsPanel is null) return;
 
         var hideDragLayer = IsFullScreen || _isSlideshowActive;
         if (TitleBarDragLayer is not null)
@@ -379,7 +391,7 @@ public sealed partial class MainWindow : Window
 
         if (IsFullScreen)
         {
-            TitleBarSettingsButton.Margin = new Thickness(4, 4, 6, 4);
+            TitleBarActionsPanel.Margin = new Thickness(4, 4, 6, 4);
             ScheduleTitleBarPassthroughUpdate();
             return;
         }
@@ -394,7 +406,7 @@ public sealed partial class MainWindow : Window
             ? DisplayScaleMath.PhysicalPixelsToDip(captionInsetPx, scale)
             : 138.0;
 
-        TitleBarSettingsButton.Margin = new Thickness(4, 4, Math.Ceiling(captionInsetDip) + 4.0, 4);
+        TitleBarActionsPanel.Margin = new Thickness(4, 4, Math.Ceiling(captionInsetDip) + 4.0, 4);
         ScheduleTitleBarPassthroughUpdate();
     }
 
@@ -510,7 +522,9 @@ public sealed partial class MainWindow : Window
         TryAddElement(_tabScrollDecreaseButton);
         TryAddElement(_tabScrollIncreaseButton);
         TryAddElement(AddTabMenuButton);
+        TryAddElement(TitleBarUpdateButton);
         TryAddElement(TitleBarSettingsButton);
+        TryAddElement(TitleBarMoreButton);
 
         // Clip tab headers to the visible tab ScrollViewer viewport so scrolled-out tabs never block dragging
         double? tabClipLeft = null;
@@ -605,6 +619,10 @@ public sealed partial class MainWindow : Window
             _suppressedClickTickMs = Environment.TickCount64;
             if (AddTabFlyout.IsOpen)
                 AddTabFlyout.Hide();
+            if (TitleBarMoreFlyout.IsOpen)
+                TitleBarMoreFlyout.Hide();
+            if (UpdateNotificationFlyout.IsOpen)
+                UpdateNotificationFlyout.Hide();
 
             // Capture on RootLayout so ButtonBase immediately loses capture and cancels its Click
             RootLayout.CapturePointer(e.Pointer);
@@ -690,7 +708,9 @@ public sealed partial class MainWindow : Window
         var isTouchLongHold = !wasDragging &&
             _titleBarDragDeviceType == PointerDeviceType.Touch &&
             DisplayScaleMath.IsTouchLongPress(Environment.TickCount64 - _titleBarPressTickMs) &&
-            (ReferenceEquals(_titleBarDragSource, HomeTabButton) || ReferenceEquals(_titleBarDragSource, TitleBarSettingsButton));
+            (ReferenceEquals(_titleBarDragSource, HomeTabButton) ||
+             ReferenceEquals(_titleBarDragSource, TitleBarUpdateButton) ||
+             ReferenceEquals(_titleBarDragSource, TitleBarSettingsButton));
 
         if (wasDragging || isTouchLongHold)
         {
@@ -763,7 +783,9 @@ public sealed partial class MainWindow : Window
             (_titleBarDragActive ||
              (_titleBarDragDeviceType == PointerDeviceType.Touch &&
               DisplayScaleMath.IsTouchLongPress(Environment.TickCount64 - _titleBarPressTickMs) &&
-              (ReferenceEquals(source, HomeTabButton) || ReferenceEquals(source, TitleBarSettingsButton)))))
+              (ReferenceEquals(source, HomeTabButton) ||
+               ReferenceEquals(source, TitleBarUpdateButton) ||
+               ReferenceEquals(source, TitleBarSettingsButton)))))
         {
             _suppressedClickSource = null;
             return true;
@@ -804,16 +826,15 @@ public sealed partial class MainWindow : Window
     {
         SystemEffectsService.ApplyToWindow(this, RootLayout, BackdropFallbackLayer);
         SystemEffectsService.ApplyToFlyout(AddTabFlyout);
+        SystemEffectsService.ApplyToFlyout(TitleBarMoreFlyout);
+        ApplyUpdateFlyoutBackdrop();
         SystemEffectsService.ApplyToFloatingSurface(FullScreenCaptionOverlay);
-        SystemEffectsService.ApplyToFloatingSurface(UpdateNotificationCard);
 
         var durFast = SystemEffectsService.TransitionDuration(160);
         HomeOpacityTrans.Duration = durFast;
         SettingsOpacityTrans.Duration = durFast;
         FsOverlayOpacityTrans.Duration = SystemEffectsService.TransitionDuration(180);
         FsOverlaySlideTrans.Duration = SystemEffectsService.TransitionDuration(200);
-        UpdateCardOpacityTrans.Duration = SystemEffectsService.TransitionDuration(200);
-        UpdateCardSlideTrans.Duration = SystemEffectsService.TransitionDuration(220);
         SlideshowOverlay.RefreshAnimationSettings();
     }
 
@@ -832,6 +853,8 @@ public sealed partial class MainWindow : Window
                 tab.MinWidth = compact ? 104 : 176;
                 tab.MaxWidth = compact ? 168 : 240;
             }
+
+            UpdateTitleBarUpdateControls(reanchorFlyoutIfOpen: true);
         }
 
         ScheduleTitleBarPassthroughUpdate();
@@ -889,6 +912,7 @@ public sealed partial class MainWindow : Window
     private void MainWindow_Closed(object sender, WindowEventArgs args)
     {
         SystemEffectsService.PreferencesChanged -= OnSystemPreferencesChanged;
+        App.AvailableUpdateChanged -= OnAppAvailableUpdateChanged;
         Activated -= MainWindow_Activated;
         PowerEfficiencyService.ModeChanged -= OnPowerModeChanged;
         PowerEfficiencyService.MonitorTick -= OnPowerMonitorTick;
@@ -2323,6 +2347,12 @@ public sealed partial class MainWindow : Window
 
         if (e.Key == VirtualKey.Escape)
         {
+            if (UpdateNotificationFlyout.IsOpen)
+            {
+                HideUpdateNotification();
+                e.Handled = true;
+                return;
+            }
             if (IsFullScreen)
             {
                 ToggleFullScreen();
