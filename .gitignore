@@ -39,6 +39,7 @@ Package.StoreAssociation.xml
 
 # Installer build outputs (Inno Setup)
 installer/[Oo]utput/
+installer/prereqs/
 
 # MSBuild & compilation intermediates
 *.binlog

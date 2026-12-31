@@ -308,12 +308,94 @@ public sealed class AppUpdateServiceTests : IDisposable
     [Fact]
     public void ParseSha256FromSums_MatchesExpectedFileName()
     {
-        var hash = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
-        var content = $"{hash}  WinPdf-Setup-1.0.7-x64.exe\r\n";
+        var onlineHash = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
+        var offlineHash = "f1e2d3c4b5a6f1e2d3c4b5a6f1e2d3c4b5a6f1e2d3c4b5a6f1e2d3c4b5a6f1e2";
+        var content =
+            $"{onlineHash}  WinPdf-Setup-1.0.7-x64.exe\r\n" +
+            $"{offlineHash}  WinPdf-Setup-Offline-1.0.7-x64.exe\r\n";
 
-        var parsed = AppUpdateService.ParseSha256FromSums(content, "WinPdf-Setup-1.0.7-x64.exe");
-        Assert.Equal(hash, parsed);
+        Assert.Equal(onlineHash, AppUpdateService.ParseSha256FromSums(content, "WinPdf-Setup-1.0.7-x64.exe"));
+        Assert.Equal(offlineHash, AppUpdateService.ParseSha256FromSums(content, "WinPdf-Setup-Offline-1.0.7-x64.exe"));
         Assert.Null(AppUpdateService.ParseSha256FromSums(content, "other.exe"));
+    }
+
+    [Fact]
+    public async Task CheckForUpdatesAsync_WhenBothOnlineAndOfflineInstallersExist_PrefersOnlineInstallerRegardlessOfOrder()
+    {
+        // Put the Offline installer FIRST in the GitHub assets list to verify it is still skipped in favor of the standard online installer.
+        const string json = """
+        {
+          "tag_name": "v1.0.8",
+          "name": "WinPDF v1.0.8",
+          "body": "Includes online and offline installers.",
+          "html_url": "https://github.com/Cedrickylo/winPDF/releases/tag/v1.0.8",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "WinPdf-Setup-Offline-1.0.8-x64.exe",
+              "browser_download_url": "https://github.com/Cedrickylo/winPDF/releases/download/v1.0.8/WinPdf-Setup-Offline-1.0.8-x64.exe",
+              "size": 157286400
+            },
+            {
+              "name": "WinPdf-Setup-1.0.8-x64.exe",
+              "browser_download_url": "https://github.com/Cedrickylo/winPDF/releases/download/v1.0.8/WinPdf-Setup-1.0.8-x64.exe",
+              "size": 18350080
+            },
+            {
+              "name": "SHA256SUMS.txt",
+              "browser_download_url": "https://github.com/Cedrickylo/winPDF/releases/download/v1.0.8/SHA256SUMS.txt",
+              "size": 200
+            }
+          ]
+        }
+        """;
+
+        var handler = new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json")
+        });
+
+        var svc = new AppUpdateService(handler: handler, isOnlineProbe: () => true, updatesDirectory: _tempDir);
+        var result = await svc.CheckForUpdatesAsync(currentVersion: new Version(1, 0, 7));
+
+        Assert.Equal(UpdateCheckStatus.UpdateAvailable, result.Status);
+        Assert.NotNull(result.Update);
+        Assert.Equal("WinPdf-Setup-1.0.8-x64.exe", result.Update!.InstallerFileName);
+        Assert.Equal(18350080, result.Update.InstallerSizeBytes);
+    }
+
+    [Fact]
+    public async Task CheckForUpdatesAsync_WhenOnlyOfflineInstallerExists_FallsBackToOfflineInstaller()
+    {
+        const string json = """
+        {
+          "tag_name": "v1.0.8",
+          "name": "WinPDF v1.0.8",
+          "body": "Offline only release.",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {
+              "name": "WinPdf-Setup-Offline-1.0.8-x64.exe",
+              "browser_download_url": "https://github.com/Cedrickylo/winPDF/releases/download/v1.0.8/WinPdf-Setup-Offline-1.0.8-x64.exe",
+              "size": 157286400
+            }
+          ]
+        }
+        """;
+
+        var handler = new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json")
+        });
+
+        var svc = new AppUpdateService(handler: handler, isOnlineProbe: () => true, updatesDirectory: _tempDir);
+        var result = await svc.CheckForUpdatesAsync(currentVersion: new Version(1, 0, 7));
+
+        Assert.Equal(UpdateCheckStatus.UpdateAvailable, result.Status);
+        Assert.NotNull(result.Update);
+        Assert.Equal("WinPdf-Setup-Offline-1.0.8-x64.exe", result.Update!.InstallerFileName);
     }
 
     [Fact]

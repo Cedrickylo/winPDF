@@ -672,13 +672,24 @@ public sealed class AppUpdateService
         if (exeAssets.Count == 0)
             return null;
 
-        return exeAssets.FirstOrDefault(a =>
+        // In-app auto-updates always run while online on a device that already has the shared runtimes,
+        // so prefer the lightweight standard installer over the larger bundled offline installer.
+        var onlineAssets = exeAssets
+            .Where(a => !IsOfflineBundledInstaller(a.Name!))
+            .ToList();
+
+        var preferredPool = onlineAssets.Count > 0 ? onlineAssets : exeAssets;
+
+        return preferredPool.FirstOrDefault(a =>
                    a.Name!.Contains("setup", StringComparison.OrdinalIgnoreCase) &&
                    a.Name.Contains(archToken, StringComparison.OrdinalIgnoreCase))
-               ?? exeAssets.FirstOrDefault(a => a.Name!.Contains(archToken, StringComparison.OrdinalIgnoreCase))
-               ?? exeAssets.FirstOrDefault(a => a.Name!.Contains("setup", StringComparison.OrdinalIgnoreCase))
-               ?? exeAssets[0];
+               ?? preferredPool.FirstOrDefault(a => a.Name!.Contains(archToken, StringComparison.OrdinalIgnoreCase))
+               ?? preferredPool.FirstOrDefault(a => a.Name!.Contains("setup", StringComparison.OrdinalIgnoreCase))
+               ?? preferredPool[0];
     }
+
+    private static bool IsOfflineBundledInstaller(string fileName) =>
+        fileName.Contains("offline", StringComparison.OrdinalIgnoreCase);
 
     private static string SanitizeFileName(string fileName)
     {

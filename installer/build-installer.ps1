@@ -2,7 +2,11 @@
     [string]$Configuration = "Release",
     [string]$Runtime = "win-x64",
     [string]$PublishDir = "publish\win-x64",
-    [string]$Version = ""
+    [string]$Version = "",
+    [ValidateSet("Online", "Offline", "All")]
+    [string]$Variant = "Online",
+    [string]$PrereqsDir = "",
+    [switch]$SkipPublish
 )
 
 $ErrorActionPreference = "Stop"
@@ -25,6 +29,7 @@ if ([string]::IsNullOrWhiteSpace($AppVersion)) {
     $AppVersion = $verNode.InnerText.Trim().TrimStart('v', 'V')
 }
 
+if (-not $SkipPublish) {
 Write-Host "==> Cleaning previous publish output: $FullPublishDir" -ForegroundColor Cyan
 if (Test-Path $FullPublishDir) {
     Remove-Item -Recurse -Force $FullPublishDir
@@ -145,6 +150,12 @@ if ($removedBytes -gt 0) {
 
 $pubSizeMb = [math]::Round(((Get-ChildItem $FullPublishDir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 2)
 Write-Host ("==> Published folder size: {0:N2} MB" -f $pubSizeMb) -ForegroundColor Green
+} else {
+    if (-not (Test-Path $FullPublishDir)) {
+        throw "-SkipPublish was specified, but publish folder was not found: $FullPublishDir"
+    }
+    Write-Host "==> Skipping dotnet publish (reusing existing output: $FullPublishDir)" -ForegroundColor Yellow
+}
 
 $isccCandidates = @(
     "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
@@ -160,19 +171,68 @@ if (-not $iscc) {
     throw "Inno Setup 6 (ISCC.exe) not found."
 }
 
-Write-Host "==> Compiling dark-mode Inno Setup installer v$AppVersion with $iscc..." -ForegroundColor Cyan
-& $iscc "/DMyAppVersion=$AppVersion" $IssFile
-if ($LASTEXITCODE -ne 0) {
-    throw "ISCC.exe failed with exit code $LASTEXITCODE"
+$outputDir = Join-Path $PSScriptRoot "output"
+$builtInstallers = @()
+
+if ($Variant -in @("Online", "All")) {
+    Write-Host "==> Compiling standard (online) Inno Setup installer v$AppVersion with $iscc..." -ForegroundColor Cyan
+    & $iscc "/DMyAppVersion=$AppVersion" "/DBundlePrereqs=0" $IssFile
+    if ($LASTEXITCODE -ne 0) {
+        throw "ISCC.exe failed for standard installer with exit code $LASTEXITCODE"
+    }
+
+    $onlineExe = Join-Path $outputDir "WinPdf-Setup-$AppVersion-x64.exe"
+    if (-not (Test-Path $onlineExe)) {
+        throw "Expected standard installer was not produced: $onlineExe"
+    }
+    $builtInstallers += Get-Item $onlineExe
 }
 
-$installerExe = Join-Path (Join-Path $PSScriptRoot "output") "WinPdf-Setup-$AppVersion-x64.exe"
-if (-not (Test-Path $installerExe)) {
-    $fallback = Get-ChildItem -Path (Join-Path $PSScriptRoot "output") -Filter "*.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if ($fallback) { $installerExe = $fallback.FullName }
+if ($Variant -in @("Offline", "All")) {
+    if ([string]::IsNullOrWhiteSpace($PrereqsDir)) {
+        $fetchScript = Join-Path $PSScriptRoot "fetch-prereqs.ps1"
+        if (-not (Test-Path $fetchScript)) {
+            throw "Prerequisite fetcher script not found: $fetchScript"
+        }
+        $prereqInfo = & $fetchScript
+        $dotNetPrereqPath = $prereqInfo.DotNetPath
+        $winAppPrereqPath = $prereqInfo.WinAppRtPath
+    } else {
+        $resolvedPrereqsDir = if ([System.IO.Path]::IsPathRooted($PrereqsDir)) { $PrereqsDir } else { Join-Path $RepoRoot $PrereqsDir }
+        if (-not (Test-Path $resolvedPrereqsDir)) {
+            throw "Prereqs directory not found: $resolvedPrereqsDir"
+        }
+        $dotNetItem = Get-ChildItem -Path $resolvedPrereqsDir -File -Filter "windowsdesktop-runtime-11*-win-x64.exe" | Select-Object -First 1
+        $winAppItem = Get-ChildItem -Path $resolvedPrereqsDir -File -Filter "WindowsAppRuntimeInstall*x64*.exe" | Select-Object -First 1
+        if (-not $dotNetItem) {
+            throw "Missing .NET 11 Desktop Runtime x64 installer (windowsdesktop-runtime-11*-win-x64.exe) in $resolvedPrereqsDir"
+        }
+        if (-not $winAppItem) {
+            throw "Missing Windows App Runtime 2.x x64 installer (WindowsAppRuntimeInstall*x64*.exe) in $resolvedPrereqsDir"
+        }
+        $dotNetPrereqPath = $dotNetItem.FullName
+        $winAppPrereqPath = $winAppItem.FullName
+    }
+
+    Write-Host "==> Compiling offline (bundled prereqs) Inno Setup installer v$AppVersion with $iscc..." -ForegroundColor Cyan
+    & $iscc `
+        "/DMyAppVersion=$AppVersion" `
+        "/DBundlePrereqs=1" `
+        "/DDotNetPrereqSource=$dotNetPrereqPath" `
+        "/DWinAppRtPrereqSource=$winAppPrereqPath" `
+        $IssFile
+    if ($LASTEXITCODE -ne 0) {
+        throw "ISCC.exe failed for offline installer with exit code $LASTEXITCODE"
+    }
+
+    $offlineExe = Join-Path $outputDir "WinPdf-Setup-Offline-$AppVersion-x64.exe"
+    if (-not (Test-Path $offlineExe)) {
+        throw "Expected offline installer was not produced: $offlineExe"
+    }
+    $builtInstallers += Get-Item $offlineExe
 }
-if (Test-Path $installerExe) {
-    $instItem = Get-Item $installerExe
+
+foreach ($instItem in $builtInstallers) {
     $instSizeMb = [math]::Round($instItem.Length / 1MB, 2)
     Write-Host ("==> Installer ready: {0} ({1:N2} MB)" -f $instItem.FullName, $instSizeMb) -ForegroundColor Green
 }

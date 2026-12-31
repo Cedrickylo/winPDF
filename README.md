@@ -120,15 +120,17 @@ flowchart LR
 ## Installation
 
 ### Recommended: Windows Installer
-1. Download the latest **`WinPdf-Setup-*-x64.exe`** from [**GitHub Releases**](https://github.com/Cedrickylo/winPDF/releases/latest).
-2. Run the installer—it installs per-user by default (**no admin UAC prompt required**) and adapts automatically to Windows Dark/Light mode.
+1. Download an installer from [**GitHub Releases**](https://github.com/Cedrickylo/winPDF/releases/latest):
+   - **`WinPdf-Setup-*-x64.exe` *(Standard / Online — ~17 MB)*** — Recommended for most users. Automatically installs any missing shared Microsoft runtimes via `winget`.
+   - **`WinPdf-Setup-Offline-*-x64.exe` *(Offline / All-in-One)*** — Recommended for offline or air-gapped PCs. Bundles Microsoft's `.NET 11 Desktop Runtime (x64)` and `Windows App Runtime 2.x (x64)` directly inside the installer with no internet connection required.
+2. Run the installer—it installs per-user by default (**no admin UAC prompt required** once runtimes are present) and adapts automatically to Windows Dark/Light mode.
 3. Choose optional tasks during setup:
    - Register WinPDF in Windows **Open with** & **Default apps**
    - Enable **File Explorer PDF thumbnails** (with the WinPDF badge)
    - Create a Desktop shortcut
 
 > [!NOTE]
-> **Shared Microsoft Runtimes:** To stay lightweight (~17 MB installer, minimal disk footprint with zero duplicate runtime storage), WinPDF uses the shared Microsoft **.NET 11 Desktop Runtime (x64)** and **Windows App Runtime 2.x (x64)**. If either is missing, Setup automatically installs it via `winget`—or for air-gapped/offline PCs, place Microsoft's x64 redistributable installers in a `prereqs\` folder next to `WinPdf-Setup-*-x64.exe`.
+> **Shared Microsoft Runtimes:** To keep disk usage minimal (~70 MB on disk with zero duplicate runtime storage), both installers use the shared Microsoft **.NET 11 Desktop Runtime (x64)** and **Windows App Runtime 2.x (x64)**. The Standard installer fetches missing runtimes via `winget`, while the Offline installer installs them directly from its built-in bundle.
 
 ### System Requirements
 - **OS:** Windows 10 (version 2004 / build `19041` or later) or Windows 11, 64-bit (`x64`)
@@ -182,9 +184,14 @@ dotnet test WinPdf.slnx -c Release -p:Platform=x64
 
 ### Build the Windows Installer
 ```powershell
-# Publishes WinPdf.App, WinPdf.Worker (Native AOT), WinPdf.JobWorker & WinPdf.ShellExt,
-# strips unused transitive ML/AI binaries, and compiles WinPdf-Setup-*-x64.exe
+# Standard (online) installer only — fast default for local development
 .\installer\build-installer.ps1
+
+# Both Standard (online) and Offline (bundled runtimes) installers
+.\installer\build-installer.ps1 -Variant All
+
+# Offline installer only (automatically fetches & verifies Microsoft prereqs into installer\prereqs\)
+.\installer\build-installer.ps1 -Variant Offline
 ```
 
 ---
@@ -201,8 +208,9 @@ dotnet test WinPdf.slnx -c Release -p:Platform=x64
 │   ├── logo.png                      # App icon for README & documentation
 │   └── screenshots/                  # Clean showcase screenshots (zero personal data)
 ├── installer/
-│   ├── WinPdf.iss                    # Inno Setup 6.6+ dark/light installer & runtime bootstrapper
+│   ├── WinPdf.iss                    # Inno Setup 6.6+ dark/light online & offline installer script
 │   ├── build-installer.ps1           # End-to-end publish, Native AOT worker & installer build script
+│   ├── fetch-prereqs.ps1             # Downloads & verifies official Microsoft x64 runtime installers
 │   └── assets/                       # Installer wizard bitmaps
 ├── src/
 │   ├── WinPdf.Core/                  # PDFium interop, annotations, OCR, export/import & policies
@@ -229,7 +237,7 @@ dotnet test WinPdf.slnx -c Release -p:Platform=x64
 <details>
 <summary><strong>Installing on an offline / air-gapped Windows PC</strong></summary>
 
-Download the Microsoft **.NET 11 Desktop Runtime (x64)** (`windowsdesktop-runtime-11*-win-x64.exe`) and **Windows App Runtime 2.x (x64)** (`WindowsAppRuntimeInstall*x64*.exe`) installers and place them in a `prereqs\` folder right next to `WinPdf-Setup-*-x64.exe`. Setup detects and installs them silently with no internet access required.
+Download **`WinPdf-Setup-Offline-*-x64.exe`** from [**GitHub Releases**](https://github.com/Cedrickylo/winPDF/releases/latest). It already bundles Microsoft's `.NET 11 Desktop Runtime (x64)` and `Windows App Runtime 2.x (x64)` installers inside a single executable and installs any missing runtime silently with no internet access required. *(Alternatively, if using the standard installer, you can place those two Microsoft x64 redistributables in a `prereqs\` folder right next to `WinPdf-Setup-*-x64.exe`.)*
 </details>
 
 <details>

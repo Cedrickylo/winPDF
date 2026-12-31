@@ -140,28 +140,36 @@ jobs:
               throw "Inno Setup 6 (ISCC.exe) could not be found after installation."
           }
 
-      - name: Build WinPDF Windows Installer (x64)
+      - name: Build WinPDF Windows Installers (Online + Offline x64)
         shell: pwsh
         run: |
-          .\installer\build-installer.ps1 -Configuration Release -Runtime win-x64 -Version "${{ steps.meta.outputs.version }}"
+          .\installer\build-installer.ps1 -Configuration Release -Runtime win-x64 -Variant All -Version "${{ steps.meta.outputs.version }}"
 
       - name: Run unit tests (including published worker isolation tests)
         shell: pwsh
         run: |
           dotnet test tests/WinPdf.Tests/WinPdf.Tests.csproj -c Release -p:Platform=x64 --verbosity minimal
 
-      - name: Generate SHA-256 checksum & release notes
+      - name: Generate SHA-256 checksums & release notes
         id: pkg
         shell: pwsh
         run: |
           $version = "${{ steps.meta.outputs.version }}"
-          $installerPath = Resolve-Path "installer\output\WinPdf-Setup-$version-x64.exe"
-          $installerName = Split-Path -Leaf $installerPath
-          $hash = (Get-FileHash -Path $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
-          $sizeMb = [math]::Round((Get-Item $installerPath).Length / 1MB, 2)
+          $onlineInstallerPath = (Resolve-Path "installer\output\WinPdf-Setup-$version-x64.exe").Path
+          $onlineInstallerName = Split-Path -Leaf $onlineInstallerPath
+          $onlineHash = (Get-FileHash -Path $onlineInstallerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $onlineSizeMb = [math]::Round((Get-Item $onlineInstallerPath).Length / 1MB, 2)
+
+          $offlineInstallerPath = (Resolve-Path "installer\output\WinPdf-Setup-Offline-$version-x64.exe").Path
+          $offlineInstallerName = Split-Path -Leaf $offlineInstallerPath
+          $offlineHash = (Get-FileHash -Path $offlineInstallerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $offlineSizeMb = [math]::Round((Get-Item $offlineInstallerPath).Length / 1MB, 2)
 
           $checksumFile = "installer\output\SHA256SUMS.txt"
-          "$hash  $installerName" | Set-Content -Path $checksumFile -Encoding ascii
+          @(
+              "$onlineHash  $onlineInstallerName",
+              "$offlineHash  $offlineInstallerName"
+          ) | Set-Content -Path $checksumFile -Encoding ascii
 
           # Extract matching changelog section for this version if present; otherwise auto-generate from git commits
           $tag = "${{ steps.meta.outputs.tag }}"
@@ -191,15 +199,17 @@ jobs:
           }
           $notes += "## Installer & Verification"
           $notes += ""
-          $notes += "| File | Size | SHA-256 |"
-          $notes += "| :--- | ---: | :--- |"
-          $notes += "| ``$installerName`` | $sizeMb MB | ``$hash`` |"
+          $notes += "| Variant | File | Size | SHA-256 |"
+          $notes += "| :--- | :--- | ---: | :--- |"
+          $notes += "| **Standard (Online)** — lightweight; auto-installs missing runtimes via ``winget`` | ``$onlineInstallerName`` | $onlineSizeMb MB | ``$onlineHash`` |"
+          $notes += "| **Offline (All-in-One)** — includes bundled ``.NET 11`` & ``Windows App Runtime 2.x`` | ``$offlineInstallerName`` | $offlineSizeMb MB | ``$offlineHash`` |"
           $notes += ""
-          $notes += "**System Requirements:** Windows 10 (build 19041+) or Windows 11 (x64). Missing shared Microsoft runtimes (`.NET 11 Desktop Runtime` and `Windows App Runtime 2.x`) are installed automatically by Setup."
+          $notes += "**System Requirements:** Windows 10 (build 19041+) or Windows 11 (x64). Use the **Standard** installer for most PCs, or the **Offline** installer on air-gapped / no-internet PCs."
 
           $notes -join "`n" | Set-Content -Path $notesPath -Encoding utf8
 
-          "installer=$installerPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "online_installer=$onlineInstallerPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "offline_installer=$offlineInstallerPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "checksum=$checksumFile" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "notes=$notesPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "has_changelog=$(-not [string]::IsNullOrWhiteSpace($changelogSection))" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -211,7 +221,8 @@ jobs:
         run: |
           $tag = "${{ steps.meta.outputs.tag }}"
           $version = "${{ steps.meta.outputs.version }}"
-          $installer = "${{ steps.pkg.outputs.installer }}"
+          $onlineInstaller = "${{ steps.pkg.outputs.online_installer }}"
+          $offlineInstaller = "${{ steps.pkg.outputs.offline_installer }}"
           $checksum = "${{ steps.pkg.outputs.checksum }}"
           $notes = "${{ steps.pkg.outputs.notes }}"
           $isPrerelease = "${{ steps.meta.outputs.prerelease }}" -eq "true"
@@ -224,7 +235,7 @@ jobs:
 
           if ($exists) {
               Write-Host "Updating existing GitHub Release $tag..."
-              gh release upload $tag $installer $checksum --clobber
+              gh release upload $tag $onlineInstaller $offlineInstaller $checksum --clobber
               if ($LASTEXITCODE -ne 0) {
                   throw "gh release upload failed with exit code $LASTEXITCODE"
               }
@@ -236,7 +247,7 @@ jobs:
               Write-Host "Creating GitHub Release $tag..."
               $ghArgs = @(
                   "release", "create", $tag,
-                  $installer, $checksum,
+                  $onlineInstaller, $offlineInstaller, $checksum,
                   "--target", "${{ github.sha }}",
                   "--title", "WinPDF $tag",
                   "--notes-file", $notes
