@@ -72,6 +72,12 @@ public sealed partial class PdfViewportControl : UserControl
     private XamlRoot? _subscribedXamlRoot;
     private float? _preferredZoomBeforeShrink;
     private bool _applyingAutoShrink;
+    private DefaultZoomPreference? _pendingInitialZoomPreference;
+    private bool _hasCompletedInitialFit;
+    private bool _initialZoomDispatchPending;
+    private bool _resizeAutoFitDispatchPending;
+    private int _initialZoomRetryCount;
+    private double _lastKnownViewportWidth;
     private bool _wasSuspended;
     private long _renderEpoch;
     private long _highlightsVersion;
@@ -691,6 +697,13 @@ public sealed partial class PdfViewportControl : UserControl
     {
         UnsubscribeFromXamlRoot();
         _pendingZoom = null;
+        _preferredZoomBeforeShrink = null;
+        _pendingInitialZoomPreference = null;
+        _hasCompletedInitialFit = false;
+        _initialZoomDispatchPending = false;
+        _resizeAutoFitDispatchPending = false;
+        _initialZoomRetryCount = 0;
+        _lastKnownViewportWidth = 0.0;
         _hasLastValidView = false;
         _lastZoomActivityTicks = 0;
         _zoomSettleTimer.Stop();
@@ -805,7 +818,7 @@ public sealed partial class PdfViewportControl : UserControl
             : ratio;
     }
 
-    private void ApplyAnchoredZoom(
+    private bool ApplyAnchoredZoom(
         float targetZoom,
         double contentX,
         double contentY,
@@ -848,13 +861,179 @@ public sealed partial class PdfViewportControl : UserControl
 
         _lastZoomActivityTicks = Environment.TickCount64;
         UpdateContentHostAlignment();
-        ViewportScroll.ChangeView(nextH, nextV, clamped, disableAnimation: true);
+        var applied = ViewportScroll.ChangeView(nextH, nextV, clamped, disableAnimation: true);
+        if (!applied)
+            _pendingZoom = null;
+        return applied;
+    }
+
+    public void SetInitialZoomPreference(DefaultZoomPreference preference)
+    {
+        _pendingInitialZoomPreference = preference;
+        _hasCompletedInitialFit = false;
+        _initialZoomRetryCount = 0;
+        _lastKnownViewportWidth = 0.0;
+        SchedulePendingInitialZoom();
+    }
+
+    public void TryApplyPendingInitialZoom() => SchedulePendingInitialZoom();
+
+    private void SchedulePendingInitialZoom()
+    {
+        if (!_pendingInitialZoomPreference.HasValue || _initialZoomDispatchPending)
+            return;
+
+        _initialZoomDispatchPending = true;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            _initialZoomDispatchPending = false;
+            ApplyPendingInitialZoomCore();
+        });
+    }
+
+    private void ApplyPendingInitialZoomCore()
+    {
+        if (_pendingInitialZoomPreference is not { } pref || _viewModel is null || _viewModel.IsSleeping)
+            return;
+
+        if (_viewModel.LayoutMode == PageLayoutMode.Reflow)
+        {
+            _pendingInitialZoomPreference = null;
+            _hasCompletedInitialFit = true;
+            SetZoom(pref == DefaultZoomPreference.Zoom125 ? 1.25f : 1.0f);
+            return;
+        }
+
+        if (_slots.Count == 0 || !IsLoaded)
+            return;
+
+        var vw = ViewportScroll.ViewportWidth;
+        var vh = ViewportScroll.ViewportHeight;
+        var extentW = ViewportScroll.ExtentWidth;
+        if (vw <= 40.0 || extentW <= 40.0 || (pref == DefaultZoomPreference.FitPage && vh <= 40.0))
+        {
+            // ScrollViewer has not finished its first measure/arrange pass yet; retry shortly.
+            if (_initialZoomRetryCount < 12)
+            {
+                _initialZoomRetryCount++;
+                _ = RetryInitialZoomAfterDelayAsync(40);
+            }
+            return;
+        }
+
+        var currentIdx = Math.Clamp(_viewModel.CurrentPageNumber - 1, 0, _slots.Count - 1);
+        var slot = _slots[currentIdx];
+        var isVertical = _viewModel.IsVerticalScrolling;
+        var isSpread = _viewModel.LayoutMode is PageLayoutMode.Double or PageLayoutMode.Cover;
+        var totalW = isSpread ? (slot.LogicalWidth * 2 + SpreadGap) : slot.LogicalWidth;
+
+        var (targetZoom, preferredBaseline) = DisplayScaleMath.ComputeInitialPdfZoom(
+            vw,
+            vh,
+            totalW,
+            slot.LogicalHeight,
+            pref,
+            MinZoom,
+            MaxZoom);
+
+        var currentZoom = ClampZoom(ViewportScroll.ZoomFactor);
+        if (Math.Abs(targetZoom - currentZoom) < 0.005f)
+        {
+            _preferredZoomBeforeShrink = preferredBaseline;
+            _pendingInitialZoomPreference = null;
+            _hasCompletedInitialFit = true;
+            _lastKnownViewportWidth = vw;
+            _viewModel.ZoomFactor = currentZoom;
+            UpdateOverlayScrollbars();
+            return;
+        }
+
+        var (unscaledW, unscaledH) = GetUnscaledContentSize();
+        var layoutScale = GetAxisLayoutScale(isVertical);
+        var contentX = isVertical
+            ? unscaledW * 0.5
+            : (slot.LeftX + totalW * 0.5) * layoutScale;
+        double contentY;
+        double anchorY;
+        if (pref == DefaultZoomPreference.FitPage)
+        {
+            contentY = isVertical
+                ? (slot.TopY + slot.LogicalHeight * 0.5) * layoutScale
+                : unscaledH * 0.5;
+            anchorY = vh * 0.5;
+        }
+        else
+        {
+            contentY = isVertical ? 0.0 : unscaledH * 0.5;
+            anchorY = isVertical ? 0.0 : vh * 0.5;
+        }
+
+        bool applied;
+        _applyingAutoShrink = true;
+        try
+        {
+            _preferredZoomBeforeShrink = preferredBaseline;
+            ViewportScroll.UpdateLayout();
+            applied = ApplyAnchoredZoom(targetZoom, contentX, contentY, vw * 0.5, anchorY, isVertical);
+        }
+        finally
+        {
+            _applyingAutoShrink = false;
+        }
+
+        if (applied)
+        {
+            _lastKnownViewportWidth = vw;
+            _viewModel.ZoomFactor = targetZoom;
+            UpdateOverlayScrollbars();
+            _ = RefreshVisiblePagesAsync(forceRerender: true);
+
+            // WinUI 3's ScrollViewer can silently drop an early ChangeView while DirectManipulation
+            // is still initializing on the first frame. Verify on a short follow-up tick and retry if needed.
+            if (Math.Abs(ClampZoom(ViewportScroll.ZoomFactor) - targetZoom) < 0.005f)
+            {
+                _pendingInitialZoomPreference = null;
+                _hasCompletedInitialFit = true;
+            }
+            else if (_initialZoomRetryCount < 12)
+            {
+                _initialZoomRetryCount++;
+                _ = RetryInitialZoomAfterDelayAsync(50);
+            }
+            else
+            {
+                _pendingInitialZoomPreference = null;
+                _hasCompletedInitialFit = true;
+            }
+        }
+        else if (_initialZoomRetryCount < 12)
+        {
+            _initialZoomRetryCount++;
+            _ = RetryInitialZoomAfterDelayAsync(50);
+        }
+    }
+
+    private async Task RetryInitialZoomAfterDelayAsync(int delayMs)
+    {
+        try
+        {
+            await Task.Delay(delayMs);
+        }
+        catch
+        {
+            return;
+        }
+
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, ApplyPendingInitialZoomCore);
     }
 
     public void SetZoom(float targetZoom, bool preserveAutoFitBaseline = false, Point? anchorPoint = null)
     {
         if (!preserveAutoFitBaseline)
+        {
             _preferredZoomBeforeShrink = null;
+            _pendingInitialZoomPreference = null;
+        }
 
         var clamped = ClampZoom(targetZoom);
         if (_viewModel?.LayoutMode == PageLayoutMode.Reflow)
@@ -924,6 +1103,7 @@ public sealed partial class PdfViewportControl : UserControl
         if (_slots.Count == 0 || ViewportScroll.ViewportWidth <= 40) return;
 
         _preferredZoomBeforeShrink = null;
+        _pendingInitialZoomPreference = null;
 
         var currentIdx = Math.Clamp(_viewModel.CurrentPageNumber - 1, 0, _slots.Count - 1);
         var slot = _slots[currentIdx];
@@ -971,6 +1151,7 @@ public sealed partial class PdfViewportControl : UserControl
         if (_slots.Count == 0 || ViewportScroll.ViewportWidth <= 40 || ViewportScroll.ViewportHeight <= 40) return;
 
         _preferredZoomBeforeShrink = null;
+        _pendingInitialZoomPreference = null;
 
         var currentIdx = Math.Clamp(_viewModel.CurrentPageNumber - 1, 0, _slots.Count - 1);
         var slot = _slots[currentIdx];
@@ -1266,6 +1447,34 @@ public sealed partial class PdfViewportControl : UserControl
         var currentPage = Math.Max(0, (_viewModel?.CurrentPageNumber ?? 1) - 1);
         RebuildLayout();
         ScrollToPage(currentPage);
+
+        if (_viewModel is not null &&
+            _viewModel.LayoutMode != PageLayoutMode.Reflow &&
+            _slots.Count > 0 &&
+            ViewportScroll.ViewportWidth > 60 &&
+            !_applyingAutoShrink &&
+            !_isTwoFingerGesture)
+        {
+            var slot = _slots[Math.Clamp(currentPage, 0, _slots.Count - 1)];
+            var isSpread = _viewModel.LayoutMode is PageLayoutMode.Double or PageLayoutMode.Cover;
+            var totalW = isSpread ? (slot.LogicalWidth * 2 + SpreadGap) : slot.LogicalWidth;
+            var availableW = Math.Max(80.0, ViewportScroll.ViewportWidth - 48.0);
+            var currentZoom = GetEffectiveZoomFactor();
+            if (totalW * currentZoom > availableW + 4.0)
+            {
+                var fitZoom = (float)Math.Clamp(availableW / Math.Max(100.0, totalW), MinZoom, MaxZoom);
+                _preferredZoomBeforeShrink ??= currentZoom;
+                _applyingAutoShrink = true;
+                try
+                {
+                    SetZoom(fitZoom, preserveAutoFitBaseline: true);
+                }
+                finally
+                {
+                    _applyingAutoShrink = false;
+                }
+            }
+        }
     }
 
     private void OnDocumentReloadedPreservingView()
@@ -3876,19 +4085,65 @@ public sealed partial class PdfViewportControl : UserControl
 
         UpdateOverlayScrollbars();
 
-        if (e.NewSize.Width > 60 && Math.Abs(e.NewSize.Width - e.PreviousSize.Width) > 2 && !_applyingAutoShrink && !_isTwoFingerGesture)
+        if (_pendingInitialZoomPreference.HasValue)
+        {
+            TryApplyPendingInitialZoom();
+            _ = RefreshVisiblePagesAsync(forceRerender: false);
+            return;
+        }
+
+        if (e.NewSize.Width > 60 && !_applyingAutoShrink && !_isTwoFingerGesture)
+        {
+            ScheduleResizeAutoFit();
+        }
+
+        _ = RefreshVisiblePagesAsync(forceRerender: false);
+    }
+
+    private void ScheduleResizeAutoFit()
+    {
+        if (_resizeAutoFitDispatchPending)
+            return;
+
+        _resizeAutoFitDispatchPending = true;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            _resizeAutoFitDispatchPending = false;
+            ApplyResizeAutoFitCore();
+        });
+    }
+
+    private void ApplyResizeAutoFitCore()
+    {
+        if (_viewModel is null || _slots.Count == 0 || _viewModel.LayoutMode == PageLayoutMode.Reflow || !IsLoaded)
+            return;
+        if (_applyingAutoShrink || _isTwoFingerGesture || _pendingInitialZoomPreference.HasValue)
+            return;
+
+        var settledWidth = ViewportScroll.ViewportWidth > 40.0 ? ViewportScroll.ViewportWidth : ViewportScroll.ActualWidth;
+        if (settledWidth <= 60.0)
+            return;
+
+        var previousWidth = _lastKnownViewportWidth;
+        var isFirstFit = !_hasCompletedInitialFit;
+        var widthChanged = Math.Abs(settledWidth - previousWidth) > 2.0;
+
+        if (isFirstFit || widthChanged)
         {
             var currentIdx = Math.Clamp(_viewModel.CurrentPageNumber - 1, 0, _slots.Count - 1);
             var slot = _slots[currentIdx];
             var isSpread = _viewModel.LayoutMode is PageLayoutMode.Double or PageLayoutMode.Cover;
             var totalW = isSpread ? (slot.LogicalWidth * 2 + SpreadGap) : slot.LogicalWidth;
-            var availableW = Math.Max(80.0, e.NewSize.Width - 48.0);
-            var fitZoom = (float)Math.Clamp(availableW / Math.Max(100.0, totalW), 0.25, 5.0);
+            var availableW = Math.Max(80.0, settledWidth - 48.0);
+            var fitZoom = (float)Math.Clamp(availableW / Math.Max(100.0, totalW), MinZoom, MaxZoom);
             var currentZoom = GetEffectiveZoomFactor();
 
-            if (e.NewSize.Width < e.PreviousSize.Width && totalW * currentZoom > availableW + 4.0)
+            var shrank = previousWidth > 1.0 && settledWidth < previousWidth - 2.0;
+            var widened = previousWidth > 1.0 && settledWidth > previousWidth + 2.0;
+
+            if ((isFirstFit || shrank) && totalW * currentZoom > availableW + 4.0)
             {
-                // Shrink PDF smoothly beside the opened inspector or narrower window instead of getting clipped
+                // Shrink PDF smoothly beside the opened inspector, narrower window, or initial small window
                 _preferredZoomBeforeShrink ??= currentZoom;
                 _applyingAutoShrink = true;
                 try
@@ -3900,7 +4155,7 @@ public sealed partial class PdfViewportControl : UserControl
                     _applyingAutoShrink = false;
                 }
             }
-            else if (e.NewSize.Width > e.PreviousSize.Width && _preferredZoomBeforeShrink is float targetZoom)
+            else if (widened && _preferredZoomBeforeShrink is float targetZoom)
             {
                 // Expand PDF smoothly back toward user's preferred zoom when inspector closes or window widens
                 var nextZoom = Math.Min(targetZoom, fitZoom);
@@ -3921,6 +4176,8 @@ public sealed partial class PdfViewportControl : UserControl
             }
         }
 
+        _hasCompletedInitialFit = true;
+        _lastKnownViewportWidth = settledWidth;
         _ = RefreshVisiblePagesAsync(forceRerender: false);
     }
 

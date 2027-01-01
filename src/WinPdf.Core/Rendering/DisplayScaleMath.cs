@@ -1,3 +1,5 @@
+using WinPdf.Core.Services;
+
 namespace WinPdf.Core.Rendering;
 
 /// <summary>
@@ -124,6 +126,184 @@ public static class DisplayScaleMath
         var clampedX = Math.Clamp(desiredX, workAreaX, maxX);
         var clampedY = Math.Clamp(desiredY, workAreaY, maxY);
         return (clampedX, clampedY);
+    }
+
+    /// <summary>
+    /// Validates and clamps a previously saved normal/restored window rectangle to the target display's
+    /// work area. Preserves pixel-perfect snapped windows (accounting for Windows 10/11 DWM invisible
+    /// resize borders on left, right, and bottom edges) while safely rescuing windows from disconnected
+    /// monitors, resolution shrinks, or corrupt settings.
+    /// </summary>
+    public static (int X, int Y, int WidthPx, int HeightPx) ComputeRestoredWindowBounds(
+        int savedX,
+        int savedY,
+        int savedWidthPx,
+        int savedHeightPx,
+        double minWidthDip,
+        double minHeightDip,
+        int workAreaX,
+        int workAreaY,
+        int workAreaWidthPx,
+        int workAreaHeightPx,
+        double scaleFactor)
+    {
+        var scale = NormalizeScale(scaleFactor);
+        var (minW, minH) = ComputeMinimumWindowSizePx(
+            minWidthDip,
+            minHeightDip,
+            workAreaWidthPx,
+            workAreaHeightPx,
+            scale);
+
+        // Allow up to ~10 DIPs for Windows 10/11 invisible DWM resize frames (left/right/bottom)
+        // so windows snapped flush to a monitor edge reopen without a visible gap.
+        var dwmBorderPx = DipToPhysicalPixels(10.0, scale);
+
+        var widthPx = Math.Max(minW, savedWidthPx);
+        var heightPx = Math.Max(minH, savedHeightPx);
+
+        if (workAreaWidthPx > 0)
+        {
+            if (widthPx > workAreaWidthPx + (dwmBorderPx * 2))
+                widthPx = Math.Max(minW, workAreaWidthPx);
+        }
+
+        if (workAreaHeightPx > 0)
+        {
+            if (heightPx > workAreaHeightPx + dwmBorderPx)
+                heightPx = Math.Max(minH, workAreaHeightPx);
+        }
+
+        if (workAreaWidthPx <= 0 || workAreaHeightPx <= 0)
+            return (savedX, savedY, widthPx, heightPx);
+
+        var minAllowedX = workAreaX - dwmBorderPx;
+        var maxAllowedX = workAreaX + workAreaWidthPx + dwmBorderPx - widthPx;
+        var strictMaxX = workAreaX + Math.Max(0, workAreaWidthPx - widthPx);
+
+        int x;
+        if (maxAllowedX >= minAllowedX && savedX >= minAllowedX && savedX <= maxAllowedX)
+        {
+            x = savedX;
+        }
+        else
+        {
+            x = Math.Clamp(savedX, workAreaX, strictMaxX);
+        }
+
+        // Top edge never has an invisible DWM border; keep title bar strictly inside work area.
+        var minAllowedY = workAreaY;
+        var maxAllowedY = workAreaY + workAreaHeightPx + dwmBorderPx - heightPx;
+        var strictMaxY = workAreaY + Math.Max(0, workAreaHeightPx - heightPx);
+
+        int y;
+        if (maxAllowedY >= minAllowedY && savedY >= minAllowedY && savedY <= maxAllowedY)
+        {
+            y = savedY;
+        }
+        else
+        {
+            y = Math.Clamp(savedY, workAreaY, strictMaxY);
+        }
+
+        return (x, y, widthPx, heightPx);
+    }
+
+    /// <summary>
+    /// Ensures a tracked restored window rectangle belongs to the monitor where a maximized window
+    /// currently lives (for example after the user moves a maximized window across monitors with
+    /// Win+Shift+Arrow without restoring it). If the restored bounds already center inside the
+    /// current work area they are kept unchanged; otherwise the restored size is re-centered inside
+    /// the current work area so the next launch maximizes on the same monitor.
+    /// </summary>
+    public static (int X, int Y, int WidthPx, int HeightPx) AlignRestoredBoundsToWorkArea(
+        int restoredX,
+        int restoredY,
+        int restoredWidthPx,
+        int restoredHeightPx,
+        double minWidthDip,
+        double minHeightDip,
+        int workAreaX,
+        int workAreaY,
+        int workAreaWidthPx,
+        int workAreaHeightPx,
+        double scaleFactor)
+    {
+        if (workAreaWidthPx <= 0 || workAreaHeightPx <= 0)
+            return (restoredX, restoredY, restoredWidthPx, restoredHeightPx);
+
+        var centerX = restoredX + (restoredWidthPx / 2);
+        var centerY = restoredY + (restoredHeightPx / 2);
+        var insideCurrentWorkArea =
+            centerX >= workAreaX && centerX < workAreaX + workAreaWidthPx &&
+            centerY >= workAreaY && centerY < workAreaY + workAreaHeightPx;
+
+        if (insideCurrentWorkArea)
+            return (restoredX, restoredY, restoredWidthPx, restoredHeightPx);
+
+        var (_, _, clampedW, clampedH) = ComputeRestoredWindowBounds(
+            workAreaX,
+            workAreaY,
+            restoredWidthPx,
+            restoredHeightPx,
+            minWidthDip,
+            minHeightDip,
+            workAreaX,
+            workAreaY,
+            workAreaWidthPx,
+            workAreaHeightPx,
+            scaleFactor);
+
+        var centeredX = workAreaX + Math.Max(0, (workAreaWidthPx - clampedW) / 2);
+        var centeredY = workAreaY + Math.Max(0, (workAreaHeightPx - clampedH) / 2);
+        return (centeredX, centeredY, clampedW, clampedH);
+    }
+
+    /// <summary>
+    /// Computes the initial zoom factor and optional pre-shrink baseline zoom when a PDF document
+    /// first lays out inside a viewport. For fixed zoom preferences (ActualSize / Zoom125), if the
+    /// page or spread would overflow a small viewport width, it automatically scales down to fit
+    /// while recording the preferred baseline so widening or maximizing the window expands smoothly back.
+    /// </summary>
+    public static (float TargetZoom, float? PreferredZoomBeforeShrink) ComputeInitialPdfZoom(
+        double viewportWidth,
+        double viewportHeight,
+        double pageTotalWidth,
+        double pageLogicalHeight,
+        DefaultZoomPreference preference,
+        float minZoom = 0.25f,
+        float maxZoom = 5.0f)
+    {
+        var safePageW = Math.Max(100.0, pageTotalWidth);
+        var safePageH = Math.Max(100.0, pageLogicalHeight);
+
+        switch (preference)
+        {
+            case DefaultZoomPreference.FitWidth:
+            {
+                var fitW = (float)Math.Clamp(Math.Max(80.0, viewportWidth - 56.0) / safePageW, minZoom, maxZoom);
+                return (fitW, null);
+            }
+            case DefaultZoomPreference.FitPage:
+            {
+                var zx = Math.Max(80.0, viewportWidth - 56.0) / safePageW;
+                var zy = Math.Max(80.0, viewportHeight - 40.0) / safePageH;
+                var fitP = (float)Math.Clamp(Math.Min(zx, zy), minZoom, maxZoom);
+                return (fitP, null);
+            }
+            default:
+            {
+                var preferred = preference == DefaultZoomPreference.Zoom125 ? 1.25f : 1.0f;
+                var availableW = Math.Max(80.0, viewportWidth - 48.0);
+                if (safePageW * preferred > availableW + 4.0)
+                {
+                    var fitZoom = (float)Math.Clamp(availableW / safePageW, minZoom, maxZoom);
+                    return (fitZoom, preferred);
+                }
+
+                return (preferred, null);
+            }
+        }
     }
 
     public const double OrganizeMinCardWidth = 120.0;

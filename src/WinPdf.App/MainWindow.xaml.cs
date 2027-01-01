@@ -55,14 +55,24 @@ public sealed partial class MainWindow : Window
 
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool IsZoomed(IntPtr hWnd);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool GetCursorPos(out POINT lpPoint);
 
     private readonly HomeTabViewModel _homeVm;
     private readonly HomeTabView _homeView;
     private readonly SettingsTabView _settingsView;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _fsHideTimer;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _savePlacementTimer;
     private readonly HashSet<DocumentTabViewModel> _savingDocuments = [];
     private readonly SemaphoreSlim _dialogSemaphore = new(1, 1);
+
+    private RectInt32? _lastRestoredBounds;
+    private bool _lastNonMinimizedMaximized;
+    private bool _isWindowPlacementInitialized;
+    private bool _pendingInitialMaximize;
 
     private bool _isHomeSelected = true;
     private bool _isSettingsOpen;
@@ -94,7 +104,7 @@ public sealed partial class MainWindow : Window
 
     public bool IsFullScreen => AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen;
 
-    public MainWindow(TabViewItem? initialTransferredTab = null)
+    public MainWindow(TabViewItem? initialTransferredTab = null, bool restoreMaximizedState = true)
     {
         InitializeComponent();
         App.RegisterWindow(this);
@@ -127,8 +137,16 @@ public sealed partial class MainWindow : Window
         PowerEfficiencyService.ModeChanged += OnPowerModeChanged;
         PowerEfficiencyService.MonitorTick += OnPowerMonitorTick;
 
+        _savePlacementTimer = DispatcherQueue.CreateTimer();
+        _savePlacementTimer.Interval = TimeSpan.FromMilliseconds(500);
+        _savePlacementTimer.IsRepeating = false;
+        _savePlacementTimer.Tick += (_, _) => SaveWindowPlacement();
+
         _lastDpiScale = DisplayScaleHelper.GetScaleForWindow(this);
-        ApplyInitialWindowSize(centerOnDisplay: initialTransferredTab is null);
+        ApplyInitialWindowPlacement(
+            restoreSavedPlacement: initialTransferredTab is null,
+            restoreMaximizedState: restoreMaximizedState,
+            centerOnDisplay: initialTransferredTab is null);
         UpdateMinimumWindowSize();
         AppWindow.Changed += AppWindow_Changed;
         AppWindow.Closing += AppWindow_Closing;
@@ -174,6 +192,12 @@ public sealed partial class MainWindow : Window
         }
 
         RootLayout.Loaded += RootLayout_Loaded;
+
+        _isWindowPlacementInitialized = true;
+        if (_pendingInitialMaximize && AppWindow.Presenter is OverlappedPresenter initialOverlapped)
+        {
+            initialOverlapped.Maximize();
+        }
     }
 
     private void RootLayout_Loaded(object sender, RoutedEventArgs e)
@@ -211,8 +235,55 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void ApplyInitialWindowSize(bool centerOnDisplay)
+    private void ApplyInitialWindowPlacement(bool restoreSavedPlacement, bool restoreMaximizedState, bool centerOnDisplay)
     {
+        var settings = AppSettingsStore.Current;
+        var hasSavedBounds = restoreSavedPlacement &&
+            settings.WindowX.HasValue &&
+            settings.WindowY.HasValue &&
+            settings.WindowWidth is int savedW && savedW > 0 &&
+            settings.WindowHeight is int savedH && savedH > 0;
+
+        if (hasSavedBounds)
+        {
+            var savedRect = new RectInt32(
+                settings.WindowX!.Value,
+                settings.WindowY!.Value,
+                settings.WindowWidth!.Value,
+                settings.WindowHeight!.Value);
+
+            var targetWorkArea = DisplayScaleHelper.GetWorkAreaForRect(savedRect);
+            if (targetWorkArea.Width <= 0 || targetWorkArea.Height <= 0)
+                targetWorkArea = DisplayScaleHelper.GetWorkAreaForWindow(this);
+
+            var targetScale = targetWorkArea.Width > 0 && targetWorkArea.Height > 0
+                ? DisplayScaleHelper.GetScaleForScreenPoint(
+                    targetWorkArea.X + (targetWorkArea.Width / 2),
+                    targetWorkArea.Y + (targetWorkArea.Height / 2))
+                : DisplayScaleHelper.GetScaleForWindow(this);
+
+            var (rx, ry, rw, rh) = DisplayScaleMath.ComputeRestoredWindowBounds(
+                savedRect.X,
+                savedRect.Y,
+                savedRect.Width,
+                savedRect.Height,
+                DefaultMinWindowWidthDip,
+                DefaultMinWindowHeightDip,
+                targetWorkArea.X,
+                targetWorkArea.Y,
+                targetWorkArea.Width,
+                targetWorkArea.Height,
+                targetScale);
+
+            var restoredRect = new RectInt32(rx, ry, rw, rh);
+            AppWindow.MoveAndResize(restoredRect);
+            _lastRestoredBounds = restoredRect;
+            _lastNonMinimizedMaximized = restoreMaximizedState && settings.WindowMaximized;
+            _pendingInitialMaximize = _lastNonMinimizedMaximized;
+            _lastDpiScale = DisplayScaleHelper.GetScaleForWindow(this);
+            return;
+        }
+
         var scale = DisplayScaleHelper.GetScaleForWindow(this);
         var workArea = DisplayScaleHelper.GetWorkAreaForWindow(this);
         var (x, y, widthPx, heightPx) = DisplayScaleMath.ComputeInitialWindowBounds(
@@ -230,6 +301,110 @@ public sealed partial class MainWindow : Window
             AppWindow.MoveAndResize(new RectInt32(x, y, widthPx, heightPx));
         else
             AppWindow.Resize(new SizeInt32(widthPx, heightPx));
+
+        var pos = AppWindow.Position;
+        var sz = AppWindow.Size;
+        if (sz.Width > 0 && sz.Height > 0)
+            _lastRestoredBounds = new RectInt32(pos.X, pos.Y, sz.Width, sz.Height);
+
+        _lastNonMinimizedMaximized = restoreSavedPlacement && restoreMaximizedState && settings.WindowMaximized;
+        _pendingInitialMaximize = _lastNonMinimizedMaximized;
+    }
+
+    private void CaptureCurrentWindowPlacement()
+    {
+        if (!_isWindowPlacementInitialized || IsFullScreen || _isSlideshowActive)
+            return;
+
+        try
+        {
+            if (AppWindow.Presenter is not OverlappedPresenter op)
+                return;
+
+            var hWnd = WindowNative.GetWindowHandle(this);
+            if (op.State == OverlappedPresenterState.Minimized || (hWnd != IntPtr.Zero && IsIconic(hWnd)))
+                return;
+
+            if (op.State == OverlappedPresenterState.Maximized || (hWnd != IntPtr.Zero && IsZoomed(hWnd)))
+            {
+                _lastNonMinimizedMaximized = true;
+
+                if (_lastRestoredBounds is RectInt32 prev)
+                {
+                    var workArea = DisplayScaleHelper.GetWorkAreaForWindow(this);
+                    if (workArea.Width > 0 && workArea.Height > 0)
+                    {
+                        var scale = DisplayScaleHelper.GetScaleForWindow(this);
+                        var (ax, ay, aw, ah) = DisplayScaleMath.AlignRestoredBoundsToWorkArea(
+                            prev.X,
+                            prev.Y,
+                            prev.Width,
+                            prev.Height,
+                            DefaultMinWindowWidthDip,
+                            DefaultMinWindowHeightDip,
+                            workArea.X,
+                            workArea.Y,
+                            workArea.Width,
+                            workArea.Height,
+                            scale);
+                        _lastRestoredBounds = new RectInt32(ax, ay, aw, ah);
+                    }
+                }
+
+                return;
+            }
+
+            if (op.State == OverlappedPresenterState.Restored)
+            {
+                var pos = AppWindow.Position;
+                var sz = AppWindow.Size;
+                if (sz.Width > 0 && sz.Height > 0 && pos.X > -30000 && pos.Y > -30000)
+                {
+                    _lastRestoredBounds = new RectInt32(pos.X, pos.Y, sz.Width, sz.Height);
+                    _lastNonMinimizedMaximized = false;
+                }
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private void ScheduleSaveWindowPlacement()
+    {
+        if (!_isWindowPlacementInitialized)
+            return;
+
+        _savePlacementTimer.Stop();
+        _savePlacementTimer.Start();
+    }
+
+    private void SaveWindowPlacement()
+    {
+        if (!_isWindowPlacementInitialized)
+            return;
+
+        CaptureCurrentWindowPlacement();
+
+        if (_lastRestoredBounds is not RectInt32 bounds || bounds.Width <= 0 || bounds.Height <= 0)
+            return;
+
+        var s = AppSettingsStore.Current;
+        if (s.WindowX == bounds.X &&
+            s.WindowY == bounds.Y &&
+            s.WindowWidth == bounds.Width &&
+            s.WindowHeight == bounds.Height &&
+            s.WindowMaximized == _lastNonMinimizedMaximized)
+        {
+            return;
+        }
+
+        s.WindowX = bounds.X;
+        s.WindowY = bounds.Y;
+        s.WindowWidth = bounds.Width;
+        s.WindowHeight = bounds.Height;
+        s.WindowMaximized = _lastNonMinimizedMaximized;
+        AppSettingsStore.Save();
     }
 
     private void XamlRoot_Changed(XamlRoot sender, XamlRootChangedEventArgs args)
@@ -370,6 +545,8 @@ public sealed partial class MainWindow : Window
     {
         if (args.DidPresenterChange || args.DidPositionChange || args.DidSizeChange)
         {
+            CaptureCurrentWindowPlacement();
+            ScheduleSaveWindowPlacement();
             NotifyGlobalWindowActivity();
             var currentScale = DisplayScaleHelper.GetScaleForWindow(this);
             if (args.DidPresenterChange || Math.Abs(currentScale - _lastDpiScale) > 0.005)
@@ -862,7 +1039,11 @@ public sealed partial class MainWindow : Window
 
     private async void AppWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args)
     {
-        if (_allowClose) return;
+        if (_allowClose)
+        {
+            SaveWindowPlacement();
+            return;
+        }
 
         var allTabs = MainTabView.TabItems.OfType<TabViewItem>().ToList();
         var unsavedTabs = allTabs
@@ -871,6 +1052,7 @@ public sealed partial class MainWindow : Window
 
         if (unsavedTabs.Count == 0)
         {
+            SaveWindowPlacement();
             foreach (var tab in allTabs)
             {
                 if (tab.Tag is DocumentTabViewModel vm)
@@ -900,6 +1082,7 @@ public sealed partial class MainWindow : Window
                     vm.DiscardRecoveryOnDispose = true;
             }
 
+            SaveWindowPlacement();
             _allowClose = true;
             Close();
         }
@@ -911,6 +1094,9 @@ public sealed partial class MainWindow : Window
 
     private void MainWindow_Closed(object sender, WindowEventArgs args)
     {
+        _savePlacementTimer.Stop();
+        SaveWindowPlacement();
+
         SystemEffectsService.PreferencesChanged -= OnSystemPreferencesChanged;
         App.AvailableUpdateChanged -= OnAppAvailableUpdateChanged;
         Activated -= MainWindow_Activated;
@@ -1029,7 +1215,10 @@ public sealed partial class MainWindow : Window
             },
             openInNewWindow: () =>
             {
-                var newWin = new MainWindow();
+                SaveWindowPlacement();
+                var isCurrentMaximized = AppWindow.Presenter is OverlappedPresenter op &&
+                    op.State == OverlappedPresenterState.Maximized;
+                var newWin = new MainWindow(restoreMaximizedState: isCurrentMaximized);
                 MainTabView.TabItems.Remove(tab);
                 newWin.AttachTransferredTab(tab);
                 newWin.Activate();
@@ -1186,7 +1375,10 @@ public sealed partial class MainWindow : Window
         UpdateNotificationVisibilityForOverlayState();
 
         if (!IsFullScreen)
+        {
+            CaptureCurrentWindowPlacement();
             AppWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
+        }
 
         SlideshowOverlay.Visibility = Visibility.Visible;
         SlideshowOverlay.Start(docVm);
@@ -1219,6 +1411,8 @@ public sealed partial class MainWindow : Window
         }
 
         var enter = !IsFullScreen;
+        if (enter)
+            CaptureCurrentWindowPlacement();
         AppWindow.SetPresenter(enter ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Default);
         ApplyFullScreenState();
     }
@@ -2210,22 +2404,35 @@ public sealed partial class MainWindow : Window
 
     private void NewWindowMenu_Click(object sender, RoutedEventArgs e)
     {
-        var w = new MainWindow();
+        SaveWindowPlacement();
+        var isCurrentMaximized = AppWindow.Presenter is OverlappedPresenter op &&
+            op.State == OverlappedPresenterState.Maximized;
+
+        if (isCurrentMaximized)
+        {
+            var maxWin = new MainWindow(restoreMaximizedState: true);
+            maxWin.Activate();
+            return;
+        }
+
+        var w = new MainWindow(restoreMaximizedState: false);
         var scale = DisplayScaleHelper.GetScaleForWindow(this);
         var workArea = DisplayScaleHelper.GetWorkAreaForWindow(this);
         var offset = DisplayScaleMath.DipToPhysicalPixels(28.0, scale);
         var curPos = AppWindow.Position;
-        var newSz = w.AppWindow.Size;
+        var curSz = AppWindow.Size;
+        var targetW = curSz.Width > 0 ? curSz.Width : w.AppWindow.Size.Width;
+        var targetH = curSz.Height > 0 ? curSz.Height : w.AppWindow.Size.Height;
         var (nx, ny) = DisplayScaleMath.ClampWindowPositionToWorkArea(
             curPos.X + offset,
             curPos.Y + offset,
-            newSz.Width,
-            newSz.Height,
+            targetW,
+            targetH,
             workArea.X,
             workArea.Y,
             workArea.Width,
             workArea.Height);
-        w.AppWindow.Move(new PointInt32(nx, ny));
+        w.AppWindow.MoveAndResize(new RectInt32(nx, ny, targetW, targetH));
         w.Activate();
     }
 

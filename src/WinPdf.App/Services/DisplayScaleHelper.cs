@@ -129,4 +129,24 @@ internal static partial class DisplayScaleHelper
 
         return default;
     }
+
+    /// <summary>
+    /// Returns the physical-pixel work area (excluding taskbar) of the active display nearest to a
+    /// saved screen rectangle. Safely falls back to the nearest connected monitor when a previously
+    /// used display has been disconnected.
+    /// </summary>
+    public static RectInt32 GetWorkAreaForRect(RectInt32 rect)
+    {
+        try
+        {
+            var displayArea = DisplayArea.GetFromRect(rect, DisplayAreaFallback.Nearest);
+            if (displayArea is not null)
+                return displayArea.WorkArea;
+        }
+        catch
+        {
+        }
+
+        return default;
+    }
 }

@@ -100,6 +100,13 @@ public sealed class AppSettings
     public int UpdateCheckIntervalDays { get; set; } = 7;
     public DateTimeOffset? LastUpdateCheckUtc { get; set; }
     public string? SkippedUpdateVersion { get; set; }
+
+    // Window placement (physical screen pixels of the normal/restored window + maximized state)
+    public int? WindowX { get; set; }
+    public int? WindowY { get; set; }
+    public int? WindowWidth { get; set; }
+    public int? WindowHeight { get; set; }
+    public bool WindowMaximized { get; set; } = false;
 }
 
 [JsonSerializable(typeof(AppSettings))]
@@ -118,42 +125,49 @@ public static class AppSettingsStore
 
     public static AppSettings Load()
     {
+        var loaded = LoadFrom(StorePath);
+        _cached = loaded;
+        return loaded;
+    }
+
+    public static AppSettings LoadFrom(string path)
+    {
         try
         {
-            if (File.Exists(StorePath))
+            if (File.Exists(path))
             {
-                var json = File.ReadAllText(StorePath);
+                var json = File.ReadAllText(path);
                 var parsed = JsonSerializer.Deserialize(json, AppSettingsJsonContext.Default.AppSettings);
                 if (parsed is not null)
-                {
-                    _cached = parsed;
                     return parsed;
-                }
             }
         }
         catch
         {
         }
 
-        _cached = new AppSettings();
-        return _cached;
+        return new AppSettings();
     }
 
     public static void Save(AppSettings? settings = null)
     {
         var target = settings ?? Current;
         _cached = target;
+        SaveTo(target, StorePath);
+        SettingsChanged?.Invoke();
+    }
+
+    public static void SaveTo(AppSettings settings, string path)
+    {
         try
         {
-            var dir = Path.GetDirectoryName(StorePath);
+            var dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            var json = JsonSerializer.Serialize(target, AppSettingsJsonContext.Default.AppSettings);
-            File.WriteAllText(StorePath, json);
+            var json = JsonSerializer.Serialize(settings, AppSettingsJsonContext.Default.AppSettings);
+            File.WriteAllText(path, json);
         }
         catch
         {
         }
-
-        SettingsChanged?.Invoke();
     }
 }

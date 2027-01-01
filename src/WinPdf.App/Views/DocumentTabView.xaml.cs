@@ -33,7 +33,6 @@ public sealed partial class DocumentTabView : UserControl
     private double _leftPaneWidth = Math.Clamp(AppSettingsStore.Current.NavigationPaneWidth, 180.0, 520.0);
     private PdfPrintService? _printService;
     private bool _isFullScreenChrome;
-    private bool _appliedInitialZoom;
     private bool _isSmallToolbar;
     private XamlRoot? _subscribedXamlRoot;
     private double _lastRasterizationScale;
@@ -281,14 +280,7 @@ public sealed partial class DocumentTabView : UserControl
         if (_vm is not null)
         {
             Viewport.ResumeIfNeeded();
-            if (!_appliedInitialZoom)
-            {
-                _appliedInitialZoom = true;
-                var pref = AppSettingsStore.Current.DefaultZoom;
-                if (pref == DefaultZoomPreference.FitWidth) Viewport.FitWidth();
-                else if (pref == DefaultZoomPreference.FitPage) Viewport.FitPage();
-                else if (pref == DefaultZoomPreference.Zoom125) Viewport.SetZoom(1.25f);
-            }
+            Viewport.TryApplyPendingInitialZoom();
         }
     }
 
@@ -414,6 +406,7 @@ public sealed partial class DocumentTabView : UserControl
         WireOrganizeEvents();
         OrganizePagesGrid.Attach(_vm);
         Viewport.Attach(_vm);
+        Viewport.SetInitialZoomPreference(AppSettingsStore.Current.DefaultZoom);
         _vm.Sleeping -= OnViewModelSleeping;
         _vm.Sleeping += OnViewModelSleeping;
         _vm.WokeUp -= OnViewModelWokeUp;
@@ -910,7 +903,11 @@ public sealed partial class DocumentTabView : UserControl
         LeftPaneToggle.IsChecked = _vm.IsLeftPaneOpen;
         if (_vm.IsLeftPaneOpen)
         {
-            LeftPaneColumn.Width = new GridLength(_leftPaneWidth);
+            var hostW = TopToolbarBorder.ActualWidth > 200 ? TopToolbarBorder.ActualWidth : ActualWidth;
+            var effectiveLeftW = (hostW > 200 && hostW < 700)
+                ? Math.Min(_leftPaneWidth, Math.Max(160.0, Math.Round(hostW * 0.34)))
+                : _leftPaneWidth;
+            LeftPaneColumn.Width = new GridLength(effectiveLeftW);
             LeftPaneBorder.Visibility = Visibility.Visible;
             LeftPaneSplitter.Visibility = Visibility.Visible;
             LeftPaneBorder.Opacity = 1.0;
