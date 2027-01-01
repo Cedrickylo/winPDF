@@ -1,5 +1,25 @@
 definitions:
   steps:
+    - step: &sync-main
+        name: Sync GitHub Main
+        image: alpine/git:latest
+        clone:
+          enabled: false
+        script:
+          - git clone --bare git@ssh.bitbucket.org:cedrickylo/winpdf.git
+          - cd winpdf.git
+          - git push --force git@github.com:Cedrickylo/winPDF.git refs/heads/main:refs/heads/main
+
+    - step: &sync-tag
+        name: Sync GitHub Tag
+        image: alpine/git:latest
+        clone:
+          enabled: false
+        script:
+          - git clone --bare git@ssh.bitbucket.org:cedrickylo/winpdf.git
+          - cd winpdf.git
+          - git push git@github.com:Cedrickylo/winPDF.git "refs/tags/$BITBUCKET_TAG"
+
     - step: &sync-github
         name: Sync GitHub Mirror
         image: alpine/git:latest
@@ -14,10 +34,10 @@ definitions:
 pipelines:
   branches:
     main:
-      - step: *sync-github
+      - step: *sync-main
   tags:
     '*':
-      - step: *sync-github
+      - step: *sync-tag
   custom:
     sync-github:
       - step: *sync-github
