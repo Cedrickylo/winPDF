@@ -75,7 +75,7 @@
             PointerCanceled="OverlayVerticalBarHost_PointerReleased"
             PointerCaptureLost="OverlayVerticalBarHost_PointerReleased">
             <Grid.OpacityTransition>
-                <ScalarTransition Duration="0:0:0.18" />
+                <ScalarTransition x:Name="OverlayVerticalBarOpacityTrans" Duration="0:0:0.18" />
             </Grid.OpacityTransition>
             <Border
                 x:Name="OverlayVerticalThumb"
@@ -90,7 +90,7 @@
                 BorderBrush="#55FFFFFF"
                 IsHitTestVisible="False">
                 <Border.BackgroundTransition>
-                    <BrushTransition Duration="0:0:0.12" />
+                    <BrushTransition x:Name="OverlayVerticalThumbBgTrans" Duration="0:0:0.12" />
                 </Border.BackgroundTransition>
             </Border>
         </Grid>
@@ -113,7 +113,7 @@
             PointerCanceled="OverlayHorizontalBarHost_PointerReleased"
             PointerCaptureLost="OverlayHorizontalBarHost_PointerReleased">
             <Grid.OpacityTransition>
-                <ScalarTransition Duration="0:0:0.18" />
+                <ScalarTransition x:Name="OverlayHorizontalBarOpacityTrans" Duration="0:0:0.18" />
             </Grid.OpacityTransition>
             <Border
                 x:Name="OverlayHorizontalThumb"
@@ -128,7 +128,7 @@
                 BorderBrush="#55FFFFFF"
                 IsHitTestVisible="False">
                 <Border.BackgroundTransition>
-                    <BrushTransition Duration="0:0:0.12" />
+                    <BrushTransition x:Name="OverlayHorizontalThumbBgTrans" Duration="0:0:0.12" />
                 </Border.BackgroundTransition>
             </Border>
         </Grid>

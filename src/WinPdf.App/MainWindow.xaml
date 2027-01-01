@@ -409,27 +409,14 @@
             </TabView.TabStripFooter>
         </TabView>
 
-        <!-- Home View Host (Subtly deeper translucent layer over Mica so tab strip & Home surface separate cleanly) -->
+        <!-- Persistent surface below the 40px tab strip for Home & Settings (zero backdrop flash on switch) -->
         <Grid
-            x:Name="HomeViewHost"
+            x:Name="OverlayPageSurface"
             Margin="0,40,0,0"
             Background="{ThemeResource LayerOnMicaBaseAltFillColorDefaultBrush}"
             Visibility="Visible">
-            <Grid.OpacityTransition>
-                <ScalarTransition x:Name="HomeOpacityTrans" Duration="0:0:0.16" />
-            </Grid.OpacityTransition>
-        </Grid>
-
-        <!-- Inline Settings View Host -->
-        <Grid
-            x:Name="SettingsViewHost"
-            Margin="0,40,0,0"
-            Background="{ThemeResource LayerOnMicaBaseAltFillColorDefaultBrush}"
-            Visibility="Collapsed"
-            Opacity="0">
-            <Grid.OpacityTransition>
-                <ScalarTransition x:Name="SettingsOpacityTrans" Duration="0:0:0.16" />
-            </Grid.OpacityTransition>
+            <Grid x:Name="HomeViewHost" Visibility="Visible" />
+            <Grid x:Name="SettingsViewHost" Visibility="Collapsed" />
         </Grid>
 
         <!-- Fullscreen Top-Edge Invisible Hover Sensor -->

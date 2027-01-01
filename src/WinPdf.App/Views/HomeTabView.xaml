@@ -509,6 +509,9 @@
                                     SelectionMode="None"
                                     IsItemClickEnabled="True"
                                     ItemClick="RecentListView_ItemClick">
+                                    <ListView.ItemContainerTransitions>
+                                        <TransitionCollection />
+                                    </ListView.ItemContainerTransitions>
                                     <ListView.ItemTemplate>
                                         <DataTemplate x:DataType="services:RecentFileEntry">
                                             <Grid Padding="8,10" ColumnSpacing="12" Background="Transparent" Tag="{x:Bind FilePath}" RightTapped="RecentItem_RightTapped">
@@ -579,12 +582,41 @@
                                     IsItemClickEnabled="True"
                                     Padding="6"
                                     ItemClick="RecentListView_ItemClick">
+                                    <GridView.Resources>
+                                        <ResourceDictionary>
+                                            <CornerRadius x:Key="GridViewItemCornerRadius">8</CornerRadius>
+                                            <ResourceDictionary.ThemeDictionaries>
+                                                <ResourceDictionary x:Key="Default">
+                                                    <CornerRadius x:Key="GridViewItemCornerRadius">8</CornerRadius>
+                                                </ResourceDictionary>
+                                                <ResourceDictionary x:Key="Light">
+                                                    <CornerRadius x:Key="GridViewItemCornerRadius">8</CornerRadius>
+                                                </ResourceDictionary>
+                                                <ResourceDictionary x:Key="HighContrast">
+                                                    <CornerRadius x:Key="GridViewItemCornerRadius">8</CornerRadius>
+                                                </ResourceDictionary>
+                                            </ResourceDictionary.ThemeDictionaries>
+                                        </ResourceDictionary>
+                                    </GridView.Resources>
+                                    <GridView.ItemContainerTransitions>
+                                        <TransitionCollection />
+                                    </GridView.ItemContainerTransitions>
+                                    <GridView.ItemContainerStyle>
+                                        <Style TargetType="GridViewItem" BasedOn="{StaticResource DefaultGridViewItemStyle}">
+                                            <Setter Property="Margin" Value="4" />
+                                            <Setter Property="Padding" Value="0" />
+                                            <Setter Property="MinWidth" Value="0" />
+                                            <Setter Property="MinHeight" Value="0" />
+                                            <Setter Property="CornerRadius" Value="8" />
+                                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                            <Setter Property="VerticalContentAlignment" Value="Stretch" />
+                                        </Style>
+                                    </GridView.ItemContainerStyle>
                                     <GridView.ItemTemplate>
                                         <DataTemplate x:DataType="services:RecentFileEntry">
                                             <Border
                                                 Width="176"
                                                 Height="132"
-                                                Margin="4"
                                                 Padding="12"
                                                 CornerRadius="8"
                                                 Background="{ThemeResource LayerFillColorDefaultBrush}"

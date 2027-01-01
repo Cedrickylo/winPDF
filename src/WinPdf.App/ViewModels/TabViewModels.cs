@@ -49,21 +49,77 @@ public sealed partial class HomeTabViewModel : TabItemViewModelBase
 
     public void RefreshRecent()
     {
-        RecentFiles.Clear();
-        foreach (var entry in RecentFilesStore.Load())
+        var loaded = RecentFilesStore.Load();
+        if (RecentFiles.Count == loaded.Count)
         {
-            RecentFiles.Add(entry);
+            var identical = true;
+            for (var i = 0; i < loaded.Count; i++)
+            {
+                if (!RecentFiles[i].Equals(loaded[i]))
+                {
+                    identical = false;
+                    break;
+                }
+            }
+            if (identical) return;
+        }
+
+        var common = Math.Min(RecentFiles.Count, loaded.Count);
+        for (var i = 0; i < common; i++)
+        {
+            if (!RecentFiles[i].Equals(loaded[i]))
+                RecentFiles[i] = loaded[i];
+        }
+        for (var i = common; i < loaded.Count; i++)
+        {
+            RecentFiles.Add(loaded[i]);
+        }
+        for (var i = RecentFiles.Count - 1; i >= loaded.Count; i--)
+        {
+            RecentFiles.RemoveAt(i);
         }
     }
 
     public void RefreshRecoveryEntries(IEnumerable<string>? excludeRecoveryIds = null)
     {
-        RecoverableEntries.Clear();
-        foreach (var entry in RecoveryStore.LoadRecoverableEntries(excludeRecoveryIds))
+        var loaded = RecoveryStore.LoadRecoverableEntries(excludeRecoveryIds);
+        if (RecoverableEntries.Count == loaded.Count)
         {
-            RecoverableEntries.Add(entry);
+            var identical = true;
+            for (var i = 0; i < loaded.Count; i++)
+            {
+                if (!RecoveryEntryMatches(RecoverableEntries[i], loaded[i]))
+                {
+                    identical = false;
+                    break;
+                }
+            }
+            if (identical) return;
+        }
+
+        var common = Math.Min(RecoverableEntries.Count, loaded.Count);
+        for (var i = 0; i < common; i++)
+        {
+            if (!RecoveryEntryMatches(RecoverableEntries[i], loaded[i]))
+                RecoverableEntries[i] = loaded[i];
+        }
+        for (var i = common; i < loaded.Count; i++)
+        {
+            RecoverableEntries.Add(loaded[i]);
+        }
+        for (var i = RecoverableEntries.Count - 1; i >= loaded.Count; i--)
+        {
+            RecoverableEntries.RemoveAt(i);
         }
     }
+
+    private static bool RecoveryEntryMatches(RecoveryEntry a, RecoveryEntry b) =>
+        string.Equals(a.RecoveryId, b.RecoveryId, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(a.DisplayTitle, b.DisplayTitle, StringComparison.Ordinal) &&
+        a.IsUnsavedDraft == b.IsUnsavedDraft &&
+        a.Manifest.PageCount == b.Manifest.PageCount &&
+        a.Manifest.LastUpdatedUtc == b.Manifest.LastUpdatedUtc &&
+        string.Equals(a.BasePdfPath, b.BasePdfPath, StringComparison.OrdinalIgnoreCase);
 
     public void RemoveRecent(string filePath)
     {

@@ -1,11 +1,13 @@
 using System.ComponentModel;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using Microsoft.UI.Composition;
 using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
@@ -76,6 +78,7 @@ public sealed partial class MainWindow : Window
 
     private bool _isHomeSelected = true;
     private bool _isSettingsOpen;
+    private int _pageTransitionVersion;
     private bool _suppressTabSelectionChanged;
     private TabViewItem? _lastSelectedDocTab;
     private bool _isCompactWindow;
@@ -188,7 +191,7 @@ public sealed partial class MainWindow : Window
         }
         else
         {
-            SelectHomeTab();
+            SelectHomeTab(animate: false);
         }
 
         RootLayout.Loaded += RootLayout_Loaded;
@@ -1007,9 +1010,6 @@ public sealed partial class MainWindow : Window
         ApplyUpdateFlyoutBackdrop();
         SystemEffectsService.ApplyToFloatingSurface(FullScreenCaptionOverlay);
 
-        var durFast = SystemEffectsService.TransitionDuration(160);
-        HomeOpacityTrans.Duration = durFast;
-        SettingsOpacityTrans.Duration = durFast;
         FsOverlayOpacityTrans.Duration = SystemEffectsService.TransitionDuration(180);
         FsOverlaySlideTrans.Duration = SystemEffectsService.TransitionDuration(200);
         SlideshowOverlay.RefreshAnimationSettings();
@@ -1094,6 +1094,7 @@ public sealed partial class MainWindow : Window
 
     private void MainWindow_Closed(object sender, WindowEventArgs args)
     {
+        _pageTransitionVersion++;
         _savePlacementTimer.Stop();
         SaveWindowPlacement();
 
@@ -1133,8 +1134,14 @@ public sealed partial class MainWindow : Window
     }
 
     // Permanent Far-Left Home Tab + Inline Settings Overlay (no redundant Settings tab!)
-    private void SelectHomeTab()
+    private void SelectHomeTab() => SelectHomeTab(animate: true);
+
+    private void SelectHomeTab(bool animate)
     {
+        var alreadyShowingHome = _isHomeSelected && !_isSettingsOpen &&
+            OverlayPageSurface.Visibility == Visibility.Visible &&
+            HomeViewHost.Visibility == Visibility.Visible;
+
         _isHomeSelected = true;
         _isSettingsOpen = false;
         MainTabView.SelectedIndex = -1;
@@ -1143,12 +1150,9 @@ public sealed partial class MainWindow : Window
 
         _homeVm.RefreshRecent();
         RefreshHomeRecoveryList();
-        SettingsViewHost.Opacity = 0.0;
-        SettingsViewHost.Visibility = Visibility.Collapsed;
-        HomeViewHost.Visibility = Visibility.Visible;
-        HomeViewHost.Opacity = 1.0;
         _homeView.Visibility = Visibility.Visible;
         SetTabContentPresenterVisible(false);
+        TransitionOverlayPage(HomeViewHost, SettingsViewHost, animate && !alreadyShowingHome);
         Title = "WinPDF";
         UpdateMinimumWindowSize();
     }
@@ -1257,17 +1261,115 @@ public sealed partial class MainWindow : Window
 
     private void SelectDocumentTabVisual()
     {
+        _pageTransitionVersion++;
         _isHomeSelected = false;
         _isSettingsOpen = false;
         HomeTabButton.IsChecked = false;
         TitleBarSettingsButton.IsChecked = false;
 
-        HomeViewHost.Opacity = 0.0;
-        HomeViewHost.Visibility = Visibility.Collapsed;
-        SettingsViewHost.Opacity = 0.0;
-        SettingsViewHost.Visibility = Visibility.Collapsed;
         SetTabContentPresenterVisible(true);
+        ResetOverlayHostVisual(HomeViewHost);
+        ResetOverlayHostVisual(SettingsViewHost);
+        HomeViewHost.Visibility = Visibility.Collapsed;
+        SettingsViewHost.Visibility = Visibility.Collapsed;
+        OverlayPageSurface.Visibility = Visibility.Collapsed;
         UpdateMinimumWindowSize();
+    }
+
+    private static void ResetOverlayHostVisual(FrameworkElement host)
+    {
+        ElementCompositionPreview.SetIsTranslationEnabled(host, true);
+        var visual = ElementCompositionPreview.GetElementVisual(host);
+        visual.StopAnimation("Opacity");
+        visual.StopAnimation("Translation");
+        visual.Opacity = 1f;
+        visual.Properties.InsertVector3("Translation", Vector3.Zero);
+        host.IsHitTestVisible = true;
+    }
+
+    private void TransitionOverlayPage(Grid incomingHost, Grid outgoingHost, bool animate)
+    {
+        var version = ++_pageTransitionVersion;
+        var wasOverlayVisible = OverlayPageSurface.Visibility == Visibility.Visible;
+        var hasVisibleOutgoing = wasOverlayVisible && outgoingHost.Visibility == Visibility.Visible;
+
+        OverlayPageSurface.Visibility = Visibility.Visible;
+
+        if (!animate || !SystemEffectsService.EffectiveAnimationsEnabled || RootLayout.XamlRoot is null)
+        {
+            ResetOverlayHostVisual(outgoingHost);
+            outgoingHost.Visibility = Visibility.Collapsed;
+            ResetOverlayHostVisual(incomingHost);
+            Canvas.SetZIndex(outgoingHost, 0);
+            Canvas.SetZIndex(incomingHost, 1);
+            incomingHost.Visibility = Visibility.Visible;
+            return;
+        }
+
+        ElementCompositionPreview.SetIsTranslationEnabled(incomingHost, true);
+        ElementCompositionPreview.SetIsTranslationEnabled(outgoingHost, true);
+
+        var incomingVisual = ElementCompositionPreview.GetElementVisual(incomingHost);
+        var outgoingVisual = ElementCompositionPreview.GetElementVisual(outgoingHost);
+        var compositor = incomingVisual.Compositor;
+
+        incomingVisual.StopAnimation("Opacity");
+        incomingVisual.StopAnimation("Translation");
+        outgoingVisual.StopAnimation("Opacity");
+        outgoingVisual.StopAnimation("Translation");
+
+        Canvas.SetZIndex(outgoingHost, 0);
+        Canvas.SetZIndex(incomingHost, 1);
+
+        incomingHost.IsHitTestVisible = true;
+        incomingHost.Visibility = Visibility.Visible;
+
+        // Windows 11 Fluent decelerate curve: gentle upward glide + crisp fade-in over steady OverlayPageSurface
+        var slideEase = compositor.CreateCubicBezierEasingFunction(new Vector2(0.1f, 0.9f), new Vector2(0.2f, 1.0f));
+        var fadeInEase = compositor.CreateCubicBezierEasingFunction(new Vector2(0.0f, 0.0f), new Vector2(0.2f, 1.0f));
+
+        var startOffset = new Vector3(0f, 22f, 0f);
+        incomingVisual.Opacity = 0f;
+        incomingVisual.Properties.InsertVector3("Translation", startOffset);
+
+        var slideIn = compositor.CreateVector3KeyFrameAnimation();
+        slideIn.InsertKeyFrame(0f, startOffset);
+        slideIn.InsertKeyFrame(1f, Vector3.Zero, slideEase);
+        slideIn.Duration = TimeSpan.FromMilliseconds(240);
+
+        var fadeIn = compositor.CreateScalarKeyFrameAnimation();
+        fadeIn.InsertKeyFrame(0f, 0f);
+        fadeIn.InsertKeyFrame(1f, 1f, fadeInEase);
+        fadeIn.Duration = TimeSpan.FromMilliseconds(160);
+
+        incomingVisual.StartAnimation("Translation", slideIn);
+        incomingVisual.StartAnimation("Opacity", fadeIn);
+
+        if (hasVisibleOutgoing)
+        {
+            outgoingHost.IsHitTestVisible = false;
+            var fadeOutEase = compositor.CreateCubicBezierEasingFunction(new Vector2(0.4f, 0.0f), new Vector2(1.0f, 1.0f));
+
+            var fadeOut = compositor.CreateScalarKeyFrameAnimation();
+            fadeOut.InsertKeyFrame(1f, 0f, fadeOutEase);
+            fadeOut.Duration = TimeSpan.FromMilliseconds(100);
+
+            var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
+            outgoingVisual.StartAnimation("Opacity", fadeOut);
+            batch.End();
+
+            batch.Completed += (_, _) =>
+            {
+                if (_pageTransitionVersion != version) return;
+                outgoingHost.Visibility = Visibility.Collapsed;
+                ResetOverlayHostVisual(outgoingHost);
+            };
+        }
+        else
+        {
+            ResetOverlayHostVisual(outgoingHost);
+            outgoingHost.Visibility = Visibility.Collapsed;
+        }
     }
 
     internal void UpdateMinimumWindowSize()
@@ -1290,12 +1392,20 @@ public sealed partial class MainWindow : Window
             workArea.Height,
             scale);
 
-        overlapped.PreferredMinimumWidth = minWidthPx;
-        overlapped.PreferredMinimumHeight = minHeightPx;
+        if (overlapped.PreferredMinimumWidth != minWidthPx)
+            overlapped.PreferredMinimumWidth = minWidthPx;
+        if (overlapped.PreferredMinimumHeight != minHeightPx)
+            overlapped.PreferredMinimumHeight = minHeightPx;
     }
 
     public void ShowSettingsView()
     {
+        if (_isSettingsOpen)
+        {
+            TitleBarSettingsButton.IsChecked = true;
+            return;
+        }
+
         if (MainTabView.SelectedItem is TabViewItem currentDoc)
             _lastSelectedDocTab = currentDoc;
 
@@ -1306,11 +1416,8 @@ public sealed partial class MainWindow : Window
         TitleBarSettingsButton.IsChecked = true;
 
         _settingsView.Refresh();
-        HomeViewHost.Opacity = 0.0;
-        HomeViewHost.Visibility = Visibility.Collapsed;
         SetTabContentPresenterVisible(false);
-        SettingsViewHost.Visibility = Visibility.Visible;
-        SettingsViewHost.Opacity = 1.0;
+        TransitionOverlayPage(SettingsViewHost, HomeViewHost, animate: true);
         Title = "Settings — WinPDF";
         UpdateMinimumWindowSize();
     }
@@ -1346,6 +1453,12 @@ public sealed partial class MainWindow : Window
         if (ConsumeSuppressedTitleBarClick(HomeTabButton))
         {
             HomeTabButton.IsChecked = _isHomeSelected;
+            return;
+        }
+
+        if (_isHomeSelected && !_isSettingsOpen)
+        {
+            HomeTabButton.IsChecked = true;
             return;
         }
 

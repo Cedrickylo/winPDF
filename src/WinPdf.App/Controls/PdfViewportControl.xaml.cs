@@ -342,13 +342,7 @@ public sealed partial class PdfViewportControl : UserControl
         Unloaded += PdfViewportControl_Unloaded;
         RootGrid.RightTapped += RootGrid_RightTapped;
 
-        if (PowerEfficiencyService.IsLowEndHardware)
-        {
-            OverlayVerticalBarHost.OpacityTransition = null;
-            OverlayHorizontalBarHost.OpacityTransition = null;
-            OverlayVerticalThumb.BackgroundTransition = null;
-            OverlayHorizontalThumb.BackgroundTransition = null;
-        }
+        RefreshAnimationSettings();
 
         // Intercept touch contacts at RootGrid (including handled events) for rock-solid multi-touch arbitration
         RootGrid.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(RootGrid_PointerPressed_MultiTouch), true);
@@ -418,8 +412,44 @@ public sealed partial class PdfViewportControl : UserControl
         e.Handled = true;
     }
 
+    private bool _subscribedSystemEffects;
+
+    private void OnSystemPreferencesChanged()
+    {
+        DispatcherQueue.TryEnqueue(RefreshAnimationSettings);
+    }
+
+    public void RefreshAnimationSettings()
+    {
+        var enabled = !PowerEfficiencyService.IsLowEndHardware && SystemEffectsService.EffectiveAnimationsEnabled;
+        if (!enabled)
+        {
+            OverlayVerticalBarHost.OpacityTransition = null;
+            OverlayHorizontalBarHost.OpacityTransition = null;
+            OverlayVerticalThumb.BackgroundTransition = null;
+            OverlayHorizontalThumb.BackgroundTransition = null;
+        }
+        else
+        {
+            OverlayVerticalBarOpacityTrans.Duration = TimeSpan.FromMilliseconds(180);
+            OverlayHorizontalBarOpacityTrans.Duration = TimeSpan.FromMilliseconds(180);
+            OverlayVerticalThumbBgTrans.Duration = TimeSpan.FromMilliseconds(120);
+            OverlayHorizontalThumbBgTrans.Duration = TimeSpan.FromMilliseconds(120);
+            OverlayVerticalBarHost.OpacityTransition = OverlayVerticalBarOpacityTrans;
+            OverlayHorizontalBarHost.OpacityTransition = OverlayHorizontalBarOpacityTrans;
+            OverlayVerticalThumb.BackgroundTransition = OverlayVerticalThumbBgTrans;
+            OverlayHorizontalThumb.BackgroundTransition = OverlayHorizontalThumbBgTrans;
+        }
+    }
+
     private void PdfViewportControl_Loaded(object sender, RoutedEventArgs e)
     {
+        if (!_subscribedSystemEffects)
+        {
+            SystemEffectsService.PreferencesChanged += OnSystemPreferencesChanged;
+            _subscribedSystemEffects = true;
+        }
+        RefreshAnimationSettings();
         SubscribeToXamlRoot();
         AttachViewportScrollTemplateWheelHandler();
         var scale = DisplayScaleHelper.GetScaleForElement(this);
@@ -441,6 +471,11 @@ public sealed partial class PdfViewportControl : UserControl
 
     private void PdfViewportControl_Unloaded(object sender, RoutedEventArgs e)
     {
+        if (_subscribedSystemEffects)
+        {
+            SystemEffectsService.PreferencesChanged -= OnSystemPreferencesChanged;
+            _subscribedSystemEffects = false;
+        }
         UnsubscribeFromXamlRoot();
         DetachViewportScrollTemplateWheelHandler();
         UnlockTouchDragScroll();
@@ -1189,6 +1224,7 @@ public sealed partial class PdfViewportControl : UserControl
         }
 
         var isVertical = _viewModel.IsVerticalScrolling;
+        var disableAnim = !SystemEffectsService.EffectiveAnimationsEnabled;
         if (isVertical)
         {
             var step = Math.Max(120.0, ViewportScroll.ViewportHeight * 0.90);
@@ -1196,7 +1232,7 @@ public sealed partial class PdfViewportControl : UserControl
                 ViewportScroll.VerticalOffset + (direction > 0 ? step : -step),
                 0.0,
                 Math.Max(0.0, ViewportScroll.ScrollableHeight));
-            ViewportScroll.ChangeView(null, target, null, disableAnimation: false);
+            ViewportScroll.ChangeView(null, target, null, disableAnimation: disableAnim);
         }
         else
         {
@@ -1205,7 +1241,7 @@ public sealed partial class PdfViewportControl : UserControl
                 ViewportScroll.HorizontalOffset + (direction > 0 ? step : -step),
                 0.0,
                 Math.Max(0.0, ViewportScroll.ScrollableWidth));
-            ViewportScroll.ChangeView(target, null, null, disableAnimation: false);
+            ViewportScroll.ChangeView(target, null, null, disableAnimation: disableAnim);
         }
     }
 
@@ -1213,10 +1249,11 @@ public sealed partial class PdfViewportControl : UserControl
     {
         _pendingZoom = null;
         _lastZoomActivityTicks = 0;
+        var animateScroll = SystemEffectsService.EffectiveAnimationsEnabled;
         if (_viewModel?.LayoutMode == PageLayoutMode.Reflow)
         {
             if (pageIndex >= 0 && pageIndex < ReflowHost.Children.Count && ReflowHost.Children[pageIndex] is FrameworkElement fe)
-                fe.StartBringIntoView();
+                fe.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = animateScroll });
             return;
         }
 
@@ -1234,7 +1271,7 @@ public sealed partial class PdfViewportControl : UserControl
             var targetH = slot.LogicalWidth * zoom < vw * 0.65 && vw > 1.0
                 ? PageLuminanceGrid.ClampScrollOffset((slot.LeftX + slot.LogicalWidth * 0.5) * layoutScale * zoom - vw * 0.5, unscaledW * zoom - vw)
                 : PageLuminanceGrid.ClampScrollOffset(leftScaled - 16.0 * zoom, unscaledW * zoom - vw);
-            ViewportScroll.ChangeView(targetH, null, null, disableAnimation: false);
+            ViewportScroll.ChangeView(targetH, null, null, disableAnimation: !animateScroll);
         }
         else
         {
@@ -1243,7 +1280,7 @@ public sealed partial class PdfViewportControl : UserControl
             var targetV = slot.LogicalHeight * zoom < vh * 0.65 && vh > 1.0
                 ? PageLuminanceGrid.ClampScrollOffset((slot.TopY + slot.LogicalHeight * 0.5) * layoutScale * zoom - vh * 0.5, unscaledH * zoom - vh)
                 : PageLuminanceGrid.ClampScrollOffset(topScaled - 8.0 * zoom, unscaledH * zoom - vh);
-            ViewportScroll.ChangeView(null, targetV, null, disableAnimation: false);
+            ViewportScroll.ChangeView(null, targetV, null, disableAnimation: !animateScroll);
         }
     }
 
@@ -1270,10 +1307,11 @@ public sealed partial class PdfViewportControl : UserControl
         var zoom = ClampZoom(ViewportScroll.ZoomFactor);
         var isVertical = _viewModel?.IsVerticalScrolling != false;
         var layoutScale = GetAxisLayoutScale(isVertical);
+        var disableAnim = !SystemEffectsService.EffectiveAnimationsEnabled;
         if (!isVertical)
-            ViewportScroll.ChangeView(Math.Max(0, (slot.LeftX * layoutScale - 16.0) * zoom), null, null, disableAnimation: false);
+            ViewportScroll.ChangeView(Math.Max(0, (slot.LeftX * layoutScale - 16.0) * zoom), null, null, disableAnimation: disableAnim);
         else
-            ViewportScroll.ChangeView(null, Math.Max(0, (slot.TopY + matchOffsetY) * layoutScale * zoom - ViewportScroll.ViewportHeight * 0.35), null, disableAnimation: false);
+            ViewportScroll.ChangeView(null, Math.Max(0, (slot.TopY + matchOffsetY) * layoutScale * zoom - ViewportScroll.ViewportHeight * 0.35), null, disableAnimation: disableAnim);
 
         RedrawAllVisibleHighlights();
     }
@@ -1294,11 +1332,12 @@ public sealed partial class PdfViewportControl : UserControl
         var zoom = ClampZoom(ViewportScroll.ZoomFactor);
         var isVertical = _viewModel?.IsVerticalScrolling != false;
         var layoutScale = GetAxisLayoutScale(isVertical);
+        var disableAnim = !SystemEffectsService.EffectiveAnimationsEnabled;
 
         if (!isVertical)
-            ViewportScroll.ChangeView(Math.Max(0, (slot.LeftX * layoutScale - 16.0) * zoom), null, null, disableAnimation: false);
+            ViewportScroll.ChangeView(Math.Max(0, (slot.LeftX * layoutScale - 16.0) * zoom), null, null, disableAnimation: disableAnim);
         else
-            ViewportScroll.ChangeView(null, Math.Max(0, (slot.TopY + fieldOffsetY) * layoutScale * zoom - ViewportScroll.ViewportHeight * 0.35), null, disableAnimation: false);
+            ViewportScroll.ChangeView(null, Math.Max(0, (slot.TopY + fieldOffsetY) * layoutScale * zoom - ViewportScroll.ViewportHeight * 0.35), null, disableAnimation: disableAnim);
 
         if (_viewModel is not null)
             PopulateInteractiveLayer(slot, _viewModel);
